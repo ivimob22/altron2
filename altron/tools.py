@@ -257,7 +257,7 @@ def _write_file(ctx: ToolContext, path: str, content: str, append: bool = False)
     if target == ctx.cfg.workspace or target.is_dir():
         raise ToolError("нужно имя файла, а не папки")
     target.parent.mkdir(parents=True, exist_ok=True)
-    with target.open("a" if append else "w", encoding="utf-8") as f:
+    with target.open("a" if append else "w", encoding="utf-8", newline="") as f:  # без подмены \n на \r\n в Windows
         f.write(content)
     return f"{'Дописал' if append else 'Сохранил'} {target.relative_to(ctx.cfg.workspace).as_posix()} " \
            f"({len(content)} символов)."
