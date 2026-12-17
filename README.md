@@ -21,7 +21,7 @@
 **macOS / Linux**
 
 ```bash
-git clone <адрес-этого-репозитория> ~/Altron
+git clone https://github.com/ivimob22/altron2.git ~/Altron
 ```
 
 ```bash
