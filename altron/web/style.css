@@ -149,3 +149,4 @@ dialog h3 { font-size: 14px; color: var(--muted); text-transform: uppercase; let
 .provider-head .del-key { margin-left: auto; border: 0; background: none; color: var(--muted); font-size: 13px; text-decoration: underline; }
 .provider .how { font-size: 13px; color: var(--muted); }
 .provider .how a { color: var(--blue); }
+.banner.offline { background: rgba(255, 77, 90, .14); border-color: rgba(255, 77, 90, .55); }

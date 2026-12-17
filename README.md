@@ -29,7 +29,7 @@
 в папках `data` и `config` рядом с exe.
 
 Сборку делает [`.github/workflows/build.yml`](.github/workflows/build.yml): тесты на Windows, затем
-PyInstaller собирает `Altron.exe` и проверяет, что он запускается (тесты на macOS и Linux идут отдельно
+PyInstaller собирает `Altron.exe` и проверяет, что он запускается (тесты на Linux идут отдельно
 и сборку не задерживают). Тег `v*` (например `v0.2.0`) публикует архив в Releases.
 
 ## Мозги и ключи

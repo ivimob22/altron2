@@ -11,7 +11,7 @@
     memoryDialog: $("memoryDialog"), openMemory: $("openMemory"), toasts: $("toasts"),
     profileView: $("profileView"), reminderList: $("reminderList"), factList: $("factList"),
     assistantName: $("assistantName"), settingsDialog: $("settingsDialog"), openSettings: $("openSettings"),
-    brainSelect: $("brainSelect"), providerList: $("providerList"),
+    brainSelect: $("brainSelect"), providerList: $("providerList"), offline: $("offline"),
   };
   const BRAIN_NAMES = { claude: "Claude", gemini: "Gemini", grok: "Grok" };
 
@@ -248,7 +248,9 @@
         }
       }
     } catch (err) {
-      ans.wrap.insertBefore(errorBox("Нет связи с Альтроном: " + err.message), ans.meta);
+      ans.wrap.insertBefore(errorBox("Альтрон не отвечает: похоже, чёрное окно Altron закрыто. " +
+        "Запусти Altron.exe снова и повтори сообщение."), ans.meta);
+      els.offline.hidden = false;
     } finally {
       if (liveChip) liveChip.classList.remove("live");
       ans.bubble.classList.remove("cursor");
@@ -471,6 +473,13 @@
 
   function listenEvents() {
     const es = new EventSource("/api/events");
+    // Постоянное соединение с Альтроном: оборвалось — значит, он выключен; браузер сам переподключится.
+    let wasOffline = false;
+    es.onerror = () => { if (es.readyState !== EventSource.OPEN) { els.offline.hidden = false; wasOffline = true; } };
+    es.onopen = () => {
+      els.offline.hidden = true;
+      if (wasOffline) { wasOffline = false; api("/api/status").then((st) => updateBanner(st.providers || [])).catch(() => {}); }
+    };
     es.onmessage = (m) => {
       let ev;
       try { ev = JSON.parse(m.data); } catch { return; }

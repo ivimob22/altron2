@@ -7,6 +7,9 @@
 from __future__ import annotations
 
 import argparse
+import logging
+import logging.handlers
+import os
 import socket
 import sys
 import threading
@@ -21,12 +24,41 @@ from .scheduler import ReminderLoop
 from .storage import Store
 
 
+ALREADY_RUNNING = False  # второй запуск: Альтрон уже работает, окно можно сразу закрыть
+
+
 def _build(home: str | None):
     cfg = config_mod.load(home)
     store = Store(cfg.db_path)
     bus = EventBus()
     brain = Brain(cfg, store, bus)
     return cfg, store, bus, brain
+
+
+def _log_to_file(cfg) -> None:
+    """Ошибки пишутся ещё и в data/altron.log — по нему видно, что сломалось, даже если окно закрыли."""
+    handler = logging.handlers.RotatingFileHandler(cfg.data_dir / "altron.log", maxBytes=1_000_000,
+                                                   backupCount=1, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    root = logging.getLogger()
+    root.addHandler(handler)
+    root.setLevel(logging.WARNING)
+
+
+def _windows_console() -> None:
+    """Щелчок мышью по чёрному окну Windows включает «выделение» и замораживает программу. Выключаем это."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        kernel = ctypes.windll.kernel32
+        handle = kernel.GetStdHandle(-10)  # ввод консоли
+        mode = ctypes.c_uint32()
+        if kernel.GetConsoleMode(handle, ctypes.byref(mode)):
+            kernel.SetConsoleMode(handle, (mode.value & ~0x0040) | 0x0080)  # без QuickEdit
+        kernel.SetConsoleTitleW("Альтрон — не закрывайте это окно")
+    except Exception:  # noqa: BLE001 — не консоль или нет прав: просто работаем дальше
+        pass
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
@@ -61,10 +93,25 @@ def cmd_serve(args: argparse.Namespace) -> int:
     url = f"http://{'127.0.0.1' if cfg.is_local_only else cfg.host}:{cfg.port}/"
     if cfg.token:
         url += f"?token={cfg.token}"
+    with socket.socket() as probe:
+        busy = probe.connect_ex(("127.0.0.1", cfg.port)) == 0
+    if busy:
+        # Второй двойной щелчок по Altron.exe: Альтрон уже работает — просто открываем его окно.
+        global ALREADY_RUNNING
+        ALREADY_RUNNING = True
+        print(f"Альтрон уже запущен — открываю {url}")
+        if not args.no_browser:
+            webbrowser.open(url)
+        return 0
+
+    _log_to_file(cfg)
+    _windows_console()
     print(f"Альтрон {__version__} — {url}")
+    print("Не закрывайте это окно: пока оно открыто, Альтрон работает. Свернуть можно кнопкой «—».")
     if not args.no_browser:
         threading.Timer(1.2, lambda: webbrowser.open(url)).start()
     uvicorn.run(create_app(cfg, store, brain, bus), host=cfg.host, port=cfg.port, log_level="warning")
+    print("Альтрон выключен.")
     return 0
 
 

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import logging
 import threading
 import traceback
 from collections import defaultdict
@@ -33,6 +34,7 @@ from .tools import BY_NAME, ToolContext, api_tools, run_tool
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 BINDING_BETA = "thinking-binding-controls-2026-08-01"
+log = logging.getLogger("altron")
 MAX_STEPS = 16            # сколько раз за один ход можно обратиться к Claude
 MAX_PAUSE_RESUMES = 4     # продолжений после pause_turn (долгий поиск в интернете)
 MAX_JSON_RETRIES = 2      # повторов, если ввод инструмента пришёл нечитаемым
@@ -150,6 +152,7 @@ class Brain:
             yield from self._turn(cid, text, channel)
         except Exception as e:  # noqa: BLE001 — сбой одного ответа не должен ронять окно чата или бота
             traceback.print_exc()
+            log.exception("сбой ответа")
             yield {"type": "error", "message": f"Внутренняя ошибка Альтрона: {type(e).__name__}: {e}"}
             yield {"type": "done", "text": ""}
         finally:

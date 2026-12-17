@@ -16,7 +16,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]   # Windows проверяется в сборке Altron.exe ниже
+        # Windows проверяется в сборке Altron.exe ниже. macOS убран: очередь на него у GitHub часто не доходит.
+        os: [ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
