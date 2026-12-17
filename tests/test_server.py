@@ -1,0 +1,69 @@
+from __future__ import annotations
+
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from altron.brain import Brain
+from altron.events import EventBus
+from altron.server import create_app
+
+from .conftest import FakeClaude, message_stream
+
+
+@pytest.fixture
+def app_client(cfg, store):
+    fake = FakeClaude([message_stream([{"type": "text", "text": "Готово."}], "end_turn")])
+    bus = EventBus()
+    brain = Brain(cfg, store, bus, client=fake.client)
+    return TestClient(create_app(cfg, store, brain, bus), base_url="http://127.0.0.1:7777"), fake
+
+
+def test_index_and_status(app_client):
+    client, _ = app_client
+    r = client.get("/")
+    assert r.status_code == 200 and "Альтрон" in r.text
+    st = client.get("/api/status").json()
+    assert st["model"] == "claude-opus-5-5" and st["credentials"] is True
+    assert client.get("/static/app.js").status_code == 200
+
+
+def test_chat_stream(app_client, store):
+    client, fake = app_client
+    r = client.post("/api/chat", json={"text": "Сделай что-нибудь", "voice": True})
+    assert r.status_code == 200
+    evs = [json.loads(line[6:]) for line in r.text.splitlines() if line.startswith("data: ")]
+    assert evs[0]["type"] == "chat" and evs[-1] == {"type": "done", "text": "Готово."}
+    chats = client.get("/api/chats").json()
+    assert chats[0]["id"] == evs[0]["id"]
+    msgs = client.get(f"/api/chats/{evs[0]['id']}").json()["messages"]
+    assert [m["role"] for m in msgs] == ["user", "assistant"] and msgs[0]["channel"] == "voice"
+
+
+def test_foreign_host_and_origin_are_blocked(app_client):
+    client, _ = app_client
+    assert client.get("/api/status", headers={"host": "evil.example:7777"}).status_code == 403
+    r = client.post("/api/chat", json={"text": "x"}, headers={"origin": "https://evil.example"})
+    assert r.status_code == 403
+    r = client.post("/api/profile", json={"name": "Алмас"}, headers={"origin": "http://127.0.0.1:7777"})
+    assert r.status_code == 200 and r.json()["name"] == "Алмас"
+
+
+def test_token_required_when_set(cfg, store):
+    cfg.data["server"]["token"] = "s3cret"
+    bus = EventBus()
+    client = TestClient(create_app(cfg, store, Brain(cfg, store, bus, client=object()), bus),
+                        base_url="http://127.0.0.1:7777")
+    assert client.get("/api/status").status_code == 401
+    assert client.get("/?token=s3cret").status_code == 200
+    assert client.get("/api/status").status_code == 200          # дальше — по cookie
+    assert client.get("/api/status", headers={"x-altron-token": "s3cret"}).status_code == 200
+
+
+def test_memory_and_reminders_api(app_client, store):
+    client, _ = app_client
+    fid, _ = store.add_fact("Хозяин любит чай")
+    assert client.get("/api/memory").json()[0]["text"] == "Хозяин любит чай"
+    assert client.delete(f"/api/memory/{fid}").json() == {"ok": True}
+    assert client.get("/api/reminders").json() == []

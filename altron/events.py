@@ -1,0 +1,48 @@
+"""Простая шина событий: напоминания и уведомления расходятся по открытым окнам и в Telegram."""
+from __future__ import annotations
+
+import queue
+import threading
+from typing import Any, Callable
+
+
+class EventBus:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._queues: list[queue.Queue] = []
+        self._handlers: list[Callable[[dict], Any]] = []
+
+    def subscribe(self) -> queue.Queue:
+        q: queue.Queue = queue.Queue(maxsize=200)
+        with self._lock:
+            self._queues.append(q)
+        return q
+
+    def unsubscribe(self, q: queue.Queue) -> None:
+        with self._lock:
+            if q in self._queues:
+                self._queues.remove(q)
+
+    def on(self, handler: Callable[[dict], Any]) -> None:
+        """Обработчик, который вызывается на каждое событие (например, отправка в Telegram)."""
+        with self._lock:
+            self._handlers.append(handler)
+
+    @property
+    def listeners(self) -> int:
+        with self._lock:
+            return len(self._queues)
+
+    def publish(self, event: dict) -> None:
+        with self._lock:
+            queues, handlers = list(self._queues), list(self._handlers)
+        for q in queues:
+            try:
+                q.put_nowait(event)
+            except queue.Full:
+                pass
+        for h in handlers:
+            try:
+                h(event)
+            except Exception:  # noqa: BLE001 — сбой одного получателя не мешает остальным
+                pass

@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0f17">
+<title>Альтрон</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" id="sidebar">
+    <div class="side-head">
+      <button class="btn primary wide" id="newChat" type="button">＋ Новый разговор</button>
+    </div>
+    <nav class="chat-list" id="chatList" aria-label="Разговоры"></nav>
+    <div class="side-foot">
+      <button class="btn ghost wide" id="openMemory" type="button">🧠 Память и напоминания</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="top">
+      <button class="icon-btn only-mobile" id="toggleSide" type="button" aria-label="Разговоры">☰</button>
+      <div class="brand">
+        <div class="orb" id="orb" data-state="idle" aria-hidden="true"><span></span></div>
+        <div>
+          <div class="name" id="assistantName">Альтрон</div>
+          <div class="state" id="stateText">готов</div>
+        </div>
+      </div>
+      <div class="top-actions">
+        <button class="pill" id="micToggle" type="button" aria-pressed="false" title="Слушать всё время и отзываться на имя">🎙<span class="mic-label"> Микрофон выкл</span></button>
+        <button class="icon-btn" id="speakToggle" type="button" aria-pressed="true" title="Озвучивать ответы">🔊</button>
+      </div>
+    </header>
+
+    <div class="banner" id="banner" hidden></div>
+
+    <section class="messages" id="messages" aria-live="polite">
+      <div class="empty" id="empty">
+        <div class="orb big" data-state="idle" aria-hidden="true"><span></span></div>
+        <h1>Привет! Я Альтрон.</h1>
+        <p>Пиши или включи микрофон и скажи: <b>«Альтрон, какая завтра погода?»</b></p>
+        <div class="hints">
+          <button type="button" class="hint">Давай познакомимся</button>
+          <button type="button" class="hint">Напомни через 10 минут проверить духовку</button>
+          <button type="button" class="hint">Что нового в мире технологий сегодня?</button>
+          <button type="button" class="hint">Как себя чувствует мой компьютер?</button>
+        </div>
+      </div>
+    </section>
+
+    <form class="composer" id="composer" autocomplete="off">
+      <button class="icon-btn" id="pushToTalk" type="button" title="Сказать одну фразу (без имени)" aria-label="Сказать голосом">🎤</button>
+      <textarea id="input" rows="1" placeholder="Напиши Альтрону…" aria-label="Сообщение"></textarea>
+      <button class="btn primary" id="send" type="submit" aria-label="Отправить">➤</button>
+    </form>
+    <div class="interim" id="interim" aria-live="polite"></div>
+  </main>
+</div>
+
+<dialog id="memoryDialog">
+  <form method="dialog" class="dlg-head">
+    <h2>Память и напоминания</h2>
+    <button class="icon-btn" aria-label="Закрыть">✕</button>
+  </form>
+  <h3>Профиль</h3>
+  <div id="profileView" class="muted"></div>
+  <h3>Напоминания</h3>
+  <ul id="reminderList" class="item-list"></ul>
+  <h3>Что я помню</h3>
+  <ul id="factList" class="item-list"></ul>
+</dialog>
+
+<div class="toasts" id="toasts" aria-live="assertive"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

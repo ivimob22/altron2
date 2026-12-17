@@ -1,0 +1,11 @@
+{
+  "name": "Альтрон",
+  "short_name": "Альтрон",
+  "description": "Личный ИИ-помощник с голосом и памятью",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b0f17",
+  "theme_color": "#0b0f17",
+  "lang": "ru",
+  "icons": [{ "src": "/static/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}
