@@ -67,3 +67,12 @@ def test_memory_and_reminders_api(app_client, store):
     assert client.get("/api/memory").json()[0]["text"] == "Хозяин любит чай"
     assert client.delete(f"/api/memory/{fid}").json() == {"ok": True}
     assert client.get("/api/reminders").json() == []
+
+
+def test_key_can_be_saved_from_window(app_client, cfg):
+    client, _ = app_client
+    assert client.post("/api/key", json={"key": "hello"}).status_code == 400
+    key = "sk-ant-api03-" + "x" * 40
+    assert client.post("/api/key", json={"key": f"  {key}\n"}).json() == {"ok": True}
+    assert (cfg.config_dir / "anthropic.key").read_text() == key
+    assert key not in client.get("/api/status").text

@@ -130,3 +130,9 @@ dialog h3 { font-size: 14px; color: var(--muted); text-transform: uppercase; let
   .msg.user { max-width: 92%; }
 }
 @media (prefers-reduced-motion: reduce) { .orb, .orb span, .cursor::after { animation: none !important; } }
+
+.key-form { display: flex; flex-direction: column; gap: 8px; }
+.key-form a { color: var(--blue); }
+.key-row { display: flex; gap: 8px; }
+.key-row input { flex: 1; min-width: 0; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font: inherit; }
+.key-msg { color: #ffb4b4; font-size: 13px; }

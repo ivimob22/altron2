@@ -63,6 +63,10 @@ class Brain:
             self._client = anthropic.Anthropic(api_key=key) if key else anthropic.Anthropic()
         return self._client
 
+    def reset_client(self) -> None:
+        """Забыть клиента, чтобы новый ключ подхватился со следующего ответа."""
+        self._client = None
+
     def has_credentials(self) -> bool:
         if self._client is not None or self.cfg.anthropic_key:
             return True

@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 
 from . import __version__
 from .brain import Brain
-from .config import Config
+from .config import Config, save_anthropic_key
 from .events import EventBus
 from .storage import Store
 
@@ -28,6 +28,10 @@ class ChatIn(BaseModel):
     text: str = Field(min_length=1, max_length=20_000)
     chat_id: str | None = Field(default=None, max_length=64)
     voice: bool = False
+
+
+class KeyIn(BaseModel):
+    key: str = Field(min_length=1, max_length=500)
 
 
 class ProfileIn(BaseModel):
@@ -129,6 +133,16 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
     @app.delete("/api/memory/{fact_id}")
     def memory_delete(fact_id: int) -> dict:
         return {"ok": store.delete_fact(fact_id)}
+
+    @app.post("/api/key")
+    def set_key(body: KeyIn) -> dict:
+        # Ключ из окна чата сохраняется в config/anthropic.key; обратно он никогда не отдаётся.
+        try:
+            save_anthropic_key(cfg, body.key)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        brain.reset_client()
+        return {"ok": True}
 
     @app.get("/api/profile")
     def profile_get() -> dict:

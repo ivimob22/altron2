@@ -4,13 +4,16 @@ from __future__ import annotations
 import copy
 import ipaddress
 import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+# В собранном Altron.exe настройки и данные лежат рядом с exe, а не во временной папке распаковки.
+PROJECT_ROOT = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
+                else Path(__file__).resolve().parent.parent)
 
 DEFAULTS: dict[str, Any] = {
     "assistant_name": "Альтрон",
@@ -123,6 +126,19 @@ class Config:
     @property
     def telegram_token(self) -> str:
         return os.environ.get("TELEGRAM_BOT_TOKEN") or _read_secret(self.config_dir / "telegram.key")
+
+
+def save_anthropic_key(cfg: "Config", key: str) -> None:
+    key = key.strip()
+    if not key.startswith("sk-ant-") or len(key) < 40 or any(c.isspace() for c in key):
+        raise ValueError("это не похоже на ключ Anthropic (он начинается с sk-ant-)")
+    cfg.config_dir.mkdir(parents=True, exist_ok=True)
+    path = cfg.config_dir / "anthropic.key"
+    path.write_text(key, encoding="utf-8")
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
 
 
 def load(home: str | Path | None = None) -> Config:

@@ -1,0 +1,99 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Тесты (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m pytest -q
+
+  windows-exe:
+    name: Altron.exe для Windows
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: python -m pip install -r requirements.txt pyinstaller
+
+      - name: Собрать Altron.exe
+        run: >-
+          pyinstaller --noconfirm --onefile --name Altron
+          --paths .
+          --add-data "altron/web:altron/web"
+          --collect-submodules uvicorn
+          packaging/altron_app.py
+
+      - name: Проверить, что Altron.exe запускается и открывает окно
+        shell: pwsh
+        run: |
+          & dist\Altron.exe --version
+          if ($LASTEXITCODE -ne 0) { throw "Altron.exe --version не сработал" }
+          $p = Start-Process dist\Altron.exe -ArgumentList "serve", "--no-browser", "--port", "7799" -PassThru
+          $ok = $false
+          foreach ($i in 1..30) {
+            Start-Sleep -Seconds 1
+            try {
+              $st = Invoke-RestMethod http://127.0.0.1:7799/api/status
+              $page = Invoke-WebRequest http://127.0.0.1:7799/ -UseBasicParsing
+              if ($st.version -and $page.StatusCode -eq 200) { $ok = $true; break }
+            } catch {}
+          }
+          Stop-Process -Id $p.Id -Force
+          if (-not $ok) { throw "Altron.exe не ответил за 30 секунд" }
+          Write-Host "Altron.exe работает, версия $($st.version)"
+
+      - name: Упаковать
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force Altron\config | Out-Null
+          Copy-Item dist\Altron.exe, README.md, LICENSE Altron\
+          Copy-Item config\config.example.yaml Altron\config\
+          Compress-Archive -Path Altron\* -DestinationPath Altron-windows.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Altron-windows
+          path: Altron-windows.zip
+          if-no-files-found: error
+
+  release:
+    name: Выпуск
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: windows-exe
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Altron-windows
+      - name: Опубликовать Altron-windows.zip в Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" Altron-windows.zip --repo "$GITHUB_REPOSITORY" --title "Альтрон $GITHUB_REF_NAME" --generate-notes

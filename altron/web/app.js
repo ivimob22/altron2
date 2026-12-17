@@ -504,6 +504,36 @@
     }
   }
 
+  // ---------- ключ Anthropic ----------
+  function showKeyForm() {
+    els.banner.hidden = false;
+    els.banner.innerHTML = `
+      <form class="key-form" id="keyForm">
+        <div>Чтобы Альтрон заработал, нужен ключ Anthropic. Получите его на
+          <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener noreferrer">console.anthropic.com</a>
+          (раздел API Keys → Create Key) и вставьте сюда:</div>
+        <div class="key-row">
+          <input type="password" id="keyInput" placeholder="sk-ant-…" autocomplete="off" aria-label="Ключ Anthropic">
+          <button class="btn primary" type="submit">Сохранить</button>
+        </div>
+        <div class="key-msg" id="keyMsg"></div>
+      </form>`;
+    $("keyForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const msg = $("keyMsg");
+      try {
+        const res = await fetch("/api/key", { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ key: $("keyInput").value }) });
+        if (!res.ok) throw new Error((await res.json()).detail || res.status);
+        els.banner.hidden = true;
+        els.banner.innerHTML = "";
+        toast("Ключ сохранён. Можно разговаривать!");
+      } catch (err) {
+        msg.textContent = "Не получилось: " + err.message;
+      }
+    });
+  }
+
   // ---------- запуск ----------
   async function init() {
     try {
@@ -511,8 +541,7 @@
       els.assistantName.textContent = st.name || "Альтрон";
       if (st.voice) state.voice = { ...state.voice, ...st.voice };
       if (!st.credentials) {
-        els.banner.hidden = false;
-        els.banner.textContent = "Нет ключа Anthropic. Выполните в терминале «ant auth login» или положите ключ в config/anthropic.key и перезапустите Альтрона.";
+        showKeyForm();
       }
     } catch {}
     els.speakToggle.setAttribute("aria-pressed", String(state.speakOn));
