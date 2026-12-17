@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest]   # Windows проверяется в сборке Altron.exe ниже
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -28,9 +28,9 @@ jobs:
       - run: python -m pip install -r requirements-dev.txt
       - run: python -m pytest -q
 
+  # Сборка не ждёт тестов на других системах: очередь на macOS бывает долгой.
   windows-exe:
-    name: Altron.exe для Windows
-    needs: test
+    name: Тесты и Altron.exe для Windows
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -39,7 +39,9 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: requirements*.txt
-      - run: python -m pip install -r requirements.txt pyinstaller
+      - run: python -m pip install -r requirements-dev.txt pyinstaller
+      - name: Тесты на Windows
+        run: python -m pytest -q
 
       - name: Собрать Altron.exe
         run: >-

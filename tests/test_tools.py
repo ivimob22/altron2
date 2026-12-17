@@ -98,3 +98,70 @@ def test_unknown_tool_and_crash(cfg, store):
     assert run_tool(ctx(cfg, store), "nope", {}) == ("Нет инструмента nope", True)
     out, err = run_tool(ctx(cfg, store, http_get=lambda u: 1 / 0), "get_weather", {"city": "X"})
     assert err and "ZeroDivisionError" in out
+
+
+# ---------- сайты, программы, файлы ----------
+from altron.apps import App, find  # noqa: E402
+
+CATALOG = [
+    App("Telegram Desktop", "TelegramDesktop.exe", "appid"),
+    App("Google Chrome", "Chrome", "appid"),
+    App("Microsoft Word", "Word", "appid"),
+    App("WordPad", "wordpad", "appid"),
+    App("Блокнот (Notepad)", "notepad.exe", "command"),
+]
+
+
+def apps_ctx(cfg, store, launched):
+    return ctx(cfg, store, list_apps=lambda: CATALOG, launch_app=launched.append,
+               open_path=launched.append, open_browser=launched.append)
+
+
+def test_find_app_by_name():
+    assert find(CATALOG, "telegram")[0].name == "Telegram Desktop"
+    assert find(CATALOG, "БЛОКНОТ")[0].target == "notepad.exe"
+    app, similar = find(CATALOG, "word")
+    assert app is None and {a.name for a in similar} == {"Microsoft Word", "WordPad"}
+    assert find(CATALOG, "wordpad")[0].name == "WordPad"
+    assert find(CATALOG, "photoshop") == (None, [])
+
+
+def test_open_app_and_list_apps(cfg, store):
+    launched = []
+    c = apps_ctx(cfg, store, launched)
+    out, err = run_tool(c, "open_app", {"name": "Telegram"})
+    assert not err and out == "Открыл Telegram Desktop" and launched == [CATALOG[0]]
+    out, err = run_tool(c, "open_app", {"name": "word"})
+    assert err and "Microsoft Word" in out and "WordPad" in out and len(launched) == 1
+    out, err = run_tool(c, "open_app", {"name": "Photoshop"})
+    assert err and "list_apps" in out
+    out, err = run_tool(c, "list_apps", {"query": "google"})
+    assert not err and out == "Google Chrome"
+    assert "Telegram Desktop" in run_tool(c, "list_apps", {})[0]
+
+
+def test_apps_can_be_switched_off(cfg, store):
+    cfg.data["allow_open_apps"] = False
+    launched = []
+    out, err = run_tool(apps_ctx(cfg, store, launched), "open_app", {"name": "Telegram"})
+    assert err and "выключен" in out and launched == []
+
+
+def test_open_site_and_file(cfg, store):
+    launched = []
+    c = apps_ctx(cfg, store, launched)
+    assert run_tool(c, "open_url", {"url": "https://www.youtube.com"}) == ("Открыл https://www.youtube.com", False)
+    assert run_tool(c, "open_url", {"url": "file:///etc/passwd"})[1] is True
+    run_tool(c, "write_file", {"path": "заметки/список.txt", "content": "хлеб"})
+    out, err = run_tool(c, "open_file", {"path": "заметки/список.txt"})
+    assert not err and launched[-1] == cfg.workspace / "заметки" / "список.txt"
+    assert run_tool(c, "open_file", {})[0] == "Открыл рабочую папку"
+    out, err = run_tool(c, "open_file", {"path": "../../etc"})
+    assert err and "рабочей папки" in out
+
+
+def test_whole_numbers_from_other_models_are_accepted(cfg, store):
+    fid, _ = store.add_fact("Хозяин любит чай")
+    out, err = run_tool(ctx(cfg, store), "forget", {"fact_id": float(fid)})
+    assert not err and store.list_facts() == []
+    assert run_tool(ctx(cfg, store), "forget", {"fact_id": 1.5})[1] is True

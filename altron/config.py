@@ -25,8 +25,16 @@ DEFAULTS: dict[str, Any] = {
     "fallbacks": True,
     # Поиск и чтение страниц в интернете (инструменты Anthropic, оплачиваются отдельно).
     "web_search": True,
+    # Какой «мозг» отвечает: auto (первый, у которого есть ключ, по порядку brain_order) | claude | gemini | grok.
+    # Выбор из окна настроек хранится в базе и важнее этого значения.
+    "brain": "auto",
+    "brain_order": ["claude", "gemini", "grok"],
+    "gemini_model": "gemini-flash-latest",
+    "grok_model": "grok-4.7",  # если такой модели нет, Альтрон сам возьмёт самую новую доступную
     # Открывать ссылки в браузере на этом компьютере по просьбе.
     "allow_open_url": True,
+    # Запускать программы, установленные на этом компьютере (только из списка программ системы).
+    "allow_open_apps": True,
     # Папка, с которой Альтрону разрешено работать (читать и писать файлы).
     "workspace": "~/Altron-files",
     "server": {"host": "127.0.0.1", "port": 7777, "token": ""},
@@ -123,22 +131,62 @@ class Config:
     def anthropic_key(self) -> str:
         return os.environ.get("ANTHROPIC_API_KEY") or _read_secret(self.config_dir / "anthropic.key")
 
+    def provider_key(self, provider: str) -> str:
+        """Ключ «мозга»: claude, gemini или grok. Пустая строка — ключа нет."""
+        if provider == "claude":
+            return self.anthropic_key
+        spec = PROVIDER_KEYS.get(provider)
+        if not spec:
+            return ""
+        for env in spec["env"]:
+            if os.environ.get(env):
+                return os.environ[env]
+        return _read_secret(self.config_dir / spec["file"])
+
     @property
     def telegram_token(self) -> str:
         return os.environ.get("TELEGRAM_BOT_TOKEN") or _read_secret(self.config_dir / "telegram.key")
 
 
-def save_anthropic_key(cfg: "Config", key: str) -> None:
+PROVIDER_KEYS: dict[str, dict] = {
+    "claude": {"file": "anthropic.key", "env": ["ANTHROPIC_API_KEY"], "prefix": "sk-ant-",
+               "hint": "ключ Anthropic начинается с sk-ant-"},
+    "gemini": {"file": "gemini.key", "env": ["GEMINI_API_KEY", "GOOGLE_API_KEY"], "prefix": "",
+               "hint": "ключ Gemini берётся на aistudio.google.com"},
+    "grok": {"file": "xai.key", "env": ["XAI_API_KEY"], "prefix": "xai-",
+             "hint": "ключ xAI (Grok) начинается с xai-"},
+}
+
+
+def save_provider_key(cfg: "Config", provider: str, key: str) -> None:
+    spec = PROVIDER_KEYS.get(provider)
+    if spec is None:
+        raise ValueError(f"неизвестный мозг: {provider}")
     key = key.strip()
-    if not key.startswith("sk-ant-") or len(key) < 40 or any(c.isspace() for c in key):
-        raise ValueError("это не похоже на ключ Anthropic (он начинается с sk-ant-)")
+    if len(key) < 20 or any(c.isspace() for c in key) or not key.startswith(spec["prefix"]):
+        raise ValueError(f"это не похоже на ключ: {spec['hint']}")
     cfg.config_dir.mkdir(parents=True, exist_ok=True)
-    path = cfg.config_dir / "anthropic.key"
+    path = cfg.config_dir / spec["file"]
     path.write_text(key, encoding="utf-8")
     try:
         path.chmod(0o600)
     except OSError:
         pass
+
+
+def delete_provider_key(cfg: "Config", provider: str) -> bool:
+    spec = PROVIDER_KEYS.get(provider)
+    if spec is None:
+        raise ValueError(f"неизвестный мозг: {provider}")
+    path = cfg.config_dir / spec["file"]
+    if path.exists():
+        path.unlink()
+        return True
+    return False
+
+
+def save_anthropic_key(cfg: "Config", key: str) -> None:
+    save_provider_key(cfg, "claude", key)
 
 
 def load(home: str | Path | None = None) -> Config:

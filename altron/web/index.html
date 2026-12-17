@@ -17,6 +17,7 @@
     </div>
     <nav class="chat-list" id="chatList" aria-label="Разговоры"></nav>
     <div class="side-foot">
+      <button class="btn ghost wide" id="openSettings" type="button">⚙️ Мозг и ключи</button>
       <button class="btn ghost wide" id="openMemory" type="button">🧠 Память и напоминания</button>
     </div>
   </aside>
@@ -47,7 +48,8 @@
         <div class="hints">
           <button type="button" class="hint">Давай познакомимся</button>
           <button type="button" class="hint">Напомни через 10 минут проверить духовку</button>
-          <button type="button" class="hint">Что нового в мире технологий сегодня?</button>
+          <button type="button" class="hint">Открой YouTube</button>
+          <button type="button" class="hint">Запусти блокнот</button>
           <button type="button" class="hint">Как себя чувствует мой компьютер?</button>
         </div>
       </div>
@@ -73,6 +75,27 @@
   <ul id="reminderList" class="item-list"></ul>
   <h3>Что я помню</h3>
   <ul id="factList" class="item-list"></ul>
+</dialog>
+
+<dialog id="settingsDialog">
+  <form method="dialog" class="dlg-head">
+    <h2>Мозг и ключи</h2>
+    <button class="icon-btn" aria-label="Закрыть">✕</button>
+  </form>
+  <h3>Кто отвечает</h3>
+  <label class="brain-pick">
+    <select id="brainSelect" aria-label="Кто отвечает">
+      <option value="auto">Авто — первый, у кого есть ключ</option>
+      <option value="claude">Claude (Anthropic)</option>
+      <option value="gemini">Gemini (Google)</option>
+      <option value="grok">Grok (xAI)</option>
+    </select>
+  </label>
+  <p class="muted small">Если выбранный не сможет ответить (кончились деньги, лимит, нет связи), сразу ответит следующий, у кого есть ключ.
+    Поиск в интернете есть только у Claude; открывать сайты и программы умеют все.</p>
+  <h3>Ключи</h3>
+  <div id="providerList" class="providers"></div>
+  <p class="muted small">Ключи хранятся только на этом компьютере, в папке config рядом с Альтроном, и никуда не отправляются, кроме своего сервиса.</p>
 </dialog>
 
 <div class="toasts" id="toasts" aria-live="assertive"></div>

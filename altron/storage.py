@@ -22,6 +22,10 @@ CREATE TABLE IF NOT EXISTS profile(
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS settings(
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS chats(
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL DEFAULT '',
@@ -179,6 +183,17 @@ class Store:
                 else:
                     con.execute("DELETE FROM profile WHERE key = ?", (k,))
         return self.profile()
+
+    # ---------- настройки из окна (например, выбранный «мозг») ----------
+    def get_setting(self, key: str, default: str = "") -> str:
+        with self._lock:
+            row = self._con.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else default
+
+    def set_setting(self, key: str, value: str) -> None:
+        with self._tx() as con:
+            con.execute("INSERT INTO settings(key, value) VALUES (?, ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
 
     # ---------- разговоры ----------
     def create_chat(self, chat_id: str | None = None, title: str = "") -> str:

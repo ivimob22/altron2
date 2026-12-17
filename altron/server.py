@@ -15,8 +15,9 @@ from pydantic import BaseModel, Field
 
 from . import __version__
 from .brain import Brain
-from .config import Config, save_anthropic_key
+from .config import Config, delete_provider_key, save_provider_key
 from .events import EventBus
+from .providers import KEY_PAGES, NAMES
 from .storage import Store
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -32,6 +33,11 @@ class ChatIn(BaseModel):
 
 class KeyIn(BaseModel):
     key: str = Field(min_length=1, max_length=500)
+    provider: str = "claude"
+
+
+class SettingsIn(BaseModel):
+    brain: str
 
 
 class ProfileIn(BaseModel):
@@ -87,13 +93,20 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
     def manifest() -> FileResponse:
         return FileResponse(WEB / "manifest.webmanifest", media_type="application/manifest+json")
 
+    def providers_info() -> list[dict]:
+        models = {"claude": cfg.model, "gemini": cfg.get("gemini_model"), "grok": cfg.get("grok_model")}
+        return [{"id": p, "name": name, "key": brain.available(p), "saved_key": bool(cfg.provider_key(p)),
+                 "model": models[p], "key_page": KEY_PAGES[p]} for p, name in NAMES.items()]
+
     @app.get("/api/status")
     def status() -> dict:
         return {
             "name": cfg.get("assistant_name", "Альтрон"),
             "version": __version__,
             "model": cfg.model,
-            "credentials": brain.has_credentials(),
+            "credentials": any(brain.available(p) for p in NAMES),
+            "brain": brain.choice(),
+            "providers": providers_info(),
             "profile": store.profile(),
             "voice": cfg.get("voice", {}),
             "web_search": bool(cfg.get("web_search", True)),
@@ -136,13 +149,31 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
 
     @app.post("/api/key")
     def set_key(body: KeyIn) -> dict:
-        # Ключ из окна чата сохраняется в config/anthropic.key; обратно он никогда не отдаётся.
+        # Ключ из окна сохраняется в config/<мозг>.key; обратно он никогда не отдаётся.
         try:
-            save_anthropic_key(cfg, body.key)
+            save_provider_key(cfg, body.provider, body.key)
         except ValueError as e:
             raise HTTPException(400, str(e)) from None
-        brain.reset_client()
-        return {"ok": True}
+        if body.provider == "claude":
+            brain.reset_client()
+        return {"ok": True, "providers": providers_info()}
+
+    @app.delete("/api/key/{provider}")
+    def delete_key(provider: str) -> dict:
+        try:
+            removed = delete_provider_key(cfg, provider)
+        except ValueError as e:
+            raise HTTPException(404, str(e)) from None
+        if provider == "claude":
+            brain.reset_client()
+        return {"ok": removed, "providers": providers_info()}
+
+    @app.post("/api/settings")
+    def settings(body: SettingsIn) -> dict:
+        if body.brain not in ("auto", *NAMES):
+            raise HTTPException(400, "brain: auto, claude, gemini или grok")
+        store.set_setting("brain", body.brain)
+        return {"ok": True, "brain": brain.choice()}
 
     @app.get("/api/profile")
     def profile_get() -> dict:

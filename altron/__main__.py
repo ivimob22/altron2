@@ -16,6 +16,7 @@ from . import __version__
 from . import config as config_mod
 from .brain import Brain
 from .events import EventBus
+from .providers import NAMES
 from .scheduler import ReminderLoop
 from .storage import Store
 
@@ -51,8 +52,11 @@ def cmd_serve(args: argparse.Namespace) -> int:
             print("Telegram: бот запущен.")
         else:
             print("Telegram включён, но нет токена: положите его в config/telegram.key.", file=sys.stderr)
-    if not brain.has_credentials():
-        print("⚠ Нет ключа Anthropic: выполните `ant auth login` или положите ключ в config/anthropic.key.")
+    ready, _ = brain.candidates()
+    if ready:
+        print("Мозги с ключами: " + ", ".join(NAMES[b] for b in ready))
+    else:
+        print("⚠ Нет ни одного ключа: вставьте ключ Claude, Gemini или Grok в окне Альтрона (⚙️ «Мозг и ключи»).")
 
     url = f"http://{'127.0.0.1' if cfg.is_local_only else cfg.host}:{cfg.port}/"
     if cfg.token:
@@ -119,7 +123,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     line(True, f"база: {cfg.db_path} (поиск FTS5: {'да' if store.has_fts else 'нет, будет LIKE'})")
     line(True, f"рабочая папка: {cfg.workspace}")
     brain = Brain(cfg, store)
-    line(brain.has_credentials(), "ключ Anthropic", "выполните `ant auth login` или положите ключ в config/anthropic.key")
+    ready = [b for b in NAMES if brain.available(b)]
+    line(bool(ready), "ключи: " + (", ".join(NAMES[b] for b in ready) or "нет ни одного"),
+         "вставьте ключ Claude, Gemini или Grok в окне Альтрона (⚙️ «Мозг и ключи») "
+         "или положите его в config/anthropic.key, gemini.key или xai.key")
+    if cfg.get("allow_open_apps", True):
+        from .apps import installed_apps
+        line(True, f"программы на компьютере: найдено {len(installed_apps())}")
     with socket.socket() as s:
         busy = s.connect_ex(("127.0.0.1", cfg.port)) == 0
     line(True, f"порт {cfg.port}: {'занят (возможно, Альтрон уже запущен)' if busy else 'свободен'}")

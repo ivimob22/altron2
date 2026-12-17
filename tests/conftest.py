@@ -14,6 +14,35 @@ from altron.events import EventBus
 from altron.storage import Store
 
 
+@pytest.fixture(autouse=True)
+def no_real_keys(tmp_path: Path, monkeypatch):
+    """Ключи и вход в Anthropic с машины разработчика не должны попадать в тесты."""
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "GEMINI_API_KEY", "GOOGLE_API_KEY", "XAI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+
+
+class FakeHttp:
+    """Подмена запросов к Gemini и Grok: заранее записанные ответы и журнал запросов."""
+
+    def __init__(self, responses: list):
+        self.responses = list(responses)
+        self.calls: list[dict] = []
+
+    def __call__(self, method: str, url: str, headers: dict, body):
+        self.calls.append({"method": method, "url": url, "headers": headers,
+                           "body": json.loads(json.dumps(body)) if body is not None else None})
+        if not self.responses:
+            raise AssertionError(f"неожиданный лишний запрос: {url}")
+        resp = self.responses.pop(0)
+        if isinstance(resp, Exception):
+            raise resp
+        return resp
+
+
 @pytest.fixture
 def cfg(tmp_path: Path):
     (tmp_path / "config").mkdir()

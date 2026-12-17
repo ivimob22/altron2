@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from . import apps as apps_mod
 from .config import Config
 from .events import EventBus
 from .storage import PROFILE_KEYS, Store, now_local
@@ -42,6 +43,9 @@ class ToolContext:
     source: str = "web"          # откуда пришла просьба: web, voice, telegram:<chat_id>, cli
     http_get: Callable[[str], Any] = http_get_json
     open_browser: Callable[[str], Any] = webbrowser.open
+    list_apps: Callable[[], list] = lambda: apps_mod.installed_apps()      # программы на компьютере
+    launch_app: Callable[[Any], Any] = lambda app: apps_mod.launch(app)
+    open_path: Callable[[Path], Any] = lambda path: apps_mod.open_path(path)  # файл или папка программой по умолчанию
 
 
 @dataclass
@@ -92,6 +96,8 @@ def validate(schema: dict, args: Any) -> str | None:
         typ = _TYPES.get(spec.get("type", ""))
         if typ is None:
             continue
+        if spec.get("type") == "integer" and isinstance(value, float) and value.is_integer():
+            args[key] = value = int(value)  # Gemini и Grok присылают целые числа как 5.0
         if isinstance(value, bool) and spec.get("type") in ("integer", "number"):
             return f"«{key}»: ожидалось число"
         if not isinstance(value, typ):
@@ -294,6 +300,45 @@ def _open_url(ctx: ToolContext, url: str) -> str:
     return f"Открыл {url}"
 
 
+def _apps_allowed(ctx: ToolContext) -> None:
+    if not ctx.cfg.get("allow_open_apps", True):
+        raise ToolError("запуск программ выключен в настройках (allow_open_apps)")
+
+
+def _list_apps(ctx: ToolContext, query: str = "") -> str:
+    _apps_allowed(ctx)
+    found = ctx.list_apps()
+    if query:
+        _, found = apps_mod.find(found, query)
+    if not found:
+        return "Ничего не нашёл." if query else "Не удалось получить список программ."
+    names = [a.name for a in found[:MAX_LIST_ENTRIES]]
+    more = f"\n… и ещё {len(found) - MAX_LIST_ENTRIES}" if len(found) > MAX_LIST_ENTRIES else ""
+    return "\n".join(names) + more
+
+
+def _open_app(ctx: ToolContext, name: str) -> str:
+    _apps_allowed(ctx)
+    app, similar = apps_mod.find(ctx.list_apps(), name)
+    if app is None:
+        if similar:
+            options = ", ".join(a.name for a in similar[:15])
+            raise ToolError(f"под «{name}» подходит несколько программ: {options}. Выбери одну и назови точно")
+        raise ToolError(f"не нашёл программу «{name}». Посмотри list_apps — может, она называется иначе")
+    ctx.launch_app(app)
+    return f"Открыл {app.name}"
+
+
+def _open_file(ctx: ToolContext, path: str = ".") -> str:
+    _apps_allowed(ctx)
+    target = _safe_path(ctx, path)
+    if not target.exists():
+        raise ToolError(f"нет такого файла или папки: {path}")
+    ctx.open_path(target)
+    shown = target.relative_to(ctx.cfg.workspace).as_posix()
+    return f"Открыл {'рабочую папку' if shown == '.' else shown}"
+
+
 # ---------- реестр ----------
 TOOLS: list[Tool] = [
     Tool("remember", "Запомнить надолго факт о хозяине или его делах (предпочтения, люди, планы, договорённости). "
@@ -337,8 +382,19 @@ TOOLS: list[Tool] = [
               ["path", "content"]), _write_file, "Пишу файл"),
     Tool("system_info", "Состояние этого компьютера: система, процессор, память, диск, батарея.",
          _obj({}), _system_info, "Смотрю компьютер"),
-    Tool("open_url", "Открыть ссылку в браузере на компьютере хозяина.",
-         _obj({"url": {"type": "string"}}, ["url"]), _open_url, "Открываю ссылку"),
+    Tool("open_url", "Открыть сайт или ссылку в браузере на компьютере хозяина. Если хозяин назвал сайт "
+         "без адреса («открой ютуб»), подставь адрес сам: https://www.youtube.com. Для поиска — "
+         "https://www.google.com/search?q=… или https://yandex.ru/search/?text=…",
+         _obj({"url": {"type": "string"}}, ["url"]), _open_url, "Открываю сайт"),
+    Tool("list_apps", "Список программ, установленных на компьютере хозяина. query — часть названия "
+         "(например «telegram» или «word»).",
+         _obj({"query": {"type": "string"}}), _list_apps, "Ищу программы"),
+    Tool("open_app", "Запустить программу на компьютере хозяина по названию, например «Блокнот», «Telegram», "
+         "«Spotify», «Steam». Если программа не найдена, посмотри list_apps.",
+         _obj({"name": {"type": "string"}}, ["name"]), _open_app, "Открываю программу"),
+    Tool("open_file", "Открыть файл или папку из рабочей папки Альтрона программой по умолчанию "
+         "(без path — саму рабочую папку).",
+         _obj({"path": {"type": "string"}}), _open_file, "Открываю файл"),
 ]
 
 BY_NAME = {t.name: t for t in TOOLS}

@@ -136,3 +136,16 @@ dialog h3 { font-size: 14px; color: var(--muted); text-transform: uppercase; let
 .key-row { display: flex; gap: 8px; }
 .key-row input { flex: 1; min-width: 0; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font: inherit; }
 .key-msg { color: #ffb4b4; font-size: 13px; }
+
+/* ---------- окно «Мозг и ключи» ---------- */
+.small { font-size: 13px; }
+.brain-pick select { width: 100%; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel-2); color: var(--text); font: inherit; }
+.providers { display: flex; flex-direction: column; gap: 10px; }
+.provider { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+.provider-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.provider-head b { font-size: 16px; }
+.provider-head .status { font-size: 13px; }
+.provider-head .status.on { color: var(--ok); }
+.provider-head .del-key { margin-left: auto; border: 0; background: none; color: var(--muted); font-size: 13px; text-decoration: underline; }
+.provider .how { font-size: 13px; color: var(--muted); }
+.provider .how a { color: var(--blue); }

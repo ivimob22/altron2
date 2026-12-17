@@ -34,7 +34,7 @@ def test_chat_stream(app_client, store):
     r = client.post("/api/chat", json={"text": "Сделай что-нибудь", "voice": True})
     assert r.status_code == 200
     evs = [json.loads(line[6:]) for line in r.text.splitlines() if line.startswith("data: ")]
-    assert evs[0]["type"] == "chat" and evs[-1] == {"type": "done", "text": "Готово."}
+    assert evs[0]["type"] == "chat" and evs[-1] == {"type": "done", "text": "Готово.", "brain": "claude"}
     chats = client.get("/api/chats").json()
     assert chats[0]["id"] == evs[0]["id"]
     msgs = client.get(f"/api/chats/{evs[0]['id']}").json()["messages"]
@@ -73,6 +73,28 @@ def test_key_can_be_saved_from_window(app_client, cfg):
     client, _ = app_client
     assert client.post("/api/key", json={"key": "hello"}).status_code == 400
     key = "sk-ant-api03-" + "x" * 40
-    assert client.post("/api/key", json={"key": f"  {key}\n"}).json() == {"ok": True}
+    assert client.post("/api/key", json={"key": f"  {key}\n"}).json()["ok"] is True
     assert (cfg.config_dir / "anthropic.key").read_text() == key
     assert key not in client.get("/api/status").text
+
+
+def test_several_keys_and_brain_choice(app_client, cfg):
+    client, _ = app_client
+    gemini_key = "AIzaSy" + "g" * 33
+    xai_key = "xai-" + "k" * 40
+    assert client.post("/api/key", json={"provider": "grok", "key": "sk-wrong-" + "x" * 30}).status_code == 400
+    assert client.post("/api/key", json={"provider": "gemini", "key": gemini_key}).status_code == 200
+    assert client.post("/api/key", json={"provider": "grok", "key": xai_key}).status_code == 200
+    st = client.get("/api/status")
+    assert gemini_key not in st.text and xai_key not in st.text      # ключи обратно не отдаются
+    info = {p["id"]: p for p in st.json()["providers"]}
+    assert info["gemini"]["saved_key"] and info["grok"]["saved_key"] and info["gemini"]["model"]
+    assert st.json()["brain"] == "auto"
+
+    assert client.post("/api/settings", json={"brain": "grok"}).json() == {"ok": True, "brain": "grok"}
+    assert client.get("/api/status").json()["brain"] == "grok"
+    assert client.post("/api/settings", json={"brain": "skynet"}).status_code == 400
+
+    assert client.delete("/api/key/gemini").json()["ok"] is True
+    assert not (cfg.config_dir / "gemini.key").exists()
+    assert client.delete("/api/key/skynet").status_code == 404

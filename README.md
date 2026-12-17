@@ -1,15 +1,18 @@
 # Альтрон — личный ИИ-помощник с голосом и памятью
 
 Альтрон слушает и отвечает голосом, помнит важное о вас, ставит напоминания, смотрит погоду,
-ищет в интернете, ведёт заметки в своей папке и знает, как себя чувствует компьютер.
-Думает через Claude (Anthropic). Работает на **macOS, Windows и Linux**: окно чата открывается
-в браузере на http://127.0.0.1:7777, а при желании Альтрон отвечает и в Telegram.
+ищет в интернете, открывает сайты и программы на компьютере, ведёт заметки в своей папке
+и знает, как себя чувствует компьютер. Думает через **Claude, Gemini или Grok** — можно подключить
+сразу несколько ключей, и если один не ответит, ответит другой. Работает на **macOS, Windows и Linux**:
+окно чата открывается в браузере на http://127.0.0.1:7777, а при желании Альтрон отвечает и в Telegram.
 
 ```
 «Альтрон, напомни в шесть вечера позвонить маме»   → ставит напоминание и напомнит голосом
 «Альтрон, какая завтра погода?»                     → погода для вашего города
 «Запомни, что я не ем острое»                       → запомнит и учтёт в следующий раз
 «Что нового про запуск Starship?»                   → поищет в интернете и назовёт источник
+«Открой YouTube»                                    → откроет сайт в браузере
+«Запусти Telegram» / «Открой блокнот»               → запустит программу на компьютере
 «Запиши список покупок: молоко, хлеб, яйца»         → сохранит файл в рабочей папке
 ```
 
@@ -19,19 +22,35 @@
    **Artifacts** скачайте **Altron-windows**. Если есть раздел **Releases** — можно взять `Altron-windows.zip` оттуда.
 2. Распакуйте архив в любую папку, например `Документы\Altron`, и дважды щёлкните **Altron.exe**.
    Если Windows покажет «Система Windows защитила ваш компьютер» — «Подробнее» → «Выполнить в любом случае».
-3. Откроется браузер. Вставьте ключ Anthropic в поле вверху окна — и можно разговаривать.
+3. Откроется браузер. Нажмите **⚙️ Мозг и ключи**, вставьте хотя бы один ключ (Claude, Gemini или Grok)
+   и нажмите «Сохранить» — можно разговаривать. Где взять ключ, написано там же.
 
 Чёрное окно Altron.exe не закрывайте: пока оно открыто, Альтрон работает. Память и настройки хранятся
 в папках `data` и `config` рядом с exe.
 
-Сборку делает [`.github/workflows/build.yml`](.github/workflows/build.yml): тесты на Windows, macOS и Linux,
-затем PyInstaller собирает `Altron.exe` и проверяет, что он запускается. Тег `v*` (например `v0.1.0`)
-публикует архив в Releases.
+Сборку делает [`.github/workflows/build.yml`](.github/workflows/build.yml): тесты на Windows, затем
+PyInstaller собирает `Altron.exe` и проверяет, что он запускается (тесты на macOS и Linux идут отдельно
+и сборку не задерживают). Тег `v*` (например `v0.2.0`) публикует архив в Releases.
+
+## Мозги и ключи
+
+| | Где взять ключ | Деньги | Поиск в интернете |
+|---|---|---|---|
+| **Claude** (Anthropic) | [console.anthropic.com](https://console.anthropic.com/settings/keys) | платно, по пополнению счёта | да |
+| **Gemini** (Google) | [aistudio.google.com](https://aistudio.google.com/apikey) | есть бесплатный лимит запросов | нет |
+| **Grok** (xAI) | [console.x.ai](https://console.x.ai) | платно | нет |
+
+Ключи вставляются в окне **⚙️ Мозг и ключи** (или файлами `config/anthropic.key`, `config/gemini.key`,
+`config/xai.key`) и хранятся только на этом компьютере. Там же выбирается, кто отвечает: «Авто» — первый
+по порядку `brain_order`, у кого есть ключ, или конкретный. Если он не смог ответить (кончились деньги,
+лимит, нет связи) и ещё ничего не успел сделать, сразу отвечает следующий. Под каждым ответом видно,
+кто отвечал. Все мозги помнят один и тот же разговор и умеют одно и то же — кроме поиска в интернете:
+он есть только у Claude.
 
 ## Установка из исходников
 
-Нужен Python 3.10+ и вход в Anthropic: `ant auth login` (браузерный вход в Claude Console,
-ключ создавать не нужно) или ключ API из console.anthropic.com в файле `config/anthropic.key`.
+Нужен Python 3.10+ и хотя бы один ключ (см. «Мозги и ключи»). Для Claude можно вместо ключа
+войти командой `ant auth login`.
 
 **macOS / Linux**
 
@@ -70,9 +89,15 @@ powershell -ExecutionPolicy Bypass -File install.ps1
   «Стоп» или щелчок по шару — замолчать.
 - **Одной фразой** — кнопка 🎤 рядом с полем ввода: скажите просьбу без имени.
 - **🔊** — включить или выключить озвучку ответов.
+- **⚙️ Мозг и ключи** — ключи Claude, Gemini, Grok и выбор, кто отвечает.
 - **В терминале** — `./altron.sh chat`.
 
 При первом разговоре Альтрон познакомится: спросит имя, город, язык и как обращаться — на «ты» или на «вы».
+
+Сайты и программы: «открой ютуб», «найди в гугле рецепт плова», «запусти Spotify», «открой папку
+с заметками». Альтрон запускает только программы из списка программ системы (меню «Пуск» в Windows,
+«Программы» на Маке, ярлыки приложений в Linux) — без произвольных команд. Нажимать кнопки и печатать
+внутри программ он не умеет. Выключить: `allow_open_apps: false` и `allow_open_url: false`.
 
 Голос работает в Chrome, Edge и Safari (Firefox пока не умеет распознавать речь). Распознавание
 и озвучку делает сам браузер, поэтому ничего тяжёлого скачивать не нужно.
@@ -83,9 +108,12 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 
 | Параметр | Что делает |
 |---|---|
+| `brain`, `brain_order` | кто отвечает (`auto`, `claude`, `gemini`, `grok`) и порядок замены |
 | `model`, `effort` | модель Claude (по умолчанию `claude-opus-5-5`) и глубина размышлений `low`…`max` |
+| `gemini_model`, `grok_model` | модели Gemini (`gemini-flash-latest`) и Grok (`grok-4.7`) |
 | `web_search` | поиск и чтение страниц в интернете (инструменты Anthropic, оплачиваются отдельно) |
 | `fallbacks` | если модель откажется отвечать, Anthropic передаст запрос резервной модели |
+| `allow_open_url`, `allow_open_apps` | открывать сайты в браузере и запускать программы |
 | `workspace` | папка, где Альтрон читает и пишет файлы; за её пределы он не выходит |
 | `voice.wake_words` | на какие имена отзываться |
 | `voice.lang` | язык распознавания и озвучки (`ru-RU`, `uz-UZ`, `en-US`…) |
@@ -108,22 +136,24 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 
 ```
 браузер (чат, микрофон, озвучка) ──SSE── server.py ── brain.py ── Claude API
-                                             │            │
+                                             │            │   └─ providers.py ── Gemini, Grok
                        scheduler.py ─ события ┘        tools.py ─ storage.py (SQLite)
-                       telegram_bot.py ──────────────────┘
+                       telegram_bot.py ──────────────────┘   └─ apps.py (программы)
 ```
 
-- `brain.py` — разговор с Claude: потоковый ответ, вызов инструментов, повтор после паузы
-  долгого поиска, сжатие слишком длинных разговоров в краткое содержание.
-- `tools.py` — 13 инструментов (память, профиль, напоминания, погода Open-Meteo, файлы,
-  состояние компьютера, открыть ссылку) плюс поиск и чтение страниц на стороне Anthropic.
+- `brain.py` — разговор: выбор мозга и замена при сбое, потоковый ответ Claude, вызов
+  инструментов, повтор после паузы долгого поиска, сжатие слишком длинных разговоров.
+- `providers.py` — Gemini и Grok через их HTTP API с теми же инструментами.
+- `tools.py` — 16 инструментов (память, профиль, напоминания, погода Open-Meteo, файлы,
+  состояние компьютера, сайты, программы) плюс поиск и чтение страниц на стороне Anthropic.
+- `apps.py` — список установленных программ (Windows: `Get-StartApps`, macOS: `.app`, Linux: `.desktop`) и запуск.
 - `storage.py` — память с полнотекстовым поиском SQLite FTS5 (находит «Ташкенте» по «Ташкент»).
 - `server.py` — FastAPI; пускает только запросы с этого компьютера (проверка Host и Origin),
   а при доступе из сети — только с токеном.
 - `web/` — окно чата без фреймворков: markdown, голос через Web Speech API, анимированный шар-«лицо».
 
 Проверка: `pip install -r requirements-dev.txt && pytest` — тесты гоняют настоящий SDK Anthropic
-на записанных ответах, без сети и без ключа.
+и запросы к Gemini и Grok на записанных ответах, без сети и без ключей.
 
 ## Чем отличается от [Nzxt20/altron](https://github.com/Nzxt20/altron)
 
@@ -132,20 +162,23 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 | | Nzxt20/altron | этот Альтрон |
 |---|---|---|
 | Системы | только Mac на Apple Silicon | macOS, Windows, Linux |
-| Объём | ~100 тыс. строк, 240 модулей | ~2,5 тыс. строк вместе с интерфейсом |
+| Объём | ~100 тыс. строк, 240 модулей | ~3,5 тыс. строк вместе с интерфейсом |
+| Модели | Claude, Gemini, Grok, Ollama | Claude, Gemini, Grok с автоматической заменой |
 | Распознавание речи | Whisper на Маке (~2 ГБ моделей) | в браузере, без загрузок |
 | Установка | ~6 ГБ, 5–15 минут | ~80 МБ, около минуты |
 | Офлайн-режим | да, через Ollama | нет, нужен интернет |
-| Управление Маком, почта, календарь, Blender, Unreal | да | нет |
+| Открыть сайт или программу | да (только Mac) | да, на всех системах |
+| Нажимать и печатать внутри программ, почта, календарь, Blender, Unreal | да | нет |
 | Лицензия | не указана | MIT |
 
 ## English (short)
 
-Altron is a personal voice assistant powered by Claude. It runs on macOS, Windows and Linux:
+Altron is a personal voice assistant powered by Claude, Gemini or Grok (several keys at once,
+with automatic hand-over when one fails). It runs on macOS, Windows and Linux:
 `./install.sh && ./altron.sh` (or `install.ps1` + `altron.cmd` on Windows) opens a chat at
 http://127.0.0.1:7777 with an always-on mic that answers phrases starting with "Altron".
 It remembers facts about you, sets reminders, checks the weather, searches the web, keeps notes in
-its own folder and can also answer in Telegram. Sign in with `ant auth login` or put an API key in
-`config/anthropic.key`. The UI and prompts are in Russian; set `voice.lang` and talk to it in your language.
+its own folder, opens websites and installed apps, and can also answer in Telegram. Paste your keys
+in ⚙️ «Мозг и ключи» (or put them in `config/anthropic.key`, `gemini.key`, `xai.key`). The UI and prompts are in Russian; set `voice.lang` and talk to it in your language.
 
 Лицензия — [MIT](LICENSE).

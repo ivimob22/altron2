@@ -10,8 +10,10 @@
     interim: $("interim"), banner: $("banner"), sidebar: $("sidebar"), toggleSide: $("toggleSide"),
     memoryDialog: $("memoryDialog"), openMemory: $("openMemory"), toasts: $("toasts"),
     profileView: $("profileView"), reminderList: $("reminderList"), factList: $("factList"),
-    assistantName: $("assistantName"),
+    assistantName: $("assistantName"), settingsDialog: $("settingsDialog"), openSettings: $("openSettings"),
+    brainSelect: $("brainSelect"), providerList: $("providerList"),
   };
+  const BRAIN_NAMES = { claude: "Claude", gemini: "Gemini", grok: "Grok" };
 
   const state = {
     chatId: localStorage.getItem("altron.chat") || null,
@@ -103,7 +105,8 @@
     else bubble.innerHTML = markdown(text || "");
     const meta = document.createElement("div");
     meta.className = "meta";
-    meta.textContent = [fmtTime(opts.ts), opts.channel === "voice" ? "🎙" : opts.channel === "telegram" ? "✈️" : ""].filter(Boolean).join(" ");
+    meta.textContent = [fmtTime(opts.ts), opts.channel === "voice" ? "🎙" : opts.channel === "telegram" ? "✈️" : "",
+      BRAIN_NAMES[opts.brain] ? "· " + BRAIN_NAMES[opts.brain] : ""].filter(Boolean).join(" ");
     if (role === "assistant") wrap.appendChild(tools);
     wrap.appendChild(bubble);
     if (opts.error) wrap.appendChild(errorBox(opts.error));
@@ -198,6 +201,7 @@
     const ans = addMessage("assistant", "");
     ans.bubble.classList.add("cursor");
     let full = "";
+    let brain = "";
     let liveChip = null;
     const speaker = viaVoice && state.speakOn ? new SentenceSpeaker() : null;
 
@@ -235,6 +239,8 @@
             liveChip = chip(ev.label, true);
             ans.tools.appendChild(liveChip);
             scrollDown();
+          } else if (ev.type === "done") {
+            brain = ev.brain || "";
           } else if (ev.type === "error") {
             ans.wrap.insertBefore(errorBox(ev.message), ans.meta);
             if (speaker && !full) speaker.push("Не получилось. " + ev.message);
@@ -247,7 +253,7 @@
       if (liveChip) liveChip.classList.remove("live");
       ans.bubble.classList.remove("cursor");
       if (!full && !ans.wrap.querySelector(".error")) ans.bubble.innerHTML = "<p class='muted'>(пустой ответ)</p>";
-      ans.meta.textContent = fmtTime(new Date().toISOString());
+      ans.meta.textContent = [fmtTime(new Date().toISOString()), BRAIN_NAMES[brain] ? "· " + BRAIN_NAMES[brain] : ""].filter(Boolean).join(" ");
       if (speaker) speaker.end();
       state.busy = false;
       els.send.disabled = false;
@@ -504,34 +510,80 @@
     }
   }
 
-  // ---------- ключ Anthropic ----------
-  function showKeyForm() {
-    els.banner.hidden = false;
-    els.banner.innerHTML = `
-      <form class="key-form" id="keyForm">
-        <div>Чтобы Альтрон заработал, нужен ключ Anthropic. Получите его на
-          <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener noreferrer">console.anthropic.com</a>
-          (раздел API Keys → Create Key) и вставьте сюда:</div>
-        <div class="key-row">
-          <input type="password" id="keyInput" placeholder="sk-ant-…" autocomplete="off" aria-label="Ключ Anthropic">
-          <button class="btn primary" type="submit">Сохранить</button>
-        </div>
-        <div class="key-msg" id="keyMsg"></div>
-      </form>`;
-    $("keyForm").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const msg = $("keyMsg");
-      try {
-        const res = await fetch("/api/key", { method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ key: $("keyInput").value }) });
-        if (!res.ok) throw new Error((await res.json()).detail || res.status);
-        els.banner.hidden = true;
-        els.banner.innerHTML = "";
-        toast("Ключ сохранён. Можно разговаривать!");
-      } catch (err) {
-        msg.textContent = "Не получилось: " + err.message;
+  // ---------- мозг и ключи ----------
+  const KEY_HELP = {
+    claude: { how: "Зайди на сайт, войди, нажми «Create Key», скопируй ключ. Платно: нужно пополнить баланс.", ph: "sk-ant-…", site: "console.anthropic.com" },
+    gemini: { how: "Войди своим Google-аккаунтом, нажми «Create API key», скопируй ключ. Есть бесплатный лимит.", ph: "AIza…", site: "aistudio.google.com" },
+    grok: { how: "Войди, открой «API Keys», нажми «Create API Key», скопируй ключ. Платно.", ph: "xai-…", site: "console.x.ai" },
+  };
+
+  function renderProviders(list) {
+    els.providerList.innerHTML = "";
+    for (const p of list) {
+      const help = KEY_HELP[p.id] || { how: "", ph: "", site: p.key_page };
+      const box = document.createElement("form");
+      box.className = "provider";
+      box.innerHTML = `
+        <div class="provider-head"><b></b><span class="status"></span><span class="muted small model"></span></div>
+        <div class="how"></div>
+        <div class="key-row"><input type="password" autocomplete="off"><button class="btn primary" type="submit">Сохранить</button></div>
+        <div class="key-msg"></div>`;
+      box.querySelector("b").textContent = p.name;
+      const status = box.querySelector(".status");
+      status.textContent = p.key ? "✅ подключён" : "нет ключа";
+      status.classList.toggle("on", p.key);
+      box.querySelector(".model").textContent = p.model ? `модель ${p.model}` : "";
+      const how = box.querySelector(".how");
+      const link = document.createElement("a");
+      link.href = p.key_page; link.target = "_blank"; link.rel = "noopener noreferrer"; link.textContent = help.site;
+      how.append("Где взять ключ: ", link, ". " + help.how);
+      const input = box.querySelector("input");
+      input.placeholder = p.saved_key ? "ключ сохранён — вставь новый, чтобы заменить" : help.ph;
+      input.setAttribute("aria-label", `Ключ ${p.name}`);
+      if (p.saved_key) {
+        const del = document.createElement("button");
+        del.type = "button"; del.className = "del-key"; del.textContent = "удалить ключ";
+        del.addEventListener("click", async () => {
+          if (!confirm(`Удалить ключ ${p.name}?`)) return;
+          const r = await api(`/api/key/${p.id}`, { method: "DELETE" });
+          renderProviders(r.providers);
+          updateBanner(r.providers);
+        });
+        box.querySelector(".provider-head").appendChild(del);
       }
-    });
+      box.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const msg = box.querySelector(".key-msg");
+        msg.textContent = "";
+        try {
+          const res = await fetch("/api/key", { method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ provider: p.id, key: input.value }) });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.detail || res.status);
+          renderProviders(data.providers);
+          updateBanner(data.providers);
+          toast(`Ключ ${p.name} сохранён.`);
+        } catch (err) {
+          msg.textContent = "Не получилось: " + err.message;
+        }
+      });
+      els.providerList.appendChild(box);
+    }
+  }
+
+  async function openSettings() {
+    const st = await api("/api/status");
+    els.brainSelect.value = st.brain || "auto";
+    renderProviders(st.providers || []);
+    if (!els.settingsDialog.open) els.settingsDialog.showModal();
+  }
+
+  function updateBanner(providers) {
+    if (providers.some((p) => p.key)) { els.banner.hidden = true; els.banner.innerHTML = ""; return; }
+    els.banner.hidden = false;
+    els.banner.innerHTML = `<div class="key-form"><div>Чтобы Альтрон заработал, нужен хотя бы один ключ: Claude, Gemini или Grok.
+      У Gemini есть бесплатный лимит.</div><div><button class="btn primary" type="button" id="bannerSettings">⚙️ Вставить ключ</button></div></div>`;
+    $("bannerSettings").addEventListener("click", () => openSettings().catch((e) => toast("Не удалось открыть настройки: " + e.message)));
   }
 
   // ---------- запуск ----------
@@ -540,9 +592,7 @@
       const st = await api("/api/status");
       els.assistantName.textContent = st.name || "Альтрон";
       if (st.voice) state.voice = { ...state.voice, ...st.voice };
-      if (!st.credentials) {
-        showKeyForm();
-      }
+      updateBanner(st.providers || []);
     } catch {}
     els.speakToggle.setAttribute("aria-pressed", String(state.speakOn));
     if (!SR) { els.micToggle.disabled = true; els.pushToTalk.disabled = true; els.micToggle.title = "Распознавание речи недоступно в этом браузере"; }
@@ -567,6 +617,13 @@
   });
   els.orb.addEventListener("click", stopSpeaking);
   els.toggleSide.addEventListener("click", () => els.sidebar.classList.toggle("open"));
+  els.openSettings.addEventListener("click", () => openSettings().catch((e) => toast("Не удалось открыть настройки: " + e.message)));
+  els.brainSelect.addEventListener("change", async () => {
+    try {
+      await api("/api/settings", { method: "POST", body: JSON.stringify({ brain: els.brainSelect.value }) });
+      toast(els.brainSelect.value === "auto" ? "Отвечает первый, у кого есть ключ." : `Теперь отвечает ${BRAIN_NAMES[els.brainSelect.value]}.`);
+    } catch (e) { toast("Не получилось: " + e.message); }
+  });
   els.openMemory.addEventListener("click", () => openMemory().catch((e) => toast("Не удалось открыть память: " + e.message)));
   for (const h of document.querySelectorAll(".hint")) h.addEventListener("click", () => send(h.textContent));
 
