@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from . import __version__, autostart, hardware, monitor, providers, websearch
 from . import tray as tray_mod
 from . import voice as voice_mod
-from .brain import Brain
+from .brain import SPEEDS, Brain
 from .config import Config, delete_provider_key, save_provider_key
 from .events import EventBus
 from .providers import KEY_PAGES, NAMES, ProviderError, ollama_base, ollama_models
@@ -85,7 +85,8 @@ class KeyIn(BaseModel):
 
 
 class SettingsIn(BaseModel):
-    brain: str
+    brain: str | None = None
+    speed: str | None = None  # скорость Claude: fast | normal | smart
 
 
 class OllamaIn(BaseModel):
@@ -171,7 +172,7 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
         return FileResponse(WEB / "manifest.webmanifest", media_type="application/manifest+json")
 
     def providers_info() -> list[dict]:
-        models = {"claude": cfg.model, "gemini": cfg.get("gemini_model"), "grok": cfg.get("grok_model"),
+        models = {"claude": brain.claude_setup()[0], "gemini": cfg.get("gemini_model"), "grok": cfg.get("grok_model"),
                   "ollama": brain.ollama_model()}
         out = [{"id": p, "name": name, "key": brain.available(p), "saved_key": bool(cfg.provider_key(p)),
                 "model": models[p], "key_page": KEY_PAGES[p]} for p, name in NAMES.items()]
@@ -198,7 +199,8 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
         return {
             "name": cfg.get("assistant_name", "Альтрон"),
             "version": __version__,
-            "model": cfg.model,
+            "model": brain.claude_setup()[0],
+            "speed": brain.speed(),
             "credentials": any(brain.available(p) for p in NAMES),
             "brain": brain.choice(),
             "providers": providers_info(),
@@ -317,10 +319,15 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
 
     @app.post("/api/settings")
     def settings(body: SettingsIn) -> dict:
-        if body.brain not in ("auto", *NAMES):
+        if body.brain is not None and body.brain not in ("auto", *NAMES):
             raise HTTPException(400, "brain: auto, claude, gemini, grok или ollama")
-        store.set_setting("brain", body.brain)
-        return {"ok": True, "brain": brain.choice()}
+        if body.speed is not None and body.speed not in SPEEDS:
+            raise HTTPException(400, "speed: fast, normal или smart")
+        if body.brain is not None:
+            store.set_setting("brain", body.brain)
+        if body.speed is not None:
+            store.set_setting("speed", body.speed)
+        return {"ok": True, "brain": brain.choice(), "speed": brain.speed(), "providers": providers_info()}
 
     # Своя модель в Ollama. Только POST: запрос уходит по адресу, который ввёл хозяин,
     # а изменяющие запросы с чужих сайтов отсекает проверка Origin выше.

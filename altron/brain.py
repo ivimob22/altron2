@@ -17,17 +17,17 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+import os
 import threading
 import time
 import traceback
 from collections import defaultdict
-from pathlib import Path
 from typing import Any, Iterator
 
 import anthropic
 
 from . import hardware, monitor, providers
-from .config import Config
+from .config import Config, anthropic_login_exists
 from .confirm import Confirmations
 from .events import EventBus
 from .prompts import SUMMARY_PROMPT, SYSTEM_PROMPT, context_block
@@ -46,6 +46,7 @@ MEMORIES_IN_CONTEXT = 5
 TRANSCRIPT_MESSAGES = 40   # сколько последних сообщений видят Gemini и Grok
 KEEP_WHOLE = 4             # последние сообщения своей модели передаются целиком
 OLD_MESSAGE_CHARS = 600    # более ранние длинные ответы сокращаются до этого размера
+SPEEDS = ("fast", "normal", "smart")  # скорость ответа Claude (см. Brain.claude_setup)
 _UNSET = "\x00"
 
 
@@ -77,6 +78,7 @@ class Brain:
         # Что сейчас со своей моделью: idle, checking, loading, ready, missing, offline, error (для окна).
         self.ollama_state: dict[str, str] = {"state": "idle", "message": ""}
         self.confirmations = Confirmations(bus)  # «Разрешить?» в окне Альтрона для опасных действий
+        self._fast_unavailable: set[str] = set()  # быстрые модели, которые Anthropic не дала этому ключу
 
     # ---------- подключение ----------
     @property
@@ -92,9 +94,24 @@ class Brain:
         self._client = None
 
     def has_credentials(self) -> bool:
-        if self._client is not None or self.cfg.anthropic_key:
+        if self._client is not None or self.cfg.anthropic_key or os.environ.get("ANTHROPIC_AUTH_TOKEN"):
             return True
-        return (Path.home() / ".config" / "anthropic").exists()
+        return anthropic_login_exists()
+
+    # ---------- скорость Claude ----------
+    def speed(self) -> str:
+        chosen = self.store.get_setting("speed", "") or str(self.cfg.get("speed", "normal"))
+        return chosen if chosen in SPEEDS else "normal"
+
+    def claude_setup(self) -> tuple[str, str]:
+        """Модель и глубина размышлений Claude для текущей скорости."""
+        speed = self.speed()
+        if speed == "fast":
+            fast = str(self.cfg.get("fast_model") or "").strip()
+            return (fast if fast and fast not in self._fast_unavailable else self.cfg.model), "low"
+        if speed == "smart":
+            return self.cfg.model, "high"
+        return self.cfg.model, str(self.cfg.get("effort", "medium"))
 
     # ---------- своя модель в Ollama ----------
     def _setting(self, key: str) -> str:
@@ -296,10 +313,11 @@ class Brain:
         with self._guard:
             return self._locks[chat_id]
 
-    def _request(self, messages: list[dict], container: str | None) -> dict:
+    def _request(self, messages: list[dict], container: str | None,
+                 model: str | None = None, effort: str | None = None) -> dict:
         betas = [BINDING_BETA]
         kwargs: dict[str, Any] = {
-            "model": self.cfg.model,
+            "model": model or self.cfg.model,
             "max_tokens": int(self.cfg.get("max_tokens", 64000)),
             "system": SYSTEM_PROMPT,
             "messages": messages,
@@ -307,7 +325,7 @@ class Brain:
             # Размышления всегда адаптивные. Если история когда-то изменилась (сжатие, новая версия
             # подсказки), устаревшие блоки размышлений просто отбрасываются, а не ломают запрос.
             "thinking": {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}},
-            "output_config": {"effort": str(self.cfg.get("effort", "medium"))},
+            "output_config": {"effort": effort or str(self.cfg.get("effort", "medium"))},
             "cache_control": {"type": "ephemeral"},
         }
         if self.cfg.get("fallbacks", True):
@@ -558,12 +576,13 @@ class Brain:
     def _claude_turn(self, cid: str, history: list[dict], tctx: ToolContext) -> Iterator[dict]:
         container: str | None = None
         pauses = json_retries = 0
+        model, effort = self.claude_setup()
         try:
             for _ in range(MAX_STEPS):
                 if tctx.stopped():
                     return
                 try:
-                    with self.client.beta.messages.stream(**self._request(history, container)) as stream:
+                    with self.client.beta.messages.stream(**self._request(history, container, model, effort)) as stream:
                         for event in stream:
                             if event.type == "text":
                                 yield {"type": "text", "text": event.text}
@@ -580,6 +599,17 @@ class Brain:
                     if json_retries > MAX_JSON_RETRIES:
                         raise ProviderError("Модель несколько раз прислала нечитаемый вызов инструмента. "
                                             "Повтори просьбу.") from None
+                    continue
+                except (anthropic.BadRequestError, anthropic.NotFoundError, anthropic.PermissionDeniedError) as e:
+                    # Быструю модель этот ключ не получил (нет доступа, она не умеет что-то из запроса):
+                    # Anthropic отказала сразу, ещё до ответа, — тот же шаг отвечает основная модель.
+                    if model == self.cfg.model or "credit balance" in str(e.message).lower():
+                        raise
+                    log.warning("быстрая модель %s недоступна (%s), отвечает %s", model, e.message, self.cfg.model)
+                    self._fast_unavailable.add(model)
+                    yield {"type": "tool", "name": "notice",
+                           "label": f"Быстрая модель {model} недоступна — отвечает {self.cfg.model}"}
+                    model = self.cfg.model
                     continue
 
                 if getattr(msg, "container", None):
@@ -626,9 +656,9 @@ class Brain:
         except anthropic.AuthenticationError:
             raise ProviderError("Ключ Anthropic не подходит. Вставь рабочий ключ в ⚙️ «Мозг и ключи».") from None
         except anthropic.PermissionDeniedError as e:
-            raise ProviderError(f"Нет доступа к модели {self.cfg.model}: {e.message}") from None
+            raise ProviderError(f"Нет доступа к модели {model}: {e.message}") from None
         except anthropic.NotFoundError:
-            raise ProviderError(f"Модель {self.cfg.model} не найдена — проверь model в config/config.yaml.") from None
+            raise ProviderError(f"Модель {model} не найдена — проверь model в config/config.yaml.") from None
         except anthropic.RateLimitError:
             raise ProviderError("Слишком много запросов к Claude. Подожди минуту и повтори.") from None
         except anthropic.APIStatusError as e:

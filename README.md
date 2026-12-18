@@ -97,6 +97,16 @@
 
 ---
 
+**Скорость.** В том же окне — «Скорость Claude»: **Быстро** (лёгкая модель `claude-haiku-5-5` почти без
+раздумий — быстрее и дешевле всего, лучше для голоса), **Обычно** (`claude-opus-5-5`) или **Вдумчиво**
+(та же модель, но думает дольше). Если быструю модель ваш ключ не получил, отвечает основная — без ошибки.
+Из других мозгов быстрее всех Gemini Flash; скорость своей модели в Ollama зависит от видеокарты.
+
+**Вход без ключа.** Для Claude можно не вставлять ключ, а войти командой `ant auth login` (Anthropic CLI):
+это вход в аккаунт [console.anthropic.com](https://console.anthropic.com), оплата та же — по пополнению счёта.
+Подписка Claude Pro или Max (claude.ai) Альтрону не подходит: Anthropic разрешает входить ею только
+в свои приложения — Claude и Claude Code.
+
 ## Своя нейросеть в Ollama
 
 [Ollama](https://ollama.com) запускает нейросеть на вашем компьютере: без ключей, без денег и без интернета
@@ -330,6 +340,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 |---|---|
 | `brain`, `brain_order` | кто отвечает (`auto`, `claude`, `gemini`, `grok`, `ollama`) и порядок замены |
 | `model`, `effort` | модель Claude и глубина размышлений `low`…`max` |
+| `speed`, `fast_model` | скорость Claude: `fast` (модель `fast_model`, по умолчанию `claude-haiku-5-5`), `normal`, `smart` (окно настроек важнее) |
 | `gemini_model`, `grok_model` | модели Gemini и Grok |
 | `ollama_url`, `ollama_model`, `ollama_smart_model`, `ollama_mode` | своя модель: адрес, основная, для SMART, режим |
 | `ollama_num_ctx`, `ollama_num_predict`, `ollama_num_predict_smart`, `ollama_temperature`, `ollama_top_p`, `ollama_keep_alive` | параметры своей модели |

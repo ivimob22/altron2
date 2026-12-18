@@ -138,3 +138,44 @@ def test_stop_after_tool_call_keeps_claude_history_valid(make_brain, store):
     # следующий ход идёт как обычно, история только дописывается
     assert events_of(brain.run(cid, "Ладно, не надо", channel="web"))[-1]["text"] == "Не должен понадобиться."
     assert fake.requests[1]["messages"][:4] == hist
+
+def test_fast_speed_uses_light_model_without_long_thinking(make_brain, store):
+    store.set_setting("speed", "fast")
+    brain, fake = make_brain([message_stream([{"type": "text", "text": "Быстро."}], "end_turn")])
+    events_of(brain.run(None, "привет"))
+    assert fake.requests[0]["model"] == "claude-haiku-5-5"
+    assert fake.requests[0]["output_config"] == {"effort": "low"}
+
+
+def test_smart_speed_thinks_deeper(make_brain, store):
+    store.set_setting("speed", "smart")
+    brain, fake = make_brain([message_stream([{"type": "text", "text": "Подумал."}], "end_turn")])
+    events_of(brain.run(None, "привет"))
+    assert fake.requests[0]["model"] == "claude-opus-5-5"
+    assert fake.requests[0]["output_config"] == {"effort": "high"}
+
+
+def test_unavailable_fast_model_hands_over_to_main_model(make_brain, store):
+    store.set_setting("speed", "fast")
+    brain, fake = make_brain([
+        (404, {"type": "error", "error": {"type": "not_found_error", "message": "model: claude-haiku-5-5"}}),
+        message_stream([{"type": "text", "text": "Ответила основная."}], "end_turn"),
+        message_stream([{"type": "text", "text": "И снова она."}], "end_turn"),
+    ])
+    evs = events_of(brain.run(None, "привет"))
+    assert [r["model"] for r in fake.requests] == ["claude-haiku-5-5", "claude-opus-5-5"]
+    assert fake.requests[1]["output_config"] == {"effort": "low"}
+    assert any(e["type"] == "tool" and e["name"] == "notice" for e in evs)
+    assert not any(e["type"] == "error" for e in evs)
+    assert evs[-1]["text"] == "Ответила основная."
+    # Второй раз недоступную модель уже не просим.
+    cid = evs[0]["id"]
+    events_of(brain.run(cid, "ещё"))
+    assert fake.requests[2]["model"] == "claude-opus-5-5"
+
+
+def test_main_model_error_is_not_retried(make_brain, store):
+    brain, fake = make_brain([(404, {"type": "error", "error": {"type": "not_found_error", "message": "нет"}})])
+    evs = events_of(brain.run(None, "привет"))
+    assert len(fake.requests) == 1
+    assert "не найдена" in [e for e in evs if e["type"] == "error"][0]["message"]

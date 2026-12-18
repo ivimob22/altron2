@@ -11,7 +11,7 @@
     memoryDialog: $("memoryDialog"), openMemory: $("openMemory"), toasts: $("toasts"),
     profileView: $("profileView"), reminderList: $("reminderList"), factList: $("factList"),
     assistantName: $("assistantName"), settingsDialog: $("settingsDialog"), openSettings: $("openSettings"),
-    brainSelect: $("brainSelect"), providerList: $("providerList"), offline: $("offline"), ollamaBox: $("ollamaBox"),
+    brainSelect: $("brainSelect"), speedSelect: $("speedSelect"), providerList: $("providerList"), offline: $("offline"), ollamaBox: $("ollamaBox"),
     modeToggle: $("modeToggle"), voiceBanner: $("voiceBanner"), appFoot: $("appFoot"), appVersion: $("appVersion"),
     quitApp: $("quitApp"), windowBox: $("windowBox"), closeToTray: $("closeToTray"), autostartBox: $("autostartBox"),
     hotkeyInput: $("hotkeyInput"), hotkeySave: $("hotkeySave"), windowNote: $("windowNote"), voiceBox: $("voiceBox"),
@@ -1160,7 +1160,7 @@
 
   // ---------- мозг и ключи ----------
   const KEY_HELP = {
-    claude: { how: "Зайди на сайт, войди, нажми «Create Key», скопируй ключ. Платно: нужно пополнить баланс.", ph: "sk-ant-…", site: "console.anthropic.com" },
+    claude: { how: "Зайди на сайт, войди, нажми «Create Key», скопируй ключ. Платно: нужно пополнить баланс. Можно и без ключа: войти командой ant auth login.", ph: "sk-ant-…", site: "console.anthropic.com" },
     gemini: { how: "Войди своим Google-аккаунтом, нажми «Create API key», скопируй ключ. Есть бесплатный лимит.", ph: "AIza…", site: "aistudio.google.com" },
     grok: { how: "Войди, открой «API Keys», нажми «Create API Key», скопируй ключ. Платно.", ph: "xai-…", site: "console.x.ai" },
   };
@@ -1520,6 +1520,7 @@
   async function openSettings() {
     const st = await api("/api/status");
     els.brainSelect.value = st.brain || "auto";
+    els.speedSelect.value = st.speed || "normal";
     applyProviders(st.providers || []);
     applyStatus(st);
     api("/api/websearch").then(renderSearch).catch(() => {});
@@ -1806,6 +1807,13 @@
       if (els.brainSelect.value === "ollama" && !(await api("/api/status")).providers.find((p) => p.id === "ollama").key) {
         toast("Ollama ещё не подключена: выбери модель в карточке Ollama ниже.");
       }
+    } catch (e) { toast("Не получилось: " + e.message); }
+  });
+  els.speedSelect.addEventListener("change", async () => {
+    try {
+      const r = await api("/api/settings", { method: "POST", body: JSON.stringify({ speed: els.speedSelect.value }) });
+      applyProviders(r.providers);
+      toast({ fast: "Claude отвечает быстро.", normal: "Claude отвечает как обычно.", smart: "Claude думает вдумчивее." }[r.speed]);
     } catch (e) { toast("Не получилось: " + e.message); }
   });
   for (const h of document.querySelectorAll(".hint")) h.addEventListener("click", () => send(h.textContent));
