@@ -71,6 +71,7 @@ class Brain:
         self._stream = stream or providers.stream_ndjson  # потоковые ответы Ollama (в тестах — подмена)
         self._guard = threading.Lock()
         self._locks: dict[str, threading.Lock] = defaultdict(threading.Lock)
+        self._stops: set[str] = set()  # разговоры, в которых хозяин нажал «Стоп»
         self._probe_cache: dict[tuple[str, str], tuple[float, dict]] = {}
         self._fit_cache: dict[tuple[str, str, int], tuple[float, hardware.Fit]] = {}
         # Что сейчас со своей моделью: idle, checking, loading, ready, missing, offline, error (для окна).
@@ -317,6 +318,35 @@ class Brain:
         kwargs["betas"] = betas
         return kwargs
 
+    # ---------- «Стоп» ----------
+    def stop(self, chat_id: str) -> bool:
+        """Остановить ответ в разговоре. Действует со следующего события ответа: начатый инструмент
+        доработает, но следующий шаг уже не начнётся. False — в этом разговоре сейчас никто не отвечает."""
+        lock = self._locks.get(chat_id)
+        if lock is None or not lock.locked():
+            return False
+        self._stops.add(chat_id)
+        return True
+
+    def _stopped(self, cid: str) -> bool:
+        return cid in self._stops
+
+    @staticmethod
+    def _close_history(history: list[dict], answer: str) -> None:
+        """После «Стоп» история Claude должна остаться правильной: на каждый вызов инструмента — результат,
+        а оборванный ответ — сообщением ассистента, чтобы следующий ход начался с чистого места."""
+        last = history[-1] if history else None
+        if last and last.get("role") == "assistant":
+            ids = [b.get("id") for b in last.get("content", []) if isinstance(b, dict) and b.get("type") == "tool_use"]
+            if ids:
+                history.append({"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": i, "content": "Хозяин остановил ответ — не выполнено.",
+                     "is_error": True} for i in ids]})
+                last = history[-1]
+        if last and last.get("role") == "user":
+            history.append({"role": "assistant", "content": [
+                {"type": "text", "text": (answer + "\n\n" if answer else "") + "(Хозяин остановил ответ.)"}]})
+
     # ---------- один ход разговора ----------
     def run(self, chat_id: str | None, text: str, channel: str = "web") -> Iterator[dict]:
         """Ответить на сообщение. Отдаёт события: chat, text, tool, done, error."""
@@ -332,6 +362,7 @@ class Brain:
         if not lock.acquire(timeout=180):
             yield {"type": "error", "message": "Я ещё отвечаю на предыдущее сообщение в этом разговоре."}
             return
+        self._stops.discard(cid)
         try:
             yield from self._turn(cid, text, channel)
         except Exception as e:  # noqa: BLE001 — сбой одного ответа не должен ронять окно чата или бота
@@ -340,6 +371,7 @@ class Brain:
             yield {"type": "error", "message": f"Внутренняя ошибка Альтрона: {type(e).__name__}: {e}"}
             yield {"type": "done", "text": ""}
         finally:
+            self._stops.discard(cid)
             lock.release()
 
     def _turn(self, cid: str, text: str, channel: str) -> Iterator[dict]:
@@ -378,11 +410,13 @@ class Brain:
         local = channel in ("web", "voice")
         tctx = ToolContext(cfg=self.cfg, store=self.store, bus=self.bus, source="web" if local else channel,
                            # опасные действия подтверждаются в окне Альтрона; из Telegram и терминала — нет
-                           confirm=self.confirmations.ask if local else None)
+                           confirm=self.confirmations.ask if local else None,
+                           stopped=lambda: self._stopped(cid))
         answer_parts: list[str] = []
         used: list[str] = []
         failures: list[str] = []
         answered_by: str | None = None
+        stopped = False
 
         if note:
             yield {"type": "tool", "name": "brain", "label": note}
@@ -391,6 +425,9 @@ class Brain:
                             "или подключи свою модель в Ollama.")
 
         for i, brain in enumerate(brains):
+            if self._stopped(cid):
+                stopped = True
+                break
             acted = False
             if brain == "claude":
                 steps = self._claude_turn(cid, history, tctx)
@@ -400,6 +437,9 @@ class Brain:
                 steps = self._other_turn(brain, earlier, f"{ctx_full}\n\n{text}", tctx)
             try:
                 for ev in steps:
+                    if self._stopped(cid):
+                        stopped = True
+                        break
                     if ev["type"] == "text":
                         answer_parts.append(ev["text"])
                         acted = True
@@ -407,6 +447,9 @@ class Brain:
                         used.append(ev["label"])
                         acted = acted or ev.get("name") != "notice"  # пометка — ещё не действие
                     yield ev
+                stopped = stopped or self._stopped(cid)
+                if stopped:
+                    steps.close()  # закрывает поток к модели: генерация на её стороне тоже прекращается
                 answered_by, failures = brain, []
                 break
             except ProviderError as e:
@@ -418,7 +461,12 @@ class Brain:
                 yield {"type": "tool", "name": "switch", "label": f"{NAMES[brain]} не ответил — спрашиваю {NAMES[nxt]}"}
 
         answer = "".join(answer_parts).strip()
-        if answered_by and answered_by != "claude" and answer:
+        if stopped:
+            self._close_history(history, answer)
+            self.store.save_chat(cid, api_messages=history)
+            used.append("Остановлено")
+            yield {"type": "tool", "name": "stopped", "label": "Остановлено"}
+        elif answered_by and answered_by != "claude" and answer:
             history.append({"role": "assistant", "content": [{"type": "text", "text": answer}]})
             self.store.save_chat(cid, api_messages=history)
         error = "\n".join(failures) or None
@@ -512,6 +560,8 @@ class Brain:
         pauses = json_retries = 0
         try:
             for _ in range(MAX_STEPS):
+                if tctx.stopped():
+                    return
                 try:
                     with self.client.beta.messages.stream(**self._request(history, container)) as stream:
                         for event in stream:

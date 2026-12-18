@@ -385,3 +385,19 @@ def test_important_facts_are_always_in_context(ollama_brain, store):
     list(brain.run(None, "Что приготовить на ужин?", "web"))
     sent = stream.calls[0]["body"]["messages"][-1]["content"]
     assert "аллергия на орехи" in sent and "футбол" not in sent
+
+
+def test_stop_cuts_ollama_answer_and_keeps_partial_text(ollama_brain, store):
+    brain, stream = ollama_brain([say("Раз. ", "Два. ", "Три. ", "Четыре.")])
+    gen = brain.run(None, "Посчитай", "web")
+    evs = []
+    for ev in gen:
+        evs.append(ev)
+        if ev["type"] == "text" and ev["text"] == "Два. ":
+            brain.stop(evs[0]["id"])
+    assert texts(evs) == "Раз. Два. "
+    assert evs[-1] == {"type": "done", "text": "Раз. Два.", "brain": "ollama"}
+    chat = store.get_chat(evs[0]["id"])
+    assert chat["display"][-1]["text"] == "Раз. Два." and "Остановлено" in chat["display"][-1]["tools"]
+    assert "остановил" in chat["api_messages"][-1]["content"][0]["text"]
+    assert not brain._stops                                       # отметка «Стоп» не переходит на следующий ход

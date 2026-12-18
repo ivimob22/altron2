@@ -50,6 +50,8 @@ class ToolContext:
     windows: Callable[[], Any] = lambda: winctl.Win32Backend()                # окна Windows
     # Спросить хозяина в окне Альтрона (опасные действия): (разрешил ли, почему нет). None — спросить негде.
     confirm: Callable[[str], tuple[bool, str]] | None = None
+    # Хозяин нажал «Стоп»: инструменты этого ответа больше не запускаются.
+    stopped: Callable[[], bool] = lambda: False
 
 
 @dataclass
@@ -561,6 +563,8 @@ def run_tool(ctx: ToolContext, name: str, args: Any) -> tuple[str, bool]:
     tool = BY_NAME.get(name)
     if tool is None:
         return f"Нет инструмента {name}", True
+    if ctx.stopped():
+        return "Хозяин остановил ответ — не выполнено.", True
     problem = validate(tool.schema, args)
     if problem:
         return f"INVALID_INPUT: {problem}. Получено: {json.dumps(args, ensure_ascii=False)[:500]}", True

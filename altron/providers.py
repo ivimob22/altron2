@@ -184,6 +184,8 @@ def gemini_turn(*, key: str, model: str, system: str, transcript: list[dict], tc
                 for m in transcript]
     url = GEMINI_URL.format(model=urllib.parse.quote(model, safe=""))
     for _ in range(MAX_STEPS):
+        if tctx.stopped():
+            return
         body = {
             "systemInstruction": {"parts": [{"text": system + web_note(tctx.cfg)}]},
             "contents": contents,
@@ -265,6 +267,8 @@ def grok_turn(*, key: str, model: str, system: str, transcript: list[dict], tctx
     model_retry = True
     steps = 0
     while steps < MAX_STEPS:
+        if tctx.stopped():
+            return
         steps += 1
         body = {"model": model, "messages": messages, "tools": openai_tools(), "tool_choice": "auto"}
         try:
@@ -688,6 +692,8 @@ def ollama_turn(*, url: str, model: str, key: str, system: str, transcript: list
     use_think = think
     steps = 0
     while steps < MAX_STEPS:
+        if tctx.stopped():
+            return
         steps += 1
         body: dict[str, Any] = {"model": model, "messages": messages, "stream": True,
                                 "options": {"num_ctx": int(num_ctx), **(options or {})}}

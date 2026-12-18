@@ -30,6 +30,21 @@ LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1"}
 TOKEN_COOKIE = "altron_token"
 
 
+TOOL_GROUPS = [
+    ("Память", ("remember", "recall", "forget", "update_profile")),
+    ("Напоминания", ("add_reminder", "list_reminders", "cancel_reminder")),
+    ("Файлы в рабочей папке", ("list_files", "read_file", "write_file", "open_file")),
+    ("Компьютер и сайты", ("system_info", "open_url", "list_apps", "open_app", "get_weather")),
+    ("Интернет", ("internet_search",)),
+    ("Окна Windows", ("list_windows", "active_window", "window_action", "open_windows_settings",
+                      "window_controls", "click_control")),
+]
+
+
+class StopIn(BaseModel):
+    chat_id: str = Field(min_length=1, max_length=64)
+
+
 class ChatIn(BaseModel):
     text: str = Field(min_length=1, max_length=20_000)
     chat_id: str | None = Field(default=None, max_length=64)
@@ -206,6 +221,11 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
 
         return StreamingResponse(stream(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+    @app.post("/api/chat/stop")
+    def chat_stop(body: StopIn) -> dict:
+        """Кнопка «Стоп»: прервать ответ в разговоре (ответ, который уже пришёл, остаётся в истории)."""
+        return {"ok": brain.stop(body.chat_id)}
 
     @app.get("/api/chats")
     def chats() -> list[dict]:
@@ -550,6 +570,28 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
     def window_control_set(body: dict) -> dict:
         store.set_setting("window_control", "1" if body.get("enabled") else "0")
         return window_control_get()
+
+    @app.get("/api/tools")
+    def tools_list() -> dict:
+        """Раздел «Инструменты»: что Альтрон умеет делать сам, что сейчас выключено и почему,
+        и сколько времени заняли последние запуски. Только для показа: запускать отсюда ничего нельзя."""
+        from .tools import TOOLS
+        win = window_control_get()
+        win_off = ("только в Windows" if not win["supported"] else
+                   "выключено в config.yaml (allow_window_control)" if not win["allowed_by_config"] else
+                   "выключено в разделе «Инструменты»" if not win["enabled"] else "")
+        search_off = "" if websearch.configured(cfg) else "нужен ключ Brave Search или Tavily (у Claude поиск свой)"
+        out = []
+        for t in TOOLS:
+            group = next((g for g, names in TOOL_GROUPS if t.name in names), "Другое")
+            off = win_off if group == "Окна Windows" else search_off if t.name == "internet_search" else ""
+            out.append({"name": t.name, "label": t.label or t.name, "description": t.description, "group": group,
+                        "enabled": not off, "off_reason": off,
+                        # закрыть окно (window_action close) и нажать кнопку — только после «Разрешить»
+                        "confirm": t.name in ("click_control", "window_action")})
+        summary = monitor.METRICS.summary()
+        return {"tools": out, "groups": [g for g, _ in TOOL_GROUPS], "window_control": win,
+                "stats": summary["tools"], "recent": summary["recent_tools"]}
 
     # ---------- голос на этом компьютере ----------
     @app.get("/api/voice")
