@@ -20,6 +20,10 @@ DEFAULTS: dict[str, Any] = {
     "model": "claude-opus-5-5",
     # Глубина размышлений: low | medium | high | xhigh | max. medium — быстрые ответы для голоса и чата.
     "effort": "medium",
+    # Скорость ответа Claude: fast — лёгкая модель fast_model почти без раздумий (лучше всего для голоса),
+    # normal — model и effort отсюда, smart — model с глубокими раздумьями. Выбор в окне настроек важнее.
+    "speed": "normal",
+    "fast_model": "claude-haiku-5-5",
     "max_tokens": 64000,
     # Резервная модель на стороне Anthropic, если основная откажется отвечать.
     "fallbacks": True,
@@ -36,6 +40,9 @@ DEFAULTS: dict[str, Any] = {
     "ollama_url": "http://127.0.0.1:11434",
     "ollama_model": "",
     "ollama_num_ctx": 8192,
+    # Как открывать Альтрона: app — отдельным окном без вкладок и адресной строки (Chrome или Edge
+    # в режиме приложения), browser — вкладкой браузера по умолчанию.
+    "window": "app",
     # Открывать ссылки в браузере на этом компьютере по просьбе.
     "allow_open_url": True,
     # Запускать программы, установленные на этом компьютере (только из списка программ системы).
@@ -50,6 +57,31 @@ DEFAULTS: dict[str, Any] = {
     },
     "telegram": {"enabled": False, "allowed_user_ids": []},
 }
+
+
+def anthropic_config_dir() -> Path:
+    """Где SDK Anthropic хранит вход `ant auth login`: ~/.config/anthropic, в Windows — %APPDATA%\\Anthropic."""
+    if os.environ.get("ANTHROPIC_CONFIG_DIR"):
+        return Path(os.environ["ANTHROPIC_CONFIG_DIR"])
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA")
+        return (Path(appdata) if appdata else Path.home() / "AppData" / "Roaming") / "Anthropic"
+    return Path.home() / ".config" / "anthropic"
+
+
+def anthropic_login_exists() -> bool:
+    """Выполнен ли вход в Anthropic без ключа (`ant auth login`): есть настройки активного профиля SDK."""
+    base = anthropic_config_dir()
+    profile = os.environ.get("ANTHROPIC_PROFILE", "").strip()
+    if not profile:
+        try:
+            profile = (base / "active_config").read_text(encoding="utf-8").strip()
+        except OSError:
+            profile = ""
+    profile = profile or "default"
+    if any(c in profile for c in "/\\") or profile.startswith("."):
+        return False
+    return (base / "configs" / f"{profile}.json").is_file()
 
 
 def _merge(base: dict, extra: dict) -> dict:

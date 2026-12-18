@@ -13,7 +13,6 @@ import os
 import socket
 import sys
 import threading
-import webbrowser
 
 from . import __version__
 from . import config as config_mod
@@ -22,6 +21,7 @@ from .events import EventBus
 from .providers import NAMES
 from .scheduler import ReminderLoop
 from .storage import Store
+from .window import open_window
 
 
 ALREADY_RUNNING = False  # второй запуск: Альтрон уже работает, окно можно сразу закрыть
@@ -59,6 +59,13 @@ def _windows_console() -> None:
         kernel.SetConsoleTitleW("Альтрон — не закрывайте это окно")
     except Exception:  # noqa: BLE001 — не консоль или нет прав: просто работаем дальше
         pass
+
+
+def _show(cfg, url: str) -> None:
+    """Открыть окно Альтрона: своё окно (Chrome или Edge без вкладок) или вкладку браузера."""
+    how = open_window(url, cfg.data_dir / "window", str(cfg.get("window", "app")))
+    if how == "browser" and cfg.get("window", "app") == "app":
+        print("Chrome и Edge не найдены — открываю Альтрона во вкладке браузера.")
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
@@ -102,7 +109,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         ALREADY_RUNNING = True
         print(f"Альтрон уже запущен — открываю {url}")
         if not args.no_browser:
-            webbrowser.open(url)
+            _show(cfg, url)
         return 0
 
     _log_to_file(cfg)
@@ -110,7 +117,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     print(f"Альтрон {__version__} — {url}")
     print("Не закрывайте это окно: пока оно открыто, Альтрон работает. Свернуть можно кнопкой «—».")
     if not args.no_browser:
-        threading.Timer(1.2, lambda: webbrowser.open(url)).start()
+        threading.Timer(1.2, lambda: _show(cfg, url)).start()
     uvicorn.run(create_app(cfg, store, brain, bus), host=cfg.host, port=cfg.port, log_level="warning")
     print("Альтрон выключен.")
     return 0
@@ -214,7 +221,7 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("serve", parents=[common], help="окно чата с голосом (по умолчанию)")
     s.add_argument("--host")
     s.add_argument("--port", type=int)
-    s.add_argument("--no-browser", action="store_true", help="не открывать браузер")
+    s.add_argument("--no-browser", action="store_true", help="не открывать окно Альтрона")
     sub.add_parser("chat", parents=[common], help="разговор в терминале")
     sub.add_parser("doctor", parents=[common], help="проверить установку")
     if not any(a in COMMANDS for a in argv) and not any(a in ("-h", "--help", "--version") for a in argv):

@@ -17,13 +17,14 @@ from altron.storage import Store
 @pytest.fixture(autouse=True)
 def no_real_keys(tmp_path: Path, monkeypatch):
     """Ключи и вход в Anthropic с машины разработчика не должны попадать в тесты."""
-    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "GEMINI_API_KEY", "GOOGLE_API_KEY", "XAI_API_KEY",
-                 "OLLAMA_API_KEY"):
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CONFIG_DIR", "ANTHROPIC_PROFILE",
+                 "GEMINI_API_KEY", "GOOGLE_API_KEY", "XAI_API_KEY", "OLLAMA_API_KEY"):
         monkeypatch.delenv(name, raising=False)
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("APPDATA", str(home / "AppData" / "Roaming"))  # вход `ant auth login` в Windows
 
 
 class FakeHttp:

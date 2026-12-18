@@ -91,10 +91,24 @@ def test_several_keys_and_brain_choice(app_client, cfg):
     assert info["gemini"]["saved_key"] and info["grok"]["saved_key"] and info["gemini"]["model"]
     assert st.json()["brain"] == "auto"
 
-    assert client.post("/api/settings", json={"brain": "grok"}).json() == {"ok": True, "brain": "grok"}
+    r = client.post("/api/settings", json={"brain": "grok"}).json()
+    assert r["ok"] and r["brain"] == "grok" and r["speed"] == "normal"
     assert client.get("/api/status").json()["brain"] == "grok"
     assert client.post("/api/settings", json={"brain": "skynet"}).status_code == 400
 
     assert client.delete("/api/key/gemini").json()["ok"] is True
     assert not (cfg.config_dir / "gemini.key").exists()
     assert client.delete("/api/key/skynet").status_code == 404
+
+
+def test_speed_choice(app_client, store):
+    client, _ = app_client
+    assert client.get("/api/status").json()["speed"] == "normal"
+    r = client.post("/api/settings", json={"speed": "fast"})
+    assert r.status_code == 200 and r.json()["speed"] == "fast"
+    claude = next(p for p in r.json()["providers"] if p["id"] == "claude")
+    assert claude["model"] == "claude-haiku-5-5"
+    assert store.get_setting("speed") == "fast"
+    assert client.post("/api/settings", json={"speed": "turbo"}).status_code == 400
+    # Смена скорости не трогает выбор мозга.
+    assert client.post("/api/settings", json={"brain": "auto"}).json()["speed"] == "fast"
