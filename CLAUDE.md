@@ -41,6 +41,10 @@ Edge и Safari. Если в окне Альтрона распознавание
 - Своё окно — `altron/desktop.py` (pywebview): окно в главном потоке, сервер и службы (`scheduler.Services`)
   в фоновых. В тестах pywebview и реестр подменяются (`tests/test_desktop.py`). Пустого окна быть не должно:
   сначала заставка, потом интерфейс или страница с ошибкой.
+- Скорость Claude (`Brain.claude_setup`, окно ⚙️ «Скорость Claude»): `fast` — `fast_model` с `effort: low`;
+  если Anthropic сразу отказала быстрой модели (400/403/404), тот же шаг повторяет основная `model`.
+- Вход без ключа — `ant auth login` (аккаунт Console, `config.anthropic_login_exists`). Подписку Claude Pro/Max
+  (claude.ai) в Альтрона не встраивай: Anthropic разрешает её только в своих приложениях.
 - «Лицо» Альтрона — `altron/web/plasma-core.js`: процедурное плазменное ядро (WebGL, запасной canvas 2D),
   `window.PlasmaCore` = `window.AltronCore`: `setState()`, `kick()`, `refresh()`; каждое `.orb` — своё ядро.
   Состояния — записи `LOOKS` (все 7 состояний окна), настройки — `PlasmaCore.configure()`, `localStorage["altron.plasma"]`.

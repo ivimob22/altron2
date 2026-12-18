@@ -122,6 +122,15 @@
   <p class="muted small">Если выбранный не сможет ответить (кончились деньги, лимит, нет связи), сразу ответит следующий, у кого есть ключ.
     Поиск в интернете у Claude свой, у остальных — по ключу Brave Search или Tavily (ниже); открывать сайты и программы
     умеют все (у Ollama — если модель умеет инструменты).</p>
+  <h3>Скорость Claude</h3>
+  <label class="brain-pick">
+    <select id="speedSelect" aria-label="Скорость ответа Claude">
+      <option value="fast">Быстро — лёгкая модель, почти без раздумий (лучше для голоса)</option>
+      <option value="normal">Обычно</option>
+      <option value="smart">Вдумчиво — дольше, но умнее</option>
+    </select>
+  </label>
+  <p class="muted small">Чем быстрее, тем дешевле. Какая модель отвечает сейчас, видно в карточке Claude ниже.</p>
   <h3>Своя нейросеть</h3>
   <div id="ollamaBox" class="providers"></div>
   <h3>Ключи</h3>
