@@ -138,6 +138,7 @@ def test_tray_unavailable_is_not_an_error(monkeypatch):
 
 
 def test_icon_image_marks_mic():
+    pytest.importorskip("PIL")      # Pillow ставится вместе с треем только в Windows
     plain, mic = tray._icon_image(False), tray._icon_image(True)
     assert plain.size == (64, 64) and plain.getpixel((50, 50)) != mic.getpixel((50, 50))
 
