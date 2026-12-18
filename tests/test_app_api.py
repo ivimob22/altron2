@@ -196,3 +196,17 @@ def test_advice_only_suggests(make_client, store):
     assert a["recommended"]["model"] == providers.OLLAMA_RECOMMENDED and a["recommended"]["num_ctx"] == 4096
     assert a["differs"]["num_ctx"] == 4096
     assert brain.ollama_settings().num_ctx == 8192       # совет ничего не меняет сам
+
+
+def test_memory_edit_search_and_backup(make_client, store, cfg):
+    client, _, _, _ = make_client()
+    fid = client.post("/api/memory", json={"text": "Дочь зовут Айгерим", "important": True}).json()["id"]
+    assert client.patch(f"/api/memory/{fid}", json={"text": "Дочь хозяина зовут Айгерим"}).json()["important"] == 1
+    assert client.patch(f"/api/memory/{fid}", json={"text": " "}).status_code == 400
+    assert client.patch("/api/memory/999", json={"important": True}).status_code == 404
+    cid = store.create_chat(title="Семья")
+    store.save_chat(cid, display=[{"role": "user", "text": "Что подарить Айгерим?"}])
+    found = client.get("/api/search", params={"q": "Айгерим"}).json()
+    assert found["facts"][0]["id"] == fid and found["chats"][0]["id"] == cid
+    path = client.post("/api/memory/backup").json()["path"]
+    assert path.endswith(".db") and "backups" in path

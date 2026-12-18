@@ -15,6 +15,7 @@
     <div class="side-head">
       <button class="btn primary wide" id="newChat" type="button">＋ Новый разговор</button>
     </div>
+    <input class="chat-search" id="chatSearch" type="search" placeholder="Поиск по разговорам…" aria-label="Поиск по разговорам">
     <nav class="chat-list" id="chatList" aria-label="Разговоры"></nav>
     <div class="side-foot">
       <button class="btn ghost wide" id="openSettings" type="button">⚙️ Мозг и ключи</button>
@@ -78,7 +79,13 @@
   <h3>Напоминания</h3>
   <ul id="reminderList" class="item-list"></ul>
   <h3>Что я помню</h3>
-  <ul id="factList" class="item-list"></ul>
+  <div class="mem-tools">
+    <input id="factSearch" type="search" placeholder="Найти в памяти…" aria-label="Найти в памяти">
+    <button class="btn" id="factAdd" type="button">＋ Запомнить</button>
+    <button class="btn ghost" id="memBackup" type="button" title="Копия базы в data/backups">💾 Копия базы</button>
+  </div>
+  <p class="muted small">★ — важное: Альтрон помнит это в каждом разговоре. Нажмите на текст, чтобы исправить.</p>
+  <ul id="factList" class="item-list facts"></ul>
 </dialog>
 
 <dialog id="settingsDialog">

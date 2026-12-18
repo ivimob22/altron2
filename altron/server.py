@@ -46,6 +46,11 @@ class MicIn(BaseModel):
     on: bool
 
 
+class FactIn(BaseModel):
+    text: str | None = Field(default=None, max_length=2000)
+    important: bool | None = None
+
+
 class ConfirmIn(BaseModel):
     id: str = Field(min_length=1, max_length=40)
     ok: bool
@@ -218,12 +223,48 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
         return {"ok": store.delete_chat(chat_id)}
 
     @app.get("/api/memory")
-    def memory() -> list[dict]:
-        return store.list_facts()
+    def memory(q: str = "") -> list[dict]:
+        """Факты из долгой памяти (важные сверху); q — поиск по словам."""
+        return store.list_facts(query=q[:200])
+
+    @app.post("/api/memory")
+    def memory_add(body: FactIn) -> dict:
+        try:
+            fid, new = store.add_fact(body.text or "")
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        if body.important:
+            store.update_fact(fid, important=True)
+        return {"id": fid, "new": new}
+
+    @app.patch("/api/memory/{fact_id}")
+    def memory_edit(fact_id: int, body: FactIn) -> dict:
+        try:
+            fact = store.update_fact(fact_id, text=body.text, important=body.important)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        if fact is None:
+            raise HTTPException(404, "нет такого факта")
+        return fact
 
     @app.delete("/api/memory/{fact_id}")
     def memory_delete(fact_id: int) -> dict:
         return {"ok": store.delete_fact(fact_id)}
+
+    @app.post("/api/memory/backup")
+    def memory_backup() -> dict:
+        """Копия всей базы (память, разговоры, напоминания, настройки) в data/backups."""
+        path = store.backup()
+        return {"ok": True, "path": str(path)}
+
+    @app.get("/api/search")
+    def search(q: str) -> dict:
+        """Поиск сразу по памяти и по разговорам."""
+        q = q.strip()[:200]
+        if not q:
+            return {"facts": [], "chats": []}
+        chats_found = [c for c in store.search_chats(q) if not c["id"].startswith("tg-")]
+        return {"facts": store.list_facts(query=q, limit=30), "chats": chats_found}
 
     @app.post("/api/key")
     def set_key(body: KeyIn) -> dict:

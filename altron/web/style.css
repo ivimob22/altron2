@@ -197,3 +197,16 @@ dialog h3 { font-size: 14px; color: var(--muted); text-transform: uppercase; let
   box-shadow: 0 0 24px rgba(255, 181, 71, .25); display: grid; gap: .5rem; }
 .confirm-text { font-weight: 600; }
 #winctlBox .check { display: flex; gap: .5rem; align-items: flex-start; margin: .35rem 0; cursor: pointer; }
+
+/* память и поиск */
+.mem-tools { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
+.mem-tools input { flex: 1 1 12rem; }
+.facts li { display: flex; gap: .5rem; align-items: center; }
+.facts .fact-text { flex: 1; cursor: text; }
+.facts .fact-edit { flex: 1; }
+.facts .star { background: none; border: 0; color: #7f93b5; font-size: 1.1rem; cursor: pointer; padding: 0 .2rem; }
+.facts .star.on { color: #ffcf5c; }
+.chat-search { margin: 0 .75rem .5rem; width: calc(100% - 1.5rem); }
+.chat-item.found { flex-direction: column; align-items: flex-start; gap: .15rem; }
+.chat-item .snippet { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.pad { padding: .5rem .9rem; }

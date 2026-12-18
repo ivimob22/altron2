@@ -15,7 +15,8 @@
     modeToggle: $("modeToggle"), voiceBanner: $("voiceBanner"), appFoot: $("appFoot"), appVersion: $("appVersion"),
     quitApp: $("quitApp"), windowBox: $("windowBox"), closeToTray: $("closeToTray"), autostartBox: $("autostartBox"),
     hotkeyInput: $("hotkeyInput"), hotkeySave: $("hotkeySave"), windowNote: $("windowNote"), voiceBox: $("voiceBox"),
-    winctlBox: $("winctlBox"), winctlToggle: $("winctlToggle"), confirms: $("confirms"),
+    winctlBox: $("winctlBox"), factSearch: $("factSearch"), factAdd: $("factAdd"), memBackup: $("memBackup"),
+    chatSearch: $("chatSearch"), winctlToggle: $("winctlToggle"), confirms: $("confirms"),
   };
   const BRAIN_NAMES = { claude: "Claude", gemini: "Gemini", grok: "Grok", ollama: "Ollama" };
   const core = window.AltronCore || { attach() {}, setState() {}, kick() {} };
@@ -951,8 +952,90 @@
     els.profileView.textContent = p.length ? p.map(([k, v]) => `${labels[k] || k}: ${v}`).join(" · ") : "Пока пусто — Альтрон спросит при знакомстве.";
     fillList(els.reminderList, reminders, (r) => `${r.due.replace("T", " ").slice(0, 16)}${r.repeat !== "none" ? " 🔁" : ""} — ${r.text}`,
       (r) => api(`/api/reminders/${r.id}`, { method: "DELETE" }), "Напоминаний нет.");
-    fillList(els.factList, facts, (f) => f.text, (f) => api(`/api/memory/${f.id}`, { method: "DELETE" }), "Память пока пуста.");
+    renderFacts(facts);
     if (!els.memoryDialog.open) els.memoryDialog.showModal();
+  }
+
+  // Факты: ★ важное, правка по щелчку, удаление.
+  function renderFacts(facts) {
+    const ul = els.factList;
+    ul.innerHTML = "";
+    if (!facts.length) { const li = document.createElement("li"); li.className = "muted"; li.textContent = els.factSearch.value ? "Ничего не нашлось." : "Память пока пуста."; ul.append(li); return; }
+    for (const f of facts) {
+      const li = document.createElement("li");
+      const star = document.createElement("button");
+      star.type = "button"; star.className = "star" + (f.important ? " on" : "");
+      star.textContent = f.important ? "★" : "☆"; star.title = f.important ? "Важное — снять отметку" : "Отметить как важное";
+      star.addEventListener("click", async () => {
+        try { const nf = await api(`/api/memory/${f.id}`, { method: "PATCH", body: JSON.stringify({ important: !f.important }) });
+          Object.assign(f, nf); star.className = "star" + (f.important ? " on" : ""); star.textContent = f.important ? "★" : "☆"; }
+        catch (e) { toast("Не получилось: " + e.message); }
+      });
+      const span = document.createElement("span");
+      span.className = "fact-text"; span.textContent = f.text; span.title = "Нажмите, чтобы исправить"; span.tabIndex = 0;
+      const edit = () => {
+        const input = document.createElement("input");
+        input.value = f.text; input.className = "fact-edit"; input.maxLength = 2000;
+        span.replaceWith(input); input.focus();
+        let done = false;
+        const save = async (keep) => {
+          if (done) return; done = true;
+          const text = input.value.trim();
+          if (keep && text && text !== f.text) {
+            try { Object.assign(f, await api(`/api/memory/${f.id}`, { method: "PATCH", body: JSON.stringify({ text }) })); }
+            catch (e) { toast("Не сохранилось: " + e.message); }
+          }
+          span.textContent = f.text; input.replaceWith(span);
+        };
+        input.addEventListener("keydown", (e) => { if (e.key === "Enter") save(true); else if (e.key === "Escape") save(false); });
+        input.addEventListener("blur", () => save(true));
+      };
+      span.addEventListener("click", edit);
+      span.addEventListener("keydown", (e) => { if (e.key === "Enter") edit(); });
+      const del = document.createElement("button");
+      del.type = "button"; del.textContent = "✕"; del.title = "Забыть";
+      del.addEventListener("click", async () => { if (!confirm(`Забыть: «${f.text}»?`)) return; await api(`/api/memory/${f.id}`, { method: "DELETE" }); li.remove(); });
+      li.append(star, span, del);
+      ul.append(li);
+    }
+  }
+
+  let factTimer = null;
+  els.factSearch.addEventListener("input", () => {
+    clearTimeout(factTimer);
+    factTimer = setTimeout(async () => { try { renderFacts(await api("/api/memory?q=" + encodeURIComponent(els.factSearch.value))); } catch {} }, 250);
+  });
+  els.factAdd.addEventListener("click", async () => {
+    const text = prompt("Что запомнить? Одной фразой, например: «Хозяин не ест острое».");
+    if (!text || !text.trim()) return;
+    try { await postJSON("/api/memory", { text }); els.factSearch.value = ""; renderFacts(await api("/api/memory")); }
+    catch (e) { toast("Не получилось: " + e.message); }
+  });
+  els.memBackup.addEventListener("click", async () => {
+    try { const r = await postJSON("/api/memory/backup", {}); toast("Копия базы сохранена: " + r.path); }
+    catch (e) { toast("Не получилось: " + e.message); }
+  });
+
+  // Поиск по разговорам в боковой панели
+  let chatTimer = null;
+  els.chatSearch.addEventListener("input", () => {
+    clearTimeout(chatTimer);
+    chatTimer = setTimeout(() => { if (els.chatSearch.value.trim()) searchChats(els.chatSearch.value); else loadChats(); }, 250);
+  });
+  async function searchChats(q) {
+    let found;
+    try { found = (await api("/api/search?q=" + encodeURIComponent(q))).chats; } catch { return; }
+    els.chatList.innerHTML = "";
+    if (!found.length) { const d = document.createElement("div"); d.className = "muted small pad"; d.textContent = "Ничего не нашлось."; els.chatList.append(d); return; }
+    for (const c of found) {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "chat-item found" + (c.id === state.chatId ? " active" : "");
+      const t = document.createElement("span"); t.className = "t"; t.textContent = c.title || "Без названия";
+      const sn = document.createElement("small"); sn.className = "muted snippet"; sn.textContent = c.snippet;
+      b.append(t, sn);
+      b.addEventListener("click", () => { openChat(c.id); els.sidebar.classList.remove("open"); });
+      els.chatList.append(b);
+    }
   }
 
   function fillList(ul, items, label, remove, emptyText) {

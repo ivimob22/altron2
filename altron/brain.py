@@ -359,7 +359,11 @@ class Brain:
             except Exception:  # noqa: BLE001 — не вышло — продолжаем с полной историей
                 pass
 
-        memories = self.store.search_facts(text, limit=MEMORIES_IN_CONTEXT)
+        # Важные факты — всегда; остальные — найденные по словам просьбы.
+        important = self.store.important_facts(limit=5)
+        seen = {m["id"] for m in important}
+        memories = important + [m for m in self.store.search_facts(text, limit=MEMORIES_IN_CONTEXT)
+                                if m["id"] not in seen][:MEMORIES_IN_CONTEXT]
         self.store.mark_used([m["id"] for m in memories])
         profile = self.store.profile()
         ctx_text = context_block(now=now_local(), channel=channel, profile=profile,

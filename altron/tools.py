@@ -112,9 +112,11 @@ def validate(schema: dict, args: Any) -> str | None:
 
 
 # ---------- память и профиль ----------
-def _remember(ctx: ToolContext, fact: str) -> str:
+def _remember(ctx: ToolContext, fact: str, important: bool = False) -> str:
     fid, new = ctx.store.add_fact(fact)
-    return f"Запомнил (#{fid})." if new else f"Это я уже помню (#{fid})."
+    if important:
+        ctx.store.update_fact(fid, important=True)
+    return (f"Запомнил (#{fid})." if new else f"Это я уже помню (#{fid}).") + (" Отметил как важное." if important else "")
 
 
 def _recall(ctx: ToolContext, query: str, limit: int = 8) -> str:
@@ -437,7 +439,10 @@ def _click_control(ctx: ToolContext, window: str, control: str) -> str:
 TOOLS: list[Tool] = [
     Tool("remember", "Запомнить надолго факт о хозяине или его делах (предпочтения, люди, планы, договорённости). "
          "Пиши факт одной законченной фразой от третьего лица, например «Хозяин не ест острое».",
-         _obj({"fact": {"type": "string", "description": "Факт одной фразой"}}, ["fact"]), _remember, "Запоминаю"),
+         _obj({"fact": {"type": "string", "description": "Факт одной фразой"},
+               "important": {"type": "boolean", "description": "true — важное, что нужно помнить всегда "
+                                                              "(аллергия, имена близких, главные правила хозяина)"}},
+              ["fact"]), _remember, "Запоминаю"),
     Tool("recall", "Найти в долгой памяти факты по словам запроса. Используй, когда нужен контекст о хозяине, "
          "которого нет в разговоре.",
          _obj({"query": {"type": "string"}, "limit": {"type": "integer", "description": "Сколько фактов, по умолчанию 8"}},

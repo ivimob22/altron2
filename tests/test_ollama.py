@@ -375,3 +375,13 @@ def test_pull_streams_progress_and_checks_name(cfg, store):
     with pytest.raises(ProviderError) as e:
         list(ollama_pull(url="127.0.0.1:11434", model="nosuch:1b", stream=stream))
     assert "ollama.com/search" in e.value.message
+
+
+def test_important_facts_are_always_in_context(ollama_brain, store):
+    brain, stream = ollama_brain([say("Хорошо.")])
+    fid, _ = store.add_fact("У хозяина аллергия на орехи")
+    store.update_fact(fid, important=True)
+    store.add_fact("Хозяин любит футбол")
+    list(brain.run(None, "Что приготовить на ужин?", "web"))
+    sent = stream.calls[0]["body"]["messages"][-1]["content"]
+    assert "аллергия на орехи" in sent and "футбол" not in sent
