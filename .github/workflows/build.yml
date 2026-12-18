@@ -45,21 +45,24 @@ jobs:
         run: python -m pytest -q
 
       - name: Собрать Altron.exe
+        # --windowed: своё окно без чёрной консоли; --splash: картинка, пока exe распаковывается
         run: >-
-          pyinstaller --noconfirm --onefile --name Altron
+          pyinstaller --noconfirm --onefile --windowed --name Altron
+          --icon packaging/altron.ico
+          --splash packaging/splash.png
           --paths .
           --add-data "altron/web:altron/web"
           --collect-submodules uvicorn
           packaging/altron_app.py
 
-      - name: Проверить, что Altron.exe запускается и открывает окно
+      - name: Проверить, что Altron.exe запускается и отвечает
         shell: pwsh
         run: |
-          & dist\Altron.exe --version
-          if ($LASTEXITCODE -ne 0) { throw "Altron.exe --version не сработал" }
+          $v = Start-Process dist\Altron.exe -ArgumentList "--version" -PassThru -Wait
+          if ($v.ExitCode -ne 0) { throw "Altron.exe --version не сработал (код $($v.ExitCode))" }
           $p = Start-Process dist\Altron.exe -ArgumentList "serve", "--no-browser", "--port", "7799" -PassThru
           $ok = $false
-          foreach ($i in 1..30) {
+          foreach ($i in 1..40) {
             Start-Sleep -Seconds 1
             try {
               $st = Invoke-RestMethod http://127.0.0.1:7799/api/status
@@ -68,8 +71,30 @@ jobs:
             } catch {}
           }
           Stop-Process -Id $p.Id -Force
-          if (-not $ok) { throw "Altron.exe не ответил за 30 секунд" }
+          if (Test-Path dist\data\altron-console.log) { Get-Content dist\data\altron-console.log -Tail 20 }
+          if (-not $ok) { throw "Altron.exe не ответил за 40 секунд" }
           Write-Host "Altron.exe работает, версия $($st.version)"
+
+      - name: Проверить своё окно (WebView2)
+        # Окно открывается, интерфейс загружается и оживает, потом окно закрывается само.
+        # На серверах GitHub рабочего стола может не быть, поэтому выпуск этот шаг не останавливает.
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $guid = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+          $keys = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$guid", "HKCU:\Software\Microsoft\EdgeUpdate\Clients\$guid"
+          $pv = $keys | ForEach-Object { (Get-ItemProperty $_ -ErrorAction SilentlyContinue).pv } | Where-Object { $_ -and $_ -ne "0.0.0.0" } | Select-Object -First 1
+          if (-not $pv) {
+            Write-Host "WebView2 нет — ставлю"
+            Invoke-WebRequest "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile MicrosoftEdgeWebview2Setup.exe
+            Start-Process .\MicrosoftEdgeWebview2Setup.exe -ArgumentList "/silent", "/install" -Wait
+          } else { Write-Host "WebView2 $pv" }
+          $p = Start-Process dist\Altron.exe -ArgumentList "app", "--smoke-test", "--port", "7798" -PassThru
+          $null = $p.Handle
+          if (-not $p.WaitForExit(120000)) { Stop-Process -Id $p.Id -Force; throw "окно не закрылось за 2 минуты" }
+          if (Test-Path dist\data\altron-console.log) { Get-Content dist\data\altron-console.log -Tail 20 }
+          if ($p.ExitCode -ne 0) { throw "проверка окна не прошла (код $($p.ExitCode))" }
+          Write-Host "Окно Альтрона открывается и работает"
 
       - name: Упаковать
         shell: pwsh

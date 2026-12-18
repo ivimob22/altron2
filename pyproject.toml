@@ -4,15 +4,17 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "altron"
-version = "0.3.0"
+version = "2.0.0"
 description = "Альтрон — личный ИИ-помощник с голосом, памятью и напоминаниями на Claude, Gemini, Grok или своей модели в Ollama"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
-dependencies = ["anthropic>=2.22,<3", "fastapi>=0.115", "uvicorn>=0.30", "PyYAML>=6.0", "psutil>=5.9"]
+dependencies = ["anthropic>=2.22,<3", "fastapi>=0.115", "uvicorn>=0.30", "PyYAML>=6.0", "psutil>=5.9",
+                "pywebview>=5.3; sys_platform == 'win32'"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "httpx>=0.27"]
+window = ["pywebview>=5.3"]  # своё окно на macOS и Linux (нужен ещё GTK или Qt)
 
 [project.scripts]
 altron = "altron.__main__:main"

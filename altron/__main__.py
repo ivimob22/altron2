@@ -108,9 +108,7 @@ def cmd_serve(args: argparse.Namespace, built=None) -> int:
 
 
 def _serve(cfg, store, bus, brain, no_browser: bool) -> int:
-    import uvicorn
-
-    from .desktop import make_url, probe_altron
+    from .desktop import make_server, make_url, probe_altron
     from .server import create_app
 
     url = f"http://{'127.0.0.1' if cfg.is_local_only else cfg.host}:{cfg.port}/"
@@ -141,8 +139,8 @@ def _serve(cfg, store, bus, brain, no_browser: bool) -> int:
     if not no_browser:
         threading.Timer(1.2, lambda: webbrowser.open(url)).start()
     app = create_app(cfg, store, brain, bus)
-    server = uvicorn.Server(uvicorn.Config(app, host=cfg.host, port=cfg.port, log_level="warning",
-                                           timeout_graceful_shutdown=3))
+    # Ctrl+C или «Выключить»: сначала закрыть шину — открытые окна чата сразу отпустят сервер.
+    server = make_server(app, cfg.host, cfg.port, on_shutdown=bus.close)
     # «Выключить Альтрона» из окна чата: без консоли (pythonw, автозапуск) по-другому его не остановить.
     app.state.on_quit = lambda: setattr(server, "should_exit", True)
     try:

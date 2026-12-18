@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import json
+import socket
 import sys
 import threading
+import time
 import types
 import urllib.request
 
@@ -259,7 +261,7 @@ def test_second_start_shows_existing_window(window_env):
         for _ in range(200):
             if desktop.probe_altron(cfg.port):
                 break
-            threading.Event().wait(0.05)
+            time.sleep(0.05)
         second_wv = FakeWebview()
         code = desktop.run(cfg, store, brain, EventBus(), services=FakeServices(), create_app=create_app,
                            webview_mod=second_wv)
@@ -273,7 +275,7 @@ def test_second_start_shows_existing_window(window_env):
 
 def test_second_start_finds_window_on_spare_port(window_env):
     cfg, store, bus, brain = window_env
-    with __import__("socket").socket() as busy:  # обычный порт занят чужой программой
+    with socket.socket() as busy:  # обычный порт занят чужой программой
         busy.bind(("127.0.0.1", cfg.port))
         busy.listen()
         first_wv = FakeWebview(user_closes=False)
@@ -285,7 +287,7 @@ def test_second_start_finds_window_on_spare_port(window_env):
             for _ in range(200):
                 if running.exists():
                     break
-                threading.Event().wait(0.05)
+                time.sleep(0.05)
             spare = json.loads(running.read_text())["port"]
             assert spare != cfg.port and desktop.probe_altron(spare)
             assert desktop.find_running(cfg) == spare
@@ -298,7 +300,32 @@ def test_second_start_finds_window_on_spare_port(window_env):
 def test_port_free_after_restart():
     port = desktop.free_port()
     assert desktop.port_free("127.0.0.1", port)
-    with __import__("socket").socket() as s:
+    with socket.socket() as s:
         s.bind(("127.0.0.1", port))
         s.listen()
         assert not desktop.port_free("127.0.0.1", port)
+
+
+def test_open_event_stream_does_not_hold_shutdown(window_env):
+    cfg, store, bus, brain = window_env
+    port = desktop.free_port()
+    server = desktop.ServerThread(create_app(cfg, store, brain, bus), "127.0.0.1", port, on_shutdown=bus.close).start()
+    assert server.wait_ready(10)
+    got = {}
+
+    def listen():  # открытое окно чата: поток событий висит, пока Альтрон работает
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/events", timeout=10) as r:
+            got["body"] = r.read().decode()
+
+    t = threading.Thread(target=listen)
+    t.start()
+    for _ in range(100):
+        if bus._queues:
+            break
+        time.sleep(0.02)
+    started = time.monotonic()
+    server.stop()
+    t.join(5)
+    assert bus.closed and not server.thread.is_alive()
+    assert time.monotonic() - started < 2.5   # не ждали тайм-аута сервера
+    assert got["body"].startswith("retry:")

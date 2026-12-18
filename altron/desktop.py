@@ -28,6 +28,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 from html import escape
+from pathlib import Path
 from typing import Any, Callable
 
 from . import __version__
@@ -38,6 +39,7 @@ WEBVIEW2_GUID = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 WEBVIEW2_DOWNLOAD = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
 WEBVIEW2_PAGE = "https://developer.microsoft.com/microsoft-edge/webview2/"
 BG = "#0b0f17"
+ICON_FILE = Path(__file__).resolve().parent.parent / "packaging" / "altron.ico"
 DEFAULT_SIZE = (1200, 820)
 MIN_SIZE = (760, 540)
 READY_TIMEOUT = 30
@@ -177,16 +179,31 @@ def free_port(host: str = "127.0.0.1") -> int:
         return int(s.getsockname()[1])
 
 
+def make_server(app: Any, host: str, port: int, *, on_shutdown: Callable[[], None] | None = None,
+                **config: Any) -> Any:
+    """uvicorn.Server, который перед остановкой сначала вызывает on_shutdown (закрыть шину событий):
+    иначе открытый поток /api/events держал бы сервер до конца тайм-аута."""
+    import uvicorn  # noqa: PLC0415
+
+    class AltronServer(uvicorn.Server):
+        async def shutdown(self, sockets: Any = None) -> None:
+            if on_shutdown:
+                try:
+                    on_shutdown()
+                except Exception:  # noqa: BLE001
+                    log.exception("остановка служб перед сервером")
+            await super().shutdown(sockets=sockets)
+
+    return AltronServer(uvicorn.Config(app, host=host, port=port, log_level="warning",
+                                       timeout_graceful_shutdown=3, **config))
+
+
 class ServerThread:
     """uvicorn в фоновом потоке: окно остаётся в главном, а Ctrl+C и сигналы не нужны."""
 
-    def __init__(self, app: Any, host: str, port: int):
-        import uvicorn  # noqa: PLC0415
-
+    def __init__(self, app: Any, host: str, port: int, on_shutdown: Callable[[], None] | None = None):
         # log_config=None: uvicorn не трогает журнал и не спрашивает консоль (её у окна нет).
-        config = uvicorn.Config(app, host=host, port=port, log_level="warning", log_config=None,
-                                timeout_graceful_shutdown=2)
-        self.server = uvicorn.Server(config)
+        self.server = make_server(app, host, port, on_shutdown=on_shutdown, log_config=None)
         self.port = port
         self.error: BaseException | None = None
         self.thread = threading.Thread(target=self._run, name="altron-server", daemon=True)
@@ -334,7 +351,7 @@ def run(cfg: Any, store: Any, brain: Any, bus: Any, *, services: Any, create_app
             port = free_port(bind_host if bind_host not in ("0.0.0.0", "::") else "127.0.0.1")
             log.warning("порт %s занят другой программой — Альтрон работает на %s", cfg.port, port)
         app = create_app(cfg, store, brain, bus)
-        server = ServerThread(app, bind_host, port).start()
+        server = ServerThread(app, bind_host, port, on_shutdown=bus.close).start()
 
     url = make_url(port, token)
     width, height = _saved_size(store)
@@ -385,9 +402,13 @@ def run(cfg: Any, store: Any, brain: Any, bus: Any, *, services: Any, create_app
     if isinstance(settings, dict) or hasattr(settings, "__setitem__"):
         settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True  # ссылки target=_blank — в обычный браузер
     storage = cfg.data_dir / "webview"  # здесь окно хранит localStorage и разрешение на микрофон
+    extra = {}
+    icon = ICON_FILE
+    if icon.exists() and not getattr(sys, "frozen", False):  # у Altron.exe иконка уже своя
+        extra["icon"] = str(icon)
     try:
         webview.start(boot, gui="edgechromium" if sys.platform == "win32" else None, private_mode=False,
-                      storage_path=str(storage), debug=bool(os.environ.get("ALTRON_DEBUG")))
+                      storage_path=str(storage), debug=bool(os.environ.get("ALTRON_DEBUG")), **extra)
     finally:
         # окно закрыто: останавливаем всё, что запускали
         try:

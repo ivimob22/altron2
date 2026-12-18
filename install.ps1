@@ -43,4 +43,4 @@ if ($Autostart) {
 
 & venv\Scripts\python.exe -m altron doctor
 Write-Host ""
-Write-Host "Готово. Запуск: altron.cmd  -> откроется http://127.0.0.1:7777"
+Write-Host "Готово. Запуск: altron.cmd  -> откроется окно Альтрона (altron.cmd serve - в браузере, http://127.0.0.1:7777)"
