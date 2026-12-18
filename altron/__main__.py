@@ -179,7 +179,8 @@ def cmd_app(args: argparse.Namespace) -> int:
     _log_to_file(cfg)
     services = Services(cfg, store, brain, bus)
     try:
-        return desktop.run(cfg, store, brain, bus, services=services, create_app=create_app, smoke_test=smoke)
+        return desktop.run(cfg, store, brain, bus, services=services, create_app=create_app, smoke_test=smoke,
+                           start_hidden=bool(getattr(args, "hidden", False)))
     except Exception as e:  # noqa: BLE001 — движок окна не запустился (например, нет GTK или Qt в Linux)
         log.exception("своё окно не открылось")
         if smoke:
@@ -262,6 +263,14 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         line(window_ok, "своё окно: pywebview " + ("есть (нужен ещё GTK или Qt; иначе — браузер)" if window_ok
                                                   else "не установлен — Альтрон откроется в браузере"),
              "необязательно: pip install pywebview", soft=True)
+    if window_ok:
+        from . import autostart, tray  # noqa: PLC0415
+        has_tray = tray._load_pystray() is not None
+        line(has_tray, "значок в трее: " + ("есть" if has_tray else "недоступен — крестик закрывает Альтрона"),
+             "pip install pystray Pillow", soft=True)
+        if autostart.supported():
+            st = autostart.status()
+            line(True, "автозапуск при входе: " + ("включён" if st["enabled"] else "выключен (⚙️ «Окно и трей»)"))
 
     brain = Brain(cfg, store)
     ready = [b for b in NAMES if brain.available(b)]
@@ -314,7 +323,29 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
-COMMANDS = {"app": cmd_app, "serve": cmd_serve, "chat": cmd_chat, "doctor": cmd_doctor}
+def cmd_autostart(args: argparse.Namespace) -> int:
+    from . import autostart  # noqa: PLC0415
+
+    cfg = config_mod.load(args.home)
+    if not autostart.supported():
+        print("Автозапуск этой командой настраивается в Windows. На macOS и Linux: ./install.sh --autostart")
+        return 1
+    if args.action == "on":
+        st = autostart.enable(cfg.home)
+    elif args.action == "off":
+        st = autostart.disable()
+    else:
+        st = autostart.status()
+    if st["enabled"]:
+        print("Автозапуск включён: Альтрон запускается при входе в Windows свёрнутым в трей.")
+        if st["legacy"]:
+            print("(старым способом — файлом Altron.cmd в «Автозагрузке»; «altron autostart on» заменит его)")
+    else:
+        print("Автозапуск выключен.")
+    return 0
+
+
+COMMANDS = {"app": cmd_app, "serve": cmd_serve, "chat": cmd_chat, "doctor": cmd_doctor, "autostart": cmd_autostart}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -331,6 +362,9 @@ def main(argv: list[str] | None = None) -> int:
     sub = p.add_subparsers(dest="cmd")
     a = sub.add_parser("app", parents=[common, net], help="своё окно Альтрона (по умолчанию)")
     a.add_argument("--smoke-test", action="store_true", help=argparse.SUPPRESS)  # проверка сборки в CI
+    a.add_argument("--hidden", action="store_true", help="запуститься свёрнутым в трей (для автозапуска)")
+    au = sub.add_parser("autostart", parents=[common], help="запуск при входе в Windows: on, off или status")
+    au.add_argument("action", choices=["on", "off", "status"], nargs="?", default="status")
     sub.add_parser("serve", parents=[common, net], help="окно чата в браузере")
     sub.add_parser("chat", parents=[common], help="разговор в терминале")
     sub.add_parser("doctor", parents=[common], help="проверить установку")

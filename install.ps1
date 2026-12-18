@@ -34,11 +34,9 @@ if (-not (Test-Path "config\config.yaml")) {
 }
 
 if ($Autostart) {
-    $startup = [Environment]::GetFolderPath("Startup")
-    $cmd = Join-Path $startup "Altron.cmd"
-    $root = (Get-Location).Path
-    Set-Content -Path $cmd -Encoding ASCII -Value "@echo off`r`ncd /d `"$root`"`r`nstart `"`" /min `"$root\venv\Scripts\pythonw.exe`" -m altron serve --no-browser"
-    Write-Host "-> Автозапуск включён: $cmd (удалите файл, чтобы выключить)"
+    # Запись в HKCU\...\Run: Альтрон запускается при входе свёрнутым в трей. Выключить — в окне
+    # (⚙️ «Окно и трей») или командой: venv\Scripts\python.exe -m altron autostart off
+    & venv\Scripts\python.exe -m altron autostart on
 }
 
 & venv\Scripts\python.exe -m altron doctor

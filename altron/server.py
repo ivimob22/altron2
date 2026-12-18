@@ -14,7 +14,8 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import __version__, hardware, monitor, providers
+from . import __version__, autostart, hardware, monitor, providers
+from . import tray as tray_mod
 from .brain import Brain
 from .config import Config, delete_provider_key, save_provider_key
 from .events import EventBus
@@ -30,6 +31,16 @@ class ChatIn(BaseModel):
     text: str = Field(min_length=1, max_length=20_000)
     chat_id: str | None = Field(default=None, max_length=64)
     voice: bool = False
+
+
+class AppSettingsIn(BaseModel):
+    close_to_tray: bool | None = None
+    hotkey: str | None = Field(default=None, max_length=40)
+    autostart: bool | None = None
+
+
+class MicIn(BaseModel):
+    on: bool
 
 
 class KeyIn(BaseModel):
@@ -140,7 +151,9 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
         return out
 
     def app_info() -> dict:
-        return {"window": bool(getattr(app.state, "on_show", None)), "can_quit": bool(getattr(app.state, "on_quit", None))}
+        desk = getattr(app.state, "desktop", None) or {}
+        return {"window": bool(getattr(app.state, "on_show", None)), "can_quit": bool(getattr(app.state, "on_quit", None)),
+                "tray": bool(desk.get("tray"))}
 
     @app.get("/api/status")
     def status() -> dict:
@@ -400,6 +413,53 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
         if not quit_:
             raise HTTPException(409, "Этот Альтрон выключается из окна, где он запущен.")
         threading.Timer(0.3, quit_).start()  # сначала ответ, потом выключение
+        return {"ok": True}
+
+    def _app_settings(hotkey_error: str = "") -> dict:
+        desk = getattr(app.state, "desktop", None) or {}
+        return {"tray": bool(desk.get("tray")), "hotkey_supported": bool(desk.get("hotkey")),
+                "close_to_tray": store.get_setting("close_to_tray", "1") == "1",
+                "hotkey": store.get_setting("hotkey", tray_mod.DEFAULT_HOTKEY), "hotkey_error": hotkey_error,
+                "autostart": autostart.status()}
+
+    @app.get("/api/app/settings")
+    def app_settings_get() -> dict:
+        """Окно и трей: прятать ли окно в трей крестиком, глобальная клавиша, автозапуск."""
+        return _app_settings()
+
+    @app.post("/api/app/settings")
+    def app_settings_set(body: AppSettingsIn) -> dict:
+        error = ""
+        if body.hotkey is not None:
+            combo = body.hotkey.strip()
+            if combo:
+                try:
+                    combo = tray_mod.normalize_hotkey(combo)
+                except ValueError as e:
+                    raise HTTPException(400, str(e)) from None
+            store.set_setting("hotkey", combo)
+            apply = getattr(app.state, "on_hotkey", None)
+            if apply:
+                ok, why = apply(combo)
+                error = "" if ok else why
+        if body.close_to_tray is not None:
+            store.set_setting("close_to_tray", "1" if body.close_to_tray else "0")
+        if body.autostart is not None:
+            if not autostart.supported():
+                raise HTTPException(400, "Автозапуск из окна настраивается только в Windows. "
+                                         "На macOS и Linux: ./install.sh --autostart")
+            try:
+                autostart.enable(cfg.home) if body.autostart else autostart.disable()
+            except OSError as e:
+                raise HTTPException(500, f"Не удалось изменить автозапуск: {e}") from None
+        return _app_settings(error)
+
+    @app.post("/api/app/mic")
+    def app_mic(body: MicIn) -> dict:
+        """Окно сообщает, что микрофон включён или выключен: значок в трее это показывает."""
+        on_mic = getattr(app.state, "on_mic", None)
+        if on_mic:
+            on_mic(body.on)
         return {"ok": True}
 
     @app.get("/api/profile")

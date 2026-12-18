@@ -103,6 +103,17 @@
   <h3>Ключи</h3>
   <div id="providerList" class="providers"></div>
   <p class="muted small">Ключи хранятся только на этом компьютере, в папке config рядом с Альтроном, и никуда не отправляются, кроме своего сервиса.</p>
+  <section id="windowBox" hidden>
+    <h3>Окно и трей</h3>
+    <label class="check"><input type="checkbox" id="closeToTray"> Крестик прячет окно в трей (Альтрон продолжает работать)</label>
+    <label class="check"><input type="checkbox" id="autostartBox"> Запускать при входе в Windows (свёрнутым в трей)</label>
+    <div class="hotkey-row">
+      <label for="hotkeyInput">Клавиша вызова окна</label>
+      <input id="hotkeyInput" maxlength="40" placeholder="Ctrl+Alt+A" autocomplete="off">
+      <button class="btn" id="hotkeySave" type="button">Сохранить</button>
+    </div>
+    <p class="muted small" id="windowNote"></p>
+  </section>
   <div class="dlg-foot" id="appFoot" hidden>
     <span class="muted small" id="appVersion"></span>
     <button class="btn ghost" id="quitApp" type="button">⏻ Выключить Альтрона</button>

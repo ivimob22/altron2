@@ -322,13 +322,30 @@ def _saved_size(store: Any) -> tuple[int, int]:
     return DEFAULT_SIZE
 
 
+def _is_foreground(window: Any) -> bool | None:
+    """Окно Альтрона сейчас активно? None — не узнать (не Windows)."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes  # noqa: PLC0415
+        hwnd = int(window.native.Handle.ToInt64())
+        return int(ctypes.windll.user32.GetForegroundWindow() or 0) == hwnd
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def run(cfg: Any, store: Any, brain: Any, bus: Any, *, services: Any, create_app: Callable[..., Any],
-        smoke_test: bool = False, webview_mod: Any = None) -> int:
+        smoke_test: bool = False, start_hidden: bool = False, webview_mod: Any = None,
+        tray_factory: Callable[..., Any] | None = None, hotkey_factory: Callable[..., Any] | None = None) -> int:
     """Открыть окно Альтрона и вернуть код выхода, когда его закроют.
 
     services — фоновые службы (напоминания, Telegram, своя модель): start() после запуска сервера,
     stop() после закрытия окна. smoke_test — для проверки сборки: открыть окно, убедиться, что
-    интерфейс загрузился, и выйти (0 — всё хорошо, 1 — нет)."""
+    интерфейс загрузился, и выйти (0 — всё хорошо, 1 — нет). start_hidden — запуститься свёрнутым
+    в трей (автозапуск); без трея окно всё равно показывается.
+
+    Если работает значок в трее, крестик прячет окно в трей (настройка close_to_tray), а выключает
+    Альтрона пункт «Завершить работу». Глобальная клавиша (настройка hotkey) показывает и прячет окно."""
     webview = webview_mod
     if webview is None:
         import webview  # noqa: PLC0415
@@ -355,15 +372,92 @@ def run(cfg: Any, store: Any, brain: Any, bus: Any, *, services: Any, create_app
 
     url = make_url(port, token)
     width, height = _saved_size(store)
+    title = cfg.get("assistant_name", "Альтрон")
+    state = {"visible": True, "quitting": False, "hinted": False}
+    holder: dict[str, Any] = {}
+
+    def show() -> None:
+        state["visible"] = True
+        _bring_to_front(holder["window"])
+
+    def hide() -> None:
+        state["visible"] = False
+        try:
+            holder["window"].hide()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def quit_() -> None:
+        state["quitting"] = True
+        holder["window"].destroy()
+
+    def ui(action: str, *, front: bool = False) -> Callable[[], None]:
+        def do() -> None:
+            if front:
+                show()
+            bus.publish({"type": "ui", "action": action})
+        return do
+
+    # Значок в трее. Микрофон из трея включается только вместе с показом окна: скрытно он не слушает.
+    from . import tray as tray_mod  # noqa: PLC0415
+    tray = None
+    if not smoke_test and app is not None:  # к чужому серверу (Альтрон для браузера) трей не цепляем
+        tray = (tray_factory or tray_mod.Tray)(title, {
+            "show": show, "mic_on": ui("mic_on", front=True), "mic_off": ui("mic_off"),
+            "voice_pause": ui("voice_pause"), "settings": ui("settings", front=True), "quit": quit_})
+        if not tray.start():
+            tray = None
+
+    def toggle() -> None:
+        if not state["visible"]:
+            show()
+        elif tray is not None and _is_foreground(holder["window"]) is not False:
+            hide()  # окно впереди — прячем в трей
+        else:
+            show()  # окно за другими — вытаскиваем наверх
+
+    hotkey = None if smoke_test or app is None else (hotkey_factory or tray_mod.Hotkey)(toggle)
+
+    def set_hotkey(combo: str) -> tuple[bool, str]:
+        if hotkey is None:
+            return False, "недоступно"
+        if not combo:
+            hotkey.stop()
+            return True, ""
+        ok = hotkey.start(combo)
+        return ok, hotkey.error
+
+    hidden = bool(start_hidden and tray is not None)
+    state["visible"] = not hidden
     window = webview.create_window(
-        cfg.get("assistant_name", "Альтрон"), html=splash_html(), js_api=WindowApi(url),
+        title, html=splash_html(), js_api=WindowApi(url), hidden=hidden,
         width=width, height=height, min_size=MIN_SIZE, background_color=BG, text_select=True, zoomable=True)
+    holder["window"] = window
     result = {"code": 0}
     size: dict[str, tuple[int, int]] = {}
 
+    def on_closing() -> bool:
+        """Крестик: при работающем трее — спрятать окно, а не выключать Альтрона."""
+        if state["quitting"] or tray is None or store.get_setting("close_to_tray", "1") != "1":
+            return True
+        state["visible"] = False
+        threading.Thread(target=window.hide, daemon=True).start()  # обработчик идёт в потоке окна
+        if not state["hinted"]:
+            state["hinted"] = True
+            tray.notify("Альтрон работает в трее. Выключить — правой кнопкой по значку → «Завершить работу».")
+        return False
+
+    try:
+        window.events.closing += on_closing
+    except Exception:  # noqa: BLE001
+        pass
+
     if app is not None:
-        app.state.on_show = lambda: _bring_to_front(window)
-        app.state.on_quit = window.destroy
+        app.state.on_show = show
+        app.state.on_quit = quit_
+        app.state.on_mic = (lambda on: tray.set_mic(on)) if tray is not None else None
+        app.state.on_hotkey = set_hotkey
+        app.state.desktop = {"tray": tray is not None, "hotkey": hotkey is not None and sys.platform == "win32"}
 
     def remember_size(w: int, h: int) -> None:
         size["last"] = (int(w), int(h))
@@ -393,6 +487,10 @@ def run(cfg: Any, store: Any, brain: Any, bus: Any, *, services: Any, create_app
                 return
             services.start()
             _mark_running(cfg, port)
+            if hotkey is not None:
+                combo = store.get_setting("hotkey", tray_mod.DEFAULT_HOTKEY)
+                if combo and sys.platform == "win32" and not hotkey.start(combo):
+                    log.warning("глобальная клавиша: %s", hotkey.error)
         window.load_url(url)
         if smoke_test:
             result["code"] = 0 if _smoke_check(window) else 1
@@ -414,6 +512,10 @@ def run(cfg: Any, store: Any, brain: Any, bus: Any, *, services: Any, create_app
         try:
             if "last" in size and not smoke_test:
                 store.set_setting("window_size", "%dx%d" % size["last"])
+            if hotkey is not None:
+                hotkey.stop()
+            if tray is not None:
+                tray.stop()
             services.stop()
         finally:
             if server is not None:

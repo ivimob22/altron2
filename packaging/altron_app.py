@@ -17,7 +17,9 @@ from pathlib import Path
 
 FROZEN = getattr(sys, "frozen", False)
 HOME = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent.parent
-TERMINAL_COMMANDS = {"chat", "doctor", "serve", "--version", "-h", "--help"}
+TERMINAL_COMMANDS = {"chat", "doctor", "serve", "autostart", "--version", "-h", "--help"}
+if not FROZEN and str(HOME) not in sys.path:
+    sys.path.insert(0, str(HOME))  # pythonw.exe packaging\altron_app.py (автозапуск без exe) — найти пакет altron
 
 
 def _open_console(allocate: bool) -> str:
@@ -77,7 +79,7 @@ def run() -> int:
     console = ""
     if FROZEN and (sys.stdout is None or terminal):
         # Команда для терминала — нужна консоль (chat ещё и читает ввод). Окно — консоль не нужна.
-        console = _open_console(allocate="chat" in args or "doctor" in args)
+        console = _open_console(allocate="chat" in args or "doctor" in args or "autostart" in args)
     if sys.stdout is None or sys.stderr is None:
         out = open(log_dir / "altron-console.log", "a", encoding="utf-8", buffering=1)  # noqa: SIM115
         out.write(f"--- {dt.datetime.now():%Y-%m-%d %H:%M:%S} {' '.join(args)}\n")
@@ -101,7 +103,7 @@ def run() -> int:
             last = text.strip().splitlines()[-1] if text.strip() else "неизвестная ошибка"
             _show_error(f"Альтрон упал с ошибкой:\n{last}\n\nПодробности — в журнале:\n{log_dir / 'altron-crash.log'}")
         code = 1
-    if console == "allocated" and "doctor" in args:
+    if console == "allocated" and ("doctor" in args or "autostart" in args):
         # своё окно консоли закроется вместе с Альтроном — пусть человек успеет прочитать проверку
         try:
             input("\nНажмите Enter, чтобы закрыть…")

@@ -112,8 +112,8 @@ class FakeWindow:
         self.title, self.kw = title, kw
         self.pages = [("html", html)]
         self.destroyed = threading.Event()
-        self.events = types.SimpleNamespace(resized=FakeEvent(), loaded=threading.Event())
-        self.shown = 0
+        self.events = types.SimpleNamespace(resized=FakeEvent(), loaded=threading.Event(), closing=FakeEvent())
+        self.shown = self.hidden = 0
 
     def load_url(self, url):
         self.pages.append(("url", url))
@@ -134,6 +134,16 @@ class FakeWindow:
     def show(self):
         self.shown += 1
 
+    def hide(self):
+        self.hidden += 1
+
+    def close_button(self) -> bool:
+        """Крестик, как в pywebview: обработчик closing может отменить закрытие, вернув False."""
+        if any(fn() is False for fn in self.events.closing.handlers):
+            return False
+        self.destroy()
+        return True
+
     def destroy(self):
         self.destroyed.set()
 
@@ -147,6 +157,8 @@ class FakeWebview:
         self.renderer = "qt"
         self.start_kw = {}
         self.user_closes = user_closes
+        self.closed_by_button = None
+        self.after_hide = None   # что сделать, если крестик спрятал окно в трей (например, «Завершить работу»)
 
     def create_window(self, title, html=None, **kw):
         w = FakeWindow(title, html, **kw)
@@ -161,7 +173,9 @@ class FakeWebview:
         w = self.windows[0]
         if self.user_closes and not w.destroyed.is_set():
             w.events.resized.fire(1000, 700)
-            w.destroy()
+            self.closed_by_button = w.close_button()
+            if not self.closed_by_button and self.after_hide:
+                self.after_hide()
         assert w.destroyed.wait(30), "окно так и не закрыли"
 
 
@@ -176,8 +190,45 @@ class FakeServices:
         self.stopped += 1
 
 
+class FakeTray:
+    """Трей без pystray: запоминает действия меню и что показывал."""
+    made: list = []
+
+    def __init__(self, title, actions, works=True):
+        self.title, self.actions, self.works = title, actions, works
+        self.mic, self.notes, self.stopped = None, [], False
+        FakeTray.made.append(self)
+
+    def start(self):
+        return self.works
+
+    def set_mic(self, on):
+        self.mic = on
+
+    def notify(self, text):
+        self.notes.append(text)
+
+    def stop(self):
+        self.stopped = True
+
+
+class FakeHotkey:
+    def __init__(self, callback):
+        self.callback, self.started, self.stopped, self.error = callback, [], 0, ""
+
+    def start(self, combo):
+        self.started.append(combo)
+        return True
+
+    def stop(self):
+        self.stopped += 1
+
+
 @pytest.fixture
 def window_env(cfg, store, monkeypatch):
+    from altron import tray
+    monkeypatch.setattr(tray, "_load_pystray", lambda: None)   # настоящий значок в тестах не нужен
+    FakeTray.made = []
     cfg.data["server"] = {"host": "127.0.0.1", "port": desktop.free_port()}
     bus = EventBus()
     brain = Brain(cfg, store, bus)
@@ -204,7 +255,7 @@ def test_window_shows_splash_then_ui_and_stops_everything(window_env):
     assert wv.start_kw["storage_path"].endswith("webview")
     assert wv.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] is True
     assert services.started == 1 and services.stopped == 1
-    assert apps[0].state.on_quit == w.destroy
+    assert callable(apps[0].state.on_quit) and wv.closed_by_button is True   # без трея крестик выключает
     assert store.get_setting("window_size") == "1000x700"
     assert not (cfg.data_dir / desktop.RUNNING_FILE).exists()
     assert desktop.port_free("127.0.0.1", cfg.port)                            # сервер остановлен
@@ -329,3 +380,86 @@ def test_open_event_stream_does_not_hold_shutdown(window_env):
     assert bus.closed and not server.thread.is_alive()
     assert time.monotonic() - started < 2.5   # не ждали тайм-аута сервера
     assert got["body"].startswith("retry:")
+
+
+# ---------- трей и глобальная клавиша ----------
+def test_close_button_hides_to_tray_and_quit_from_menu(window_env):
+    cfg, store, bus, brain = window_env
+    wv, services = FakeWebview(), FakeServices()
+    hotkeys = []
+    wv.after_hide = lambda: FakeTray.made[0].actions["quit"]()
+    apps = []
+
+    def make_app(*a):
+        apps.append(create_app(*a))
+        return apps[0]
+
+    def hk(cb):
+        hotkeys.append(FakeHotkey(cb))
+        return hotkeys[0]
+
+    code = desktop.run(cfg, store, brain, bus, services=services, create_app=make_app, webview_mod=wv,
+                       tray_factory=FakeTray, hotkey_factory=hk)
+    assert code == 0
+    w, tray = wv.windows[0], FakeTray.made[0]
+    assert wv.closed_by_button is False                 # крестик не выключил, а спрятал
+    deadline = time.monotonic() + 5
+    while not w.hidden and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert w.hidden == 1 and "в трее" in tray.notes[0]
+    assert [label for label, _ in __import__("altron.tray", fromlist=["MENU"]).MENU] == [
+        "Открыть Альтрона", "Включить микрофон", "Выключить микрофон", "Приостановить голос", "Настройки",
+        "Завершить работу"]
+    assert w.destroyed.is_set() and tray.stopped and services.stopped == 1
+    assert hotkeys[0].stopped >= 1                      # клавиша отпущена при выходе
+    assert apps[0].state.desktop["tray"] is True
+
+
+def test_tray_menu_and_mic_indicator(window_env):
+    cfg, store, bus, brain = window_env
+    q = bus.subscribe()
+    wv = FakeWebview()
+    apps = []
+
+    def make_app(*a):
+        apps.append(create_app(*a))
+        return apps[0]
+
+    def after_hide():
+        tray = FakeTray.made[0]
+        from fastapi.testclient import TestClient
+        client = TestClient(apps[0], base_url="http://127.0.0.1:7777")
+        tray.actions["mic_on"]()
+        tray.actions["settings"]()
+        tray.actions["voice_pause"]()
+        assert client.post("/api/app/mic", json={"on": True}).json() == {"ok": True}
+        assert tray.mic is True
+        st = client.get("/api/app/settings").json()
+        assert st["tray"] is True and st["close_to_tray"] is True and st["hotkey"] == "Ctrl+Alt+A"
+        r = client.post("/api/app/settings", json={"hotkey": "ctrl + shift + space", "close_to_tray": False})
+        assert r.status_code == 200 and r.json()["hotkey"] == "Ctrl+Shift+Space"
+        assert client.post("/api/app/settings", json={"hotkey": "Shift+A"}).status_code == 400
+        assert wv.windows[0].close_button() is True     # трей в настройках выключен — крестик закрывает
+    wv.after_hide = after_hide
+    desktop.run(cfg, store, brain, bus, services=FakeServices(), create_app=make_app, webview_mod=wv,
+                tray_factory=FakeTray, hotkey_factory=FakeHotkey)
+    actions = []
+    while not q.empty():
+        ev = q.get_nowait()
+        if ev and ev.get("type") == "ui":
+            actions.append(ev["action"])
+    assert actions == ["mic_on", "settings", "voice_pause"]
+    assert wv.windows[0].shown >= 2                    # микрофон и настройки — только вместе с окном
+
+
+def test_hidden_start_needs_working_tray(window_env):
+    cfg, store, bus, brain = window_env
+    wv = FakeWebview()
+    wv.after_hide = lambda: FakeTray.made[-1].actions["quit"]()
+    desktop.run(cfg, store, brain, bus, services=FakeServices(), create_app=create_app, webview_mod=wv,
+                start_hidden=True, tray_factory=FakeTray, hotkey_factory=FakeHotkey)
+    assert wv.windows[0].kw["hidden"] is True
+    wv = FakeWebview()
+    desktop.run(cfg, store, brain, bus.__class__(), services=FakeServices(), create_app=create_app, webview_mod=wv,
+                start_hidden=True, tray_factory=lambda t, a: FakeTray(t, a, works=False), hotkey_factory=FakeHotkey)
+    assert wv.windows[0].kw["hidden"] is False          # трея нет — окно не прячем, иначе его не найти

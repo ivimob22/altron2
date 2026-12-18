@@ -174,3 +174,9 @@ dialog h3 { font-size: 14px; color: var(--muted); text-transform: uppercase; let
 .dlg-foot[hidden], .ollama-extra[hidden] { display: none; }
 .voice-banner { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 @media (max-width: 560px) { .mode-row { grid-template-columns: 1fr; } .rec-row { flex-direction: column; align-items: stretch; } }
+
+/* окно и трей */
+#windowBox .check { display: flex; gap: .5rem; align-items: flex-start; margin: .35rem 0; cursor: pointer; }
+#windowBox .check input { margin-top: .2rem; }
+.hotkey-row { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; margin: .5rem 0; }
+.hotkey-row input { width: 11rem; }

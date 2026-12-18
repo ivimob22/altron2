@@ -13,7 +13,8 @@
     assistantName: $("assistantName"), settingsDialog: $("settingsDialog"), openSettings: $("openSettings"),
     brainSelect: $("brainSelect"), providerList: $("providerList"), offline: $("offline"), ollamaBox: $("ollamaBox"),
     modeToggle: $("modeToggle"), voiceBanner: $("voiceBanner"), appFoot: $("appFoot"), appVersion: $("appVersion"),
-    quitApp: $("quitApp"),
+    quitApp: $("quitApp"), windowBox: $("windowBox"), closeToTray: $("closeToTray"), autostartBox: $("autostartBox"),
+    hotkeyInput: $("hotkeyInput"), hotkeySave: $("hotkeySave"), windowNote: $("windowNote"),
   };
   const BRAIN_NAMES = { claude: "Claude", gemini: "Gemini", grok: "Grok", ollama: "Ollama" };
   const core = window.AltronCore || { attach() {}, setState() {}, kick() {} };
@@ -511,6 +512,11 @@
     els.micToggle.setAttribute("aria-label", on ? "Микрофон включён" : "Микрофон выключен");
   }
 
+  function reportMic() {
+    // Значок в трее показывает, что микрофон слушает: скрытно он не включается.
+    if (state.desktop) postJSON("/api/app/mic", { on: !!state.micOn }).catch(() => {});
+  }
+
   function setMic(on) {
     state.micOn = on;
     els.micToggle.setAttribute("aria-pressed", String(on));
@@ -523,6 +529,7 @@
       try { r.abort(); } catch {}
       els.interim.textContent = "";
     }
+    reportMic();
     refreshOrb();
   }
 
@@ -573,6 +580,7 @@
       let ev;
       try { ev = JSON.parse(m.data); } catch { return; }
       if (ev.type === "ollama") { onOllamaState(ev); return; }
+      if (ev.type === "ui") { onTrayAction(ev.action); return; }
       if (ev.type !== "reminder") return;
       toast(ev.message);
       say("Напоминаю: " + ev.text);
@@ -580,6 +588,45 @@
         new Notification("Альтрон", { body: ev.message, icon: "/static/icon.svg" });
       }
     };
+  }
+
+  // Пункты меню в трее и глобальная клавиша приходят сюда через поток событий.
+  function onTrayAction(action) {
+    if (action === "mic_on") { if (!state.micOn) setMic(true); }
+    else if (action === "mic_off") { if (state.micOn) setMic(false); }
+    else if (action === "voice_pause") {
+      stopSpeaking();
+      if (state.micOn) setMic(false);
+      toast("Голос приостановлен: микрофон выключен, ответ вслух остановлен.");
+    } else if (action === "settings") openSettings().catch(() => {});
+  }
+
+  // ---------- окно и трей ----------
+  async function loadWindowSettings(app) {
+    els.windowBox.hidden = !(app && app.window);
+    if (els.windowBox.hidden) return;
+    const st = await api("/api/app/settings");
+    renderWindowSettings(st);
+  }
+
+  function renderWindowSettings(st) {
+    els.closeToTray.checked = st.close_to_tray;
+    els.closeToTray.disabled = !st.tray;
+    els.autostartBox.checked = !!(st.autostart && st.autostart.enabled);
+    els.autostartBox.disabled = !(st.autostart && st.autostart.supported);
+    els.hotkeyInput.value = st.hotkey || "";
+    els.hotkeyInput.disabled = els.hotkeySave.disabled = !st.hotkey_supported;
+    const notes = [];
+    if (!st.tray) notes.push("Значок в трее недоступен (нужен пакет pystray) — крестик закрывает Альтрона.");
+    if (!st.hotkey_supported) notes.push("Глобальная клавиша работает только в Windows.");
+    if (st.hotkey_error) notes.push(st.hotkey_error);
+    if (!(st.autostart && st.autostart.supported)) notes.push("Автозапуск на macOS и Linux: ./install.sh --autostart");
+    els.windowNote.textContent = notes.join(" ");
+  }
+
+  async function saveWindowSettings(body) {
+    try { renderWindowSettings(await postJSON("/api/app/settings", body)); toast("Сохранено."); }
+    catch (e) { toast("Не получилось: " + e.message); loadWindowSettings({ window: true }).catch(() => {}); }
   }
 
   // Своя модель: проверка, загрузка в память, готовность — в строке состояния и всплывающих сообщениях.
@@ -1007,6 +1054,7 @@
     applyProviders(st.providers || []);
     els.appVersion.textContent = `Альтрон ${st.version || ""}`;
     els.appFoot.hidden = !(st.app && st.app.can_quit);
+    loadWindowSettings(st.app).catch(() => { els.windowBox.hidden = true; });
     if (!els.settingsDialog.open) els.settingsDialog.showModal();
   }
 
@@ -1061,6 +1109,9 @@
     if (!confirm("Выключить Альтрона? Напоминания и Telegram-бот перестанут работать до следующего запуска.")) return;
     try { await postJSON("/api/app/quit", {}); toast("Выключаюсь…"); } catch (e) { toast("Не получилось: " + e.message); }
   });
+  els.closeToTray.addEventListener("change", () => saveWindowSettings({ close_to_tray: els.closeToTray.checked }));
+  els.autostartBox.addEventListener("change", () => saveWindowSettings({ autostart: els.autostartBox.checked }));
+  els.hotkeySave.addEventListener("click", () => saveWindowSettings({ hotkey: els.hotkeyInput.value }));
   els.openSettings.addEventListener("click", () => openSettings().catch((e) => toast("Не удалось открыть настройки: " + e.message)));
   els.brainSelect.addEventListener("change", async () => {
     try {
