@@ -15,6 +15,7 @@
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
 body { background: var(--bg); color: var(--text); font: 15px/1.55 var(--font); }
+.main { background: radial-gradient(ellipse 70% 45% at 50% 0%, rgba(255, 77, 90, .08), transparent 70%); }
 button { font: inherit; color: inherit; cursor: pointer; }
 [hidden] { display: none !important; }
 
@@ -88,19 +89,12 @@ button { font: inherit; color: inherit; cursor: pointer; }
 #pushToTalk.recording { border-color: var(--accent); background: rgba(255, 77, 90, .2); }
 .interim { min-height: 22px; padding: 0 max(18px, calc((100% - 820px) / 2)) 10px; color: var(--muted); font-size: 13px; font-style: italic; }
 
-/* ---------- «лицо» Альтрона ---------- */
-.orb { --size: 40px; width: var(--size); height: var(--size); border-radius: 50%; position: relative; flex: none;
-  background: radial-gradient(circle at 35% 30%, #ffd2b0, var(--accent-2) 35%, var(--accent) 65%, #5a0f1a 100%);
-  box-shadow: 0 0 18px rgba(255, 77, 90, .45); transition: box-shadow .3s, filter .3s; }
-.orb span { position: absolute; inset: 22%; border-radius: 50%; background: radial-gradient(circle, #fff 0, rgba(255,255,255,.6) 30%, transparent 70%); opacity: .55; }
-.orb.big { --size: 120px; margin: 0 auto; }
-.orb[data-state="idle"] { animation: breathe 4s ease-in-out infinite; }
-.orb[data-state="listening"] { filter: hue-rotate(160deg) saturate(1.3); box-shadow: 0 0 26px rgba(90, 169, 255, .7); animation: breathe 1.4s ease-in-out infinite; }
-.orb[data-state="thinking"] { animation: spin 1.2s linear infinite; box-shadow: 0 0 30px rgba(255, 138, 61, .8); }
-.orb[data-state="speaking"] { animation: talk .35s ease-in-out infinite alternate; box-shadow: 0 0 34px rgba(255, 77, 90, .9); }
-@keyframes breathe { 50% { transform: scale(1.06); } }
-@keyframes spin { to { transform: rotate(360deg); } }
-@keyframes talk { from { transform: scale(.96); } to { transform: scale(1.1); } }
+/* ---------- «лицо» Альтрона: живое ядро рисует core.js ---------- */
+.orb { --size: 46px; width: var(--size); height: var(--size); position: relative; flex: none; border-radius: 50%; }
+.orb canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.orb#orb { cursor: pointer; }
+.orb.big { --size: min(300px, 62vw); margin: 0 auto -10px; }
+.glow { background: linear-gradient(90deg, var(--accent), var(--accent-2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
 @keyframes blink { 50% { opacity: 0; } }
 
 /* ---------- окно памяти ---------- */
@@ -129,7 +123,7 @@ dialog h3 { font-size: 14px; color: var(--muted); text-transform: uppercase; let
   .top { padding: 10px 12px; gap: 8px; }
   .msg.user { max-width: 92%; }
 }
-@media (prefers-reduced-motion: reduce) { .orb, .orb span, .cursor::after { animation: none !important; } }
+@media (prefers-reduced-motion: reduce) { .cursor::after, .tool-chip.live::before { animation: none !important; } }
 
 .key-form { display: flex; flex-direction: column; gap: 8px; }
 .key-form a { color: var(--blue); }
@@ -150,3 +144,12 @@ dialog h3 { font-size: 14px; color: var(--muted); text-transform: uppercase; let
 .provider .how { font-size: 13px; color: var(--muted); }
 .provider .how a { color: var(--blue); }
 .banner.offline { background: rgba(255, 77, 90, .14); border-color: rgba(255, 77, 90, .55); }
+
+/* ---------- своя нейросеть (Ollama) ---------- */
+.provider.ollama { border-color: rgba(255, 138, 61, .45); background: linear-gradient(180deg, rgba(255, 138, 61, .06), transparent); }
+.provider select, .provider input { flex: 1; min-width: 0; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font: inherit; }
+.provider ol { margin: 4px 0 0; padding-left: 1.3em; }
+.provider code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; background: var(--panel-2); padding: 1px 5px; border-radius: 5px; color: var(--text); user-select: all; }
+.provider details summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+.provider details .key-row { margin-top: 8px; }
+.key-msg.ok { color: var(--ok); }

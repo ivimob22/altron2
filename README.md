@@ -3,7 +3,8 @@
 Альтрон слушает и отвечает голосом, помнит важное о вас, ставит напоминания, смотрит погоду,
 ищет в интернете, открывает сайты и программы на компьютере, ведёт заметки в своей папке
 и знает, как себя чувствует компьютер. Думает через **Claude, Gemini или Grok** — можно подключить
-сразу несколько ключей, и если один не ответит, ответит другой. Работает на **macOS, Windows и Linux**:
+сразу несколько ключей, и если один не ответит, ответит другой — или на **своей нейросети в Ollama**,
+прямо на вашем компьютере: бесплатно, без ключей и без интернета. Работает на **macOS, Windows и Linux**:
 окно чата открывается в браузере на http://127.0.0.1:7777, а при желании Альтрон отвечает и в Telegram.
 
 ```
@@ -24,6 +25,7 @@
    Если Windows покажет «Система Windows защитила ваш компьютер» — «Подробнее» → «Выполнить в любом случае».
 3. Откроется браузер. Нажмите **⚙️ Мозг и ключи**, вставьте хотя бы один ключ (Claude, Gemini или Grok)
    и нажмите «Сохранить» — можно разговаривать. Где взять ключ, написано там же.
+   Без ключей — подключите там же свою модель в Ollama (см. «Своя нейросеть в Ollama»).
 
 Чёрное окно Altron.exe не закрывайте: пока оно открыто, Альтрон работает. Память и настройки хранятся
 в папках `data` и `config` рядом с exe.
@@ -39,6 +41,7 @@ PyInstaller собирает `Altron.exe` и проверяет, что он з�
 | **Claude** (Anthropic) | [console.anthropic.com](https://console.anthropic.com/settings/keys) | платно, по пополнению счёта | да |
 | **Gemini** (Google) | [aistudio.google.com](https://aistudio.google.com/apikey) | есть бесплатный лимит запросов | нет |
 | **Grok** (xAI) | [console.x.ai](https://console.x.ai) | платно | нет |
+| **Ollama** (своя модель) | ключ не нужен — [ollama.com/download](https://ollama.com/download) | бесплатно, работает на вашем компьютере | нет |
 
 Ключи вставляются в окне **⚙️ Мозг и ключи** (или файлами `config/anthropic.key`, `config/gemini.key`,
 `config/xai.key`) и хранятся только на этом компьютере. Там же выбирается, кто отвечает: «Авто» — первый
@@ -46,6 +49,41 @@ PyInstaller собирает `Altron.exe` и проверяет, что он з�
 лимит, нет связи) и ещё ничего не успел сделать, сразу отвечает следующий. Под каждым ответом видно,
 кто отвечал. Все мозги помнят один и тот же разговор и умеют одно и то же — кроме поиска в интернете:
 он есть только у Claude.
+
+## Своя нейросеть в Ollama
+
+[Ollama](https://ollama.com) запускает нейросеть прямо на вашем компьютере. Альтрон тогда работает
+без ключей, без денег и без интернета (кроме погоды и сайтов, которые вы просите открыть).
+
+1. Установите Ollama с [ollama.com/download](https://ollama.com/download) (Windows, macOS, Linux) и запустите её.
+2. Скачайте модель — в терминале (Windows: PowerShell):
+
+   ```bash
+   ollama pull qwen3
+   ```
+
+   Или заведите **свою** модель «altron» по образцу [`ollama/Modelfile`](ollama/Modelfile)
+   (в архиве с Altron.exe он тоже есть — в папке `ollama`):
+
+   ```bash
+   ollama create altron -f ollama/Modelfile
+   ```
+
+3. В окне Альтрона: **⚙️ Мозг и ключи** → карточка **Ollama** → «Найти модели» → выберите модель → «Подключить».
+   С этого момента отвечает она; под каждым ответом будет написано «Ollama».
+
+Чтобы Альтрон на своей модели запоминал, ставил напоминания и открывал сайты и программы, модель должна
+уметь **инструменты (tools)**: подходят qwen3, qwen2.5, llama3.1, llama3.2, mistral-nemo, gpt-oss.
+Модель без инструментов тоже ответит, но только разговором. Для компьютера с 8 ГБ памяти берите
+модели поменьше (`qwen3:4b`, `llama3.2`), для мощного — `qwen3:14b` и больше.
+
+Ollama может работать и на другом компьютере в домашней сети: на нём запустите Ollama с
+`OLLAMA_HOST=0.0.0.0`, а в карточке Ollama впишите его адрес, например `http://192.168.1.20:11434`.
+Если сервер Ollama просит ключ, он вставляется там же («Ollama на другом сервере просит ключ»).
+
+Ответ своей модели идёт потоком, по словам, а размышления моделей вроде qwen3 (`<think>…</think>`)
+не показываются и не озвучиваются. Если Ollama не запущена, Альтрон скажет, что сделать,
+а если подключены и ключи — сразу ответит следующий мозг.
 
 ## Установка из исходников
 
@@ -108,9 +146,10 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 
 | Параметр | Что делает |
 |---|---|
-| `brain`, `brain_order` | кто отвечает (`auto`, `claude`, `gemini`, `grok`) и порядок замены |
+| `brain`, `brain_order` | кто отвечает (`auto`, `claude`, `gemini`, `grok`, `ollama`) и порядок замены |
 | `model`, `effort` | модель Claude (по умолчанию `claude-opus-5-5`) и глубина размышлений `low`…`max` |
 | `gemini_model`, `grok_model` | модели Gemini (`gemini-flash-latest`) и Grok (`grok-4.7`) |
+| `ollama_url`, `ollama_model`, `ollama_num_ctx` | своя модель в Ollama: адрес, модель и сколько токенов она держит в голове (окно настроек важнее) |
 | `web_search` | поиск и чтение страниц в интернете (инструменты Anthropic, оплачиваются отдельно) |
 | `fallbacks` | если модель откажется отвечать, Anthropic передаст запрос резервной модели |
 | `allow_open_url`, `allow_open_apps` | открывать сайты в браузере и запускать программы |
@@ -136,24 +175,27 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 
 ```
 браузер (чат, микрофон, озвучка) ──SSE── server.py ── brain.py ── Claude API
-                                             │            │   └─ providers.py ── Gemini, Grok
+                                             │            │   └─ providers.py ── Gemini, Grok, Ollama
                        scheduler.py ─ события ┘        tools.py ─ storage.py (SQLite)
                        telegram_bot.py ──────────────────┘   └─ apps.py (программы)
 ```
 
 - `brain.py` — разговор: выбор мозга и замена при сбое, потоковый ответ Claude, вызов
   инструментов, повтор после паузы долгого поиска, сжатие слишком длинных разговоров.
-- `providers.py` — Gemini и Grok через их HTTP API с теми же инструментами.
+- `providers.py` — Gemini, Grok и своя модель в Ollama через их HTTP API с теми же инструментами
+  (Ollama — потоком, без ключа).
 - `tools.py` — 16 инструментов (память, профиль, напоминания, погода Open-Meteo, файлы,
   состояние компьютера, сайты, программы) плюс поиск и чтение страниц на стороне Anthropic.
 - `apps.py` — список установленных программ (Windows: `Get-StartApps`, macOS: `.app`, Linux: `.desktop`) и запуск.
 - `storage.py` — память с полнотекстовым поиском SQLite FTS5 (находит «Ташкенте» по «Ташкент»).
 - `server.py` — FastAPI; пускает только запросы с этого компьютера (проверка Host и Origin),
   а при доступе из сети — только с токеном.
-- `web/` — окно чата без фреймворков: markdown, голос через Web Speech API, анимированный шар-«лицо».
+- `web/` — окно чата без фреймворков: markdown, голос через Web Speech API и живое «лицо» Альтрона
+  (`core.js`): сфера из частиц, кольца-шкалы и горячее ядро на canvas. Цвет показывает, что он делает:
+  красный — ждёт, голубой — слушает, золотой — думает, розовый — говорит; на каждое слово ядро вспыхивает.
 
 Проверка: `pip install -r requirements-dev.txt && pytest` — тесты гоняют настоящий SDK Anthropic
-и запросы к Gemini и Grok на записанных ответах, без сети и без ключей.
+и запросы к Gemini, Grok и Ollama на записанных ответах, без сети и без ключей.
 
 ## Чем отличается от [Nzxt20/altron](https://github.com/Nzxt20/altron)
 
@@ -162,11 +204,11 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 | | Nzxt20/altron | этот Альтрон |
 |---|---|---|
 | Системы | только Mac на Apple Silicon | macOS, Windows, Linux |
-| Объём | ~100 тыс. строк, 240 модулей | ~3,5 тыс. строк вместе с интерфейсом |
-| Модели | Claude, Gemini, Grok, Ollama | Claude, Gemini, Grok с автоматической заменой |
+| Объём | ~100 тыс. строк, 240 модулей | ~4 тыс. строк вместе с интерфейсом |
+| Модели | Claude, Gemini, Grok, Ollama | Claude, Gemini, Grok, Ollama с автоматической заменой |
 | Распознавание речи | Whisper на Маке (~2 ГБ моделей) | в браузере, без загрузок |
 | Установка | ~6 ГБ, 5–15 минут | ~80 МБ, около минуты |
-| Офлайн-режим | да, через Ollama | нет, нужен интернет |
+| Офлайн-режим | да, через Ollama | да, через Ollama |
 | Открыть сайт или программу | да (только Mac) | да, на всех системах |
 | Нажимать и печатать внутри программ, почта, календарь, Blender, Unreal | да | нет |
 | Лицензия | не указана | MIT |
@@ -174,7 +216,8 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 ## English (short)
 
 Altron is a personal voice assistant powered by Claude, Gemini or Grok (several keys at once,
-with automatic hand-over when one fails). It runs on macOS, Windows and Linux:
+with automatic hand-over when one fails), or by your own local model in Ollama (no keys, no internet:
+`ollama pull qwen3`, then ⚙️ → Ollama → «Найти модели» → «Подключить»). It runs on macOS, Windows and Linux:
 `./install.sh && ./altron.sh` (or `install.ps1` + `altron.cmd` on Windows) opens a chat at
 http://127.0.0.1:7777 with an always-on mic that answers phrases starting with "Altron".
 It remembers facts about you, sets reminders, checks the weather, searches the web, keeps notes in

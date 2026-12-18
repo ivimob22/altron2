@@ -1,14 +1,18 @@
-"""Другие «мозги» Альтрона: Gemini (Google) и Grok (xAI).
+"""Другие «мозги» Альтрона: Gemini (Google), Grok (xAI) и своя модель в Ollama.
 
-Оба работают с теми же инструментами, что и Claude: модель просит инструмент, Альтрон его
+Все работают с теми же инструментами, что и Claude: модель просит инструмент, Альтрон его
 выполняет и отдаёт результат обратно, пока не будет готов ответ. Поиска в интернете у них
 нет (это инструмент Anthropic), но открыть сайт в браузере они могут.
 
-Запросы — обычный HTTPS без сторонних библиотек. Функция запроса подменяется в тестах.
+Ollama — нейросеть на своём компьютере (или на своём сервере): без ключа, без денег и без
+интернета. Её ответ идёт потоком, по кусочкам, чтобы медленная модель не молчала до конца.
+
+Запросы — обычный HTTP(S) без сторонних библиотек. Функции запроса подменяются в тестах.
 """
 from __future__ import annotations
 
 import json
+import re
 import socket
 import urllib.error
 import urllib.parse
@@ -17,16 +21,19 @@ from typing import Any, Callable, Iterator
 
 from .tools import BY_NAME, TOOLS, ToolContext, run_tool
 
-NAMES = {"claude": "Claude", "gemini": "Gemini", "grok": "Grok"}
+NAMES = {"claude": "Claude", "gemini": "Gemini", "grok": "Grok", "ollama": "Ollama"}
 KEY_PAGES = {
     "claude": "https://console.anthropic.com/settings/keys",
     "gemini": "https://aistudio.google.com/apikey",
     "grok": "https://console.x.ai",
+    "ollama": "https://ollama.com/download",
 }
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 XAI_URL = "https://api.x.ai/v1"
 MAX_STEPS = 16
 TIMEOUT = 120
+OLLAMA_URL = "http://127.0.0.1:11434"
+OLLAMA_TIMEOUT = 600  # своя модель на слабом компьютере может долго загружаться и думать
 
 NO_WEB_NOTE = """
 
@@ -51,17 +58,34 @@ class HttpError(Exception):
 
 
 Request = Callable[[str, str, dict, Any], Any]  # (method, url, headers, body) -> JSON
+Stream = Callable[[str, dict, Any], Iterator[dict]]  # (url, headers, body) -> куски ответа (NDJSON)
 
 
 def request_json(method: str, url: str, headers: dict, body: Any = None) -> Any:
     data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
     req = urllib.request.Request(url, data=data, method=method, headers={
-        "Content-Type": "application/json", "User-Agent": "Altron/0.2", **headers})
+        "Content-Type": "application/json", "User-Agent": "Altron/0.3", **headers})
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:  # noqa: S310 — адреса только из этого файла
             return json.loads(resp.read().decode("utf-8") or "null")
     except urllib.error.HTTPError as e:
         raise HttpError(e.code, e.read().decode("utf-8", errors="replace")[:2000]) from None
+
+
+def stream_ndjson(url: str, headers: dict, body: Any) -> Iterator[dict]:
+    """POST и ответ построчно: каждая строка — JSON (так Ollama отдаёт ответ по мере готовности)."""
+    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(url, data=data, method="POST", headers={
+        "Content-Type": "application/json", "User-Agent": "Altron/0.3", **headers})
+    try:
+        resp = urllib.request.urlopen(req, timeout=OLLAMA_TIMEOUT)  # noqa: S310 — адрес задаёт хозяин
+    except urllib.error.HTTPError as e:
+        raise HttpError(e.code, e.read().decode("utf-8", errors="replace")[:2000]) from None
+    with resp:
+        for line in resp:
+            line = line.strip()
+            if line:
+                yield json.loads(line.decode("utf-8"))
 
 
 def _api_message(body: str) -> str:
@@ -262,4 +286,187 @@ def grok_turn(*, key: str, model: str, system: str, transcript: list[dict], tctx
                 out, is_err = run_tool(tctx, name, args)
             messages.append({"role": "tool", "tool_call_id": call.get("id", ""),
                              "content": ("Ошибка: " + out) if is_err else out})
+    raise ProviderError("Слишком много шагов подряд — остановился. Уточни, что сделать дальше.")
+
+
+# ---------- Ollama (своя модель на компьютере) ----------
+NO_TOOLS_NOTE = """
+
+Сейчас инструменты недоступны: модель их не поддерживает. Ты не можешь ничего запомнить, \
+поставить напоминание, открыть сайт или программу — если хозяин об этом просит, честно скажи, \
+что для этого нужна модель с поддержкой инструментов (например qwen3 или llama3.1)."""
+
+
+def ollama_base(url: str | None) -> str:
+    """Адрес сервера Ollama без лишнего: «localhost:11434/api/» → «http://localhost:11434»."""
+    url = (url or "").strip() or OLLAMA_URL
+    if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", url):
+        url = "http://" + url
+    url = url.rstrip("/")
+    for suffix in ("/api", "/v1"):
+        if url.endswith(suffix):
+            url = url[: -len(suffix)]
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise ProviderError(f"Адрес Ollama «{url}» не похож на адрес сервера. Обычно это {OLLAMA_URL}.")
+    return url
+
+
+def _ollama_headers(key: str) -> dict:
+    return {"Authorization": f"Bearer {key}"} if key else {}
+
+
+def explain_ollama(base: str, model: str, e: Exception) -> ProviderError:
+    """Сбой Ollama → что сделать хозяину."""
+    if isinstance(e, ProviderError):
+        return e
+    if isinstance(e, HttpError):
+        msg = _api_message(e.body)
+        low = msg.lower()
+        if e.status == 404 and "not found" in low:
+            return ProviderError(f"Модели «{model}» нет в Ollama. Скачай её командой: ollama pull {model}")
+        if e.status in (401, 403):
+            return ProviderError(f"Ollama по адресу {base} просит ключ. Вставь его в ⚙️ «Мозг и ключи». ({msg})")
+        if "memory" in low or "out of memory" in low:
+            return ProviderError(f"Модели «{model}» не хватает памяти компьютера — выбери модель поменьше. ({msg})")
+        return ProviderError(f"Ollama не смогла ответить ({e.status}): {msg}")
+    if isinstance(e, (socket.timeout, TimeoutError)):
+        return ProviderError(f"Модель «{model}» слишком долго не отвечает. Возьми модель поменьше "
+                             "или подожди, пока она загрузится, и повтори.")
+    if isinstance(e, (urllib.error.URLError, ConnectionError)):
+        return ProviderError(f"Ollama не отвечает по адресу {base}. Запусти Ollama (на Windows и Mac — "
+                             "программа Ollama, в Linux — команда «ollama serve») и проверь адрес в ⚙️.")
+    if isinstance(e, ValueError):
+        return ProviderError(f"По адресу {base} отвечает что-то, но не Ollama. Проверь адрес в ⚙️.")
+    return ProviderError(f"Ollama: непонятный ответ ({type(e).__name__}: {e})")
+
+
+def ollama_models(*, url: str, key: str = "", request: Request = request_json) -> list[str]:
+    """Модели, скачанные в Ollama (ollama list)."""
+    base = ollama_base(url)
+    try:
+        data = request("GET", f"{base}/api/tags", _ollama_headers(key), None)
+    except Exception as e:  # noqa: BLE001
+        raise explain_ollama(base, "", e) from None
+    if not isinstance(data, dict) or not isinstance(data.get("models"), list):
+        raise ProviderError(f"По адресу {base} отвечает что-то, но не Ollama. Проверь адрес.")
+    names = [str(m.get("name") or m.get("model") or "") for m in data["models"] if isinstance(m, dict)]
+    return sorted(n for n in names if n)
+
+
+class ThinkFilter:
+    """Вырезает размышления <think>…</think> из потока текста (их пишут qwen3, deepseek-r1 и другие)."""
+
+    OPEN, CLOSE = "<think>", "</think>"
+
+    def __init__(self) -> None:
+        self.buf = ""
+        self.inside = False
+
+    @staticmethod
+    def _partial(buf: str, tag: str) -> int:
+        for k in range(min(len(tag) - 1, len(buf)), 0, -1):
+            if buf.endswith(tag[:k]):
+                return k
+        return 0
+
+    def feed(self, chunk: str) -> str:
+        self.buf += chunk
+        out: list[str] = []
+        while True:
+            if self.inside:
+                i = self.buf.find(self.CLOSE)
+                if i < 0:
+                    self.buf = self.buf[len(self.buf) - self._partial(self.buf, self.CLOSE):]
+                    break
+                self.buf = self.buf[i + len(self.CLOSE):].lstrip()
+                self.inside = False
+            else:
+                i = self.buf.find(self.OPEN)
+                if i < 0:
+                    keep = self._partial(self.buf, self.OPEN)
+                    out.append(self.buf[: len(self.buf) - keep])
+                    self.buf = self.buf[len(self.buf) - keep:]
+                    break
+                out.append(self.buf[:i])
+                self.buf = self.buf[i + len(self.OPEN):]
+                self.inside = True
+        return "".join(out)
+
+    def flush(self) -> str:
+        rest = "" if self.inside else self.buf
+        self.buf = ""
+        return rest
+
+
+def _tool_args(raw: Any) -> Any:
+    if isinstance(raw, str):
+        return json.loads(raw or "{}")
+    return raw if raw is not None else {}
+
+
+def ollama_turn(*, url: str, model: str, key: str, system: str, transcript: list[dict], tctx: ToolContext,
+                num_ctx: int = 8192, stream: Stream = stream_ndjson) -> Iterator[dict]:
+    """Ход разговора своей моделью в Ollama (/api/chat, ответ потоком)."""
+    base = ollama_base(url)
+    if not model:
+        raise ProviderError("Не выбрана модель Ollama. Открой ⚙️ «Мозг и ключи» и подключи её.")
+    messages: list[dict] = [{"role": "system", "content": system + NO_WEB_NOTE}]
+    messages += [{"role": m["role"], "content": m["text"]} for m in transcript]
+    headers = _ollama_headers(key)
+    use_tools = True
+    steps = 0
+    while steps < MAX_STEPS:
+        steps += 1
+        body: dict[str, Any] = {"model": model, "messages": messages, "stream": True,
+                                "options": {"num_ctx": int(num_ctx)}}
+        if use_tools:
+            body["tools"] = openai_tools()
+        think = ThinkFilter()
+        text_parts: list[str] = []
+        calls: list[dict] = []
+        try:
+            for chunk in stream(f"{base}/api/chat", headers, body):
+                if not isinstance(chunk, dict):
+                    continue
+                if chunk.get("error"):
+                    raise HttpError(500, json.dumps({"error": chunk["error"]}, ensure_ascii=False))
+                msg = chunk.get("message") or {}
+                piece = think.feed(msg.get("content") or "")
+                if piece and (text_parts or piece.strip()):
+                    text_parts.append(piece)
+                    yield {"type": "text", "text": piece}
+                calls += [c for c in (msg.get("tool_calls") or []) if isinstance(c, dict)]
+        except HttpError as e:
+            if use_tools and e.status == 400 and "does not support tools" in e.body and not text_parts:
+                # Модель без инструментов: отвечает как может, просто разговором.
+                use_tools = False
+                steps -= 1
+                messages[0]["content"] += NO_TOOLS_NOTE
+                yield {"type": "tool", "name": "notice", "label": f"«{model}» не умеет инструменты — отвечаю без них"}
+                continue
+            raise explain_ollama(base, model, e) from None
+        except Exception as e:  # noqa: BLE001
+            raise explain_ollama(base, model, e) from None
+        tail = think.flush()
+        if tail and (text_parts or tail.strip()):
+            text_parts.append(tail)
+            yield {"type": "text", "text": tail}
+        text = "".join(text_parts)
+        if not calls:
+            if not text.strip():
+                raise ProviderError(f"Модель «{model}» ничего не ответила. Повтори или выбери другую модель.")
+            return
+        messages.append({"role": "assistant", "content": text, "tool_calls": calls})
+        for call in calls:
+            fn = call.get("function") or {}
+            name = str(fn.get("name", ""))
+            try:
+                args = _tool_args(fn.get("arguments"))
+            except ValueError:
+                out, is_err = "INVALID_INPUT: аргументы не читаются как JSON. Повтори вызов.", True
+            else:
+                yield _tool_event(name)
+                out, is_err = run_tool(tctx, name, args)
+            messages.append({"role": "tool", "tool_name": name, "content": ("Ошибка: " + out) if is_err else out})
     raise ProviderError("Слишком много шагов подряд — остановился. Уточни, что сделать дальше.")

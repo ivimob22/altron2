@@ -17,7 +17,7 @@ from . import __version__
 from .brain import Brain
 from .config import Config, delete_provider_key, save_provider_key
 from .events import EventBus
-from .providers import KEY_PAGES, NAMES
+from .providers import KEY_PAGES, NAMES, ProviderError, ollama_base, ollama_models
 from .storage import Store
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -38,6 +38,13 @@ class KeyIn(BaseModel):
 
 class SettingsIn(BaseModel):
     brain: str
+
+
+class OllamaIn(BaseModel):
+    url: str = Field(default="", max_length=300)
+    model: str = Field(default="", max_length=200)  # пусто — отключить Ollama
+    key: str = Field(default="", max_length=500)    # нужен, только если сервер Ollama просит ключ
+    use: bool = True                                 # сразу сделать Ollama главным мозгом
 
 
 class ProfileIn(BaseModel):
@@ -94,9 +101,15 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
         return FileResponse(WEB / "manifest.webmanifest", media_type="application/manifest+json")
 
     def providers_info() -> list[dict]:
-        models = {"claude": cfg.model, "gemini": cfg.get("gemini_model"), "grok": cfg.get("grok_model")}
-        return [{"id": p, "name": name, "key": brain.available(p), "saved_key": bool(cfg.provider_key(p)),
-                 "model": models[p], "key_page": KEY_PAGES[p]} for p, name in NAMES.items()]
+        models = {"claude": cfg.model, "gemini": cfg.get("gemini_model"), "grok": cfg.get("grok_model"),
+                  "ollama": brain.ollama_model()}
+        out = [{"id": p, "name": name, "key": brain.available(p), "saved_key": bool(cfg.provider_key(p)),
+                "model": models[p], "key_page": KEY_PAGES[p]} for p, name in NAMES.items()]
+        for p in out:
+            if p["id"] == "ollama":
+                p["url"] = brain.ollama_url()
+                p["local"] = True
+        return out
 
     @app.get("/api/status")
     def status() -> dict:
@@ -171,9 +184,42 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
     @app.post("/api/settings")
     def settings(body: SettingsIn) -> dict:
         if body.brain not in ("auto", *NAMES):
-            raise HTTPException(400, "brain: auto, claude, gemini или grok")
+            raise HTTPException(400, "brain: auto, claude, gemini, grok или ollama")
         store.set_setting("brain", body.brain)
         return {"ok": True, "brain": brain.choice()}
+
+    # Своя модель в Ollama. Только POST: запрос уходит по адресу, который ввёл хозяин,
+    # а изменяющие запросы с чужих сайтов отсекает проверка Origin выше.
+    def _ollama_key(body: OllamaIn) -> str:
+        return body.key.strip() or cfg.provider_key("ollama")
+
+    @app.post("/api/ollama/models")
+    def ollama_list(body: OllamaIn) -> dict:
+        try:
+            base = ollama_base(body.url or brain.ollama_url())
+            models = ollama_models(url=base, key=_ollama_key(body), request=brain._http)
+        except ProviderError as e:
+            raise HTTPException(400, e.message) from None
+        return {"ok": True, "url": base, "models": models}
+
+    @app.post("/api/ollama")
+    def ollama_set(body: OllamaIn) -> dict:
+        try:
+            base = ollama_base(body.url or brain.ollama_url())
+        except ProviderError as e:
+            raise HTTPException(400, e.message) from None
+        if body.key.strip():
+            try:
+                save_provider_key(cfg, "ollama", body.key)
+            except ValueError as e:
+                raise HTTPException(400, str(e)) from None
+        model = body.model.strip()
+        brain.set_ollama(base, model)
+        if model and body.use:
+            store.set_setting("brain", "ollama")
+        elif not model and brain.choice() == "ollama":
+            store.set_setting("brain", "auto")
+        return {"ok": True, "brain": brain.choice(), "providers": providers_info()}
 
     @app.get("/api/profile")
     def profile_get() -> dict:

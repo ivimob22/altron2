@@ -158,7 +158,7 @@ def test_chosen_brain_answers_first_and_missing_key_is_explained(cfg, store):
 def test_no_keys_at_all(cfg, store):
     brain = Brain(cfg, store, EventBus(), http=FakeHttp([]))
     evs = list(brain.run(None, "Привет", "web"))
-    assert "Нет ни одного ключа" in [e for e in evs if e["type"] == "error"][0]["message"]
+    assert "Нет ни одного мозга" in [e for e in evs if e["type"] == "error"][0]["message"]
     assert evs[-1]["type"] == "done"
 
 

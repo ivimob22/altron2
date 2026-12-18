@@ -3,7 +3,8 @@
 Один ход разговора: сообщение хозяина (с блоком <context>) → модель отвечает текстом или
 просит инструменты → Альтрон их выполняет → снова модель → … пока не будет готов ответ.
 
-Моделей («мозгов») может быть несколько: Claude, Gemini, Grok — у каждой свой ключ. Отвечает
+Моделей («мозгов») может быть несколько: Claude, Gemini, Grok — у каждой свой ключ — и своя
+модель в Ollama на компьютере хозяина (без ключа). Отвечает
 выбранная в настройках, а если она не смогла ответить (нет денег, лимит, нет связи) и ещё
 ничего не успела сделать, ход сразу передаётся следующей.
 
@@ -41,6 +42,7 @@ MAX_JSON_RETRIES = 2      # повторов, если ввод инструме
 COMPACT_AT_CHARS = 350_000  # примерно 100 тыс. токенов истории — пора сжимать
 MEMORIES_IN_CONTEXT = 5
 TRANSCRIPT_MESSAGES = 40   # сколько последних сообщений видят Gemini и Grok
+_UNSET = "\x00"
 
 
 def _block_dict(block: Any) -> dict:
@@ -56,12 +58,13 @@ def _now_iso() -> str:
 
 class Brain:
     def __init__(self, cfg: Config, store: Store, bus: EventBus | None = None, client: Any = None,
-                 http: providers.Request | None = None):
+                 http: providers.Request | None = None, stream: providers.Stream | None = None):
         self.cfg = cfg
         self.store = store
         self.bus = bus
         self._client = client
-        self._http = http or providers.request_json  # запросы к Gemini и Grok (в тестах — подмена)
+        self._http = http or providers.request_json  # запросы к Gemini, Grok и Ollama (в тестах — подмена)
+        self._stream = stream or providers.stream_ndjson  # потоковые ответы Ollama (в тестах — подмена)
         self._guard = threading.Lock()
         self._locks: dict[str, threading.Lock] = defaultdict(threading.Lock)
 
@@ -83,10 +86,28 @@ class Brain:
             return True
         return (Path.home() / ".config" / "anthropic").exists()
 
+    # ---------- своя модель в Ollama ----------
+    def _setting(self, key: str) -> str:
+        """Значение из окна настроек (база), а если его там не меняли — из config.yaml."""
+        value = self.store.get_setting(key, _UNSET)
+        return str(self.cfg.get(key) or "").strip() if value == _UNSET else value
+
+    def ollama_url(self) -> str:
+        return self._setting("ollama_url") or providers.OLLAMA_URL
+
+    def ollama_model(self) -> str:
+        return self._setting("ollama_model")
+
+    def set_ollama(self, url: str, model: str) -> None:
+        self.store.set_setting("ollama_url", providers.ollama_base(url))
+        self.store.set_setting("ollama_model", model.strip())
+
     # ---------- выбор мозга ----------
     def available(self, provider: str) -> bool:
         if provider == "claude":
             return self.has_credentials()
+        if provider == "ollama":
+            return bool(self.ollama_model())  # ключ не нужен: достаточно выбрать модель
         return bool(self.cfg.provider_key(provider))
 
     def choice(self) -> str:
@@ -104,7 +125,8 @@ class Brain:
                 ready.remove(chosen)
                 ready.insert(0, chosen)
             elif ready:
-                note = f"У {NAMES[chosen]} нет ключа — отвечает {NAMES[ready[0]]}"
+                missing = "Ollama не подключена" if chosen == "ollama" else f"У {NAMES[chosen]} нет ключа"
+                note = f"{missing} — отвечает {NAMES[ready[0]]}"
         return ready, note
 
     def _chat_lock(self, chat_id: str) -> threading.Lock:
@@ -197,7 +219,8 @@ class Brain:
         if note:
             yield {"type": "tool", "name": "brain", "label": note}
         if not brains:
-            failures.append("Нет ни одного ключа. Нажми ⚙️ «Мозг и ключи» и вставь ключ Claude, Gemini или Grok.")
+            failures.append("Нет ни одного мозга. Нажми ⚙️ «Мозг и ключи» и вставь ключ Claude, Gemini или Grok "
+                            "или подключи свою модель в Ollama.")
 
         for i, brain in enumerate(brains):
             acted = False
@@ -214,7 +237,7 @@ class Brain:
                         acted = True
                     elif ev["type"] == "tool":
                         used.append(ev["label"])
-                        acted = True
+                        acted = acted or ev.get("name") != "notice"  # пометка — ещё не действие
                     yield ev
                 answered_by, failures = brain, []
                 break
@@ -238,10 +261,17 @@ class Brain:
         self.store.save_chat(cid, display=display)
         yield {"type": "done", "text": answer, **({"brain": answered_by} if answered_by else {})}
 
-    # ---------- Gemini и Grok ----------
+    # ---------- Gemini, Grok и Ollama ----------
     def _other_turn(self, brain: str, earlier: list[dict], message: str, tctx: ToolContext) -> Iterator[dict]:
         transcript: list[dict] = []
-        for m in earlier[-TRANSCRIPT_MESSAGES:]:
+        recent = earlier[-TRANSCRIPT_MESSAGES:]
+        if brain == "ollama":
+            # У своей модели «память» короче: берём столько последних сообщений, сколько влезет
+            # (примерно половина num_ctx, остальное — подсказка, инструменты и ответ).
+            budget = int(self.cfg.get("ollama_num_ctx", 8192)) * 1.2
+            while recent and sum(len(m.get("text") or "") for m in recent) > budget:
+                recent = recent[1:]
+        for m in recent:
             role = "user" if m.get("role") == "user" else "assistant"
             text = (m.get("text") or "").strip()
             if not text:
@@ -256,6 +286,12 @@ class Brain:
             transcript[-1]["text"] += "\n\n" + message
         else:
             transcript.append({"role": "user", "text": message})
+        if brain == "ollama":
+            yield from providers.ollama_turn(
+                url=self.ollama_url(), model=self.ollama_model(), key=self.cfg.provider_key("ollama"),
+                system=SYSTEM_PROMPT, transcript=transcript, tctx=tctx,
+                num_ctx=int(self.cfg.get("ollama_num_ctx", 8192)), stream=self._stream)
+            return
         turn = providers.gemini_turn if brain == "gemini" else providers.grok_turn
         yield from turn(key=self.cfg.provider_key(brain), model=str(self.cfg.get(f"{brain}_model")),
                         system=SYSTEM_PROMPT, transcript=transcript, tctx=tctx, request=self._http)

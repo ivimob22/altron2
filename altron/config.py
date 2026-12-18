@@ -25,12 +25,17 @@ DEFAULTS: dict[str, Any] = {
     "fallbacks": True,
     # Поиск и чтение страниц в интернете (инструменты Anthropic, оплачиваются отдельно).
     "web_search": True,
-    # Какой «мозг» отвечает: auto (первый, у которого есть ключ, по порядку brain_order) | claude | gemini | grok.
-    # Выбор из окна настроек хранится в базе и важнее этого значения.
+    # Какой «мозг» отвечает: auto (первый, у которого есть ключ, по порядку brain_order) | claude | gemini | grok
+    # | ollama. Выбор из окна настроек хранится в базе и важнее этого значения.
     "brain": "auto",
-    "brain_order": ["claude", "gemini", "grok"],
+    "brain_order": ["claude", "gemini", "grok", "ollama"],
     "gemini_model": "gemini-flash-latest",
     "grok_model": "grok-4.7",  # если такой модели нет, Альтрон сам возьмёт самую новую доступную
+    # Своя нейросеть в Ollama: адрес сервера и модель (пусто — не подключена; проще подключить в окне
+    # «Мозг и ключи»). num_ctx — сколько токенов модель держит в голове: больше — помнит дольше, но ест память.
+    "ollama_url": "http://127.0.0.1:11434",
+    "ollama_model": "",
+    "ollama_num_ctx": 8192,
     # Открывать ссылки в браузере на этом компьютере по просьбе.
     "allow_open_url": True,
     # Запускать программы, установленные на этом компьютере (только из списка программ системы).
@@ -132,7 +137,7 @@ class Config:
         return os.environ.get("ANTHROPIC_API_KEY") or _read_secret(self.config_dir / "anthropic.key")
 
     def provider_key(self, provider: str) -> str:
-        """Ключ «мозга»: claude, gemini или grok. Пустая строка — ключа нет."""
+        """Ключ «мозга»: claude, gemini, grok или ollama (нужен только Ollama на чужом сервере). Пусто — ключа нет."""
         if provider == "claude":
             return self.anthropic_key
         spec = PROVIDER_KEYS.get(provider)
@@ -155,6 +160,9 @@ PROVIDER_KEYS: dict[str, dict] = {
                "hint": "ключ Gemini берётся на aistudio.google.com"},
     "grok": {"file": "xai.key", "env": ["XAI_API_KEY"], "prefix": "xai-",
              "hint": "ключ xAI (Grok) начинается с xai-"},
+    # Своей Ollama на этом компьютере ключ не нужен; он нужен, только если сервер Ollama его просит.
+    "ollama": {"file": "ollama.key", "env": ["OLLAMA_API_KEY"], "prefix": "",
+               "hint": "ключ Ollama — длинная строка без пробелов"},
 }
 
 

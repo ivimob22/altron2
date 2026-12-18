@@ -74,9 +74,10 @@ jobs:
       - name: Упаковать
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force Altron\config | Out-Null
+          New-Item -ItemType Directory -Force Altron\config, Altron\ollama | Out-Null
           Copy-Item dist\Altron.exe, README.md, LICENSE Altron\
           Copy-Item config\config.example.yaml Altron\config\
+          Copy-Item ollama\Modelfile Altron\ollama\
           Compress-Archive -Path Altron\* -DestinationPath Altron-windows.zip
 
       - uses: actions/upload-artifact@v4

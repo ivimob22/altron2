@@ -86,9 +86,10 @@ def cmd_serve(args: argparse.Namespace) -> int:
             print("Telegram включён, но нет токена: положите его в config/telegram.key.", file=sys.stderr)
     ready, _ = brain.candidates()
     if ready:
-        print("Мозги с ключами: " + ", ".join(NAMES[b] for b in ready))
+        print("Мозги: " + ", ".join(NAMES[b] + (f" ({brain.ollama_model()})" if b == "ollama" else "") for b in ready))
     else:
-        print("⚠ Нет ни одного ключа: вставьте ключ Claude, Gemini или Grok в окне Альтрона (⚙️ «Мозг и ключи»).")
+        print("⚠ Нет ни одного мозга: вставьте ключ Claude, Gemini или Grok в окне Альтрона (⚙️ «Мозг и ключи») "
+              "или подключите там свою модель в Ollama.")
 
     url = f"http://{'127.0.0.1' if cfg.is_local_only else cfg.host}:{cfg.port}/"
     if cfg.token:
@@ -171,9 +172,21 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     line(True, f"рабочая папка: {cfg.workspace}")
     brain = Brain(cfg, store)
     ready = [b for b in NAMES if brain.available(b)]
-    line(bool(ready), "ключи: " + (", ".join(NAMES[b] for b in ready) or "нет ни одного"),
+    line(bool(ready), "мозги: " + (", ".join(NAMES[b] for b in ready) or "нет ни одного"),
          "вставьте ключ Claude, Gemini или Grok в окне Альтрона (⚙️ «Мозг и ключи») "
-         "или положите его в config/anthropic.key, gemini.key или xai.key")
+         "или положите его в config/anthropic.key, gemini.key или xai.key; "
+         "или подключите там свою модель в Ollama")
+    if brain.available("ollama"):
+        from .providers import ProviderError, ollama_models
+        model = brain.ollama_model()
+        try:
+            models = ollama_models(url=brain.ollama_url(), key=cfg.provider_key("ollama"))
+        except ProviderError as e:
+            line(False, f"Ollama ({brain.ollama_url()})", e.message)
+        else:
+            found = model in models or f"{model}:latest" in models
+            line(found, f"Ollama ({brain.ollama_url()}): модель {model}",
+                 f"модели {model} нет в Ollama — скачайте её: ollama pull {model}")
     if cfg.get("allow_open_apps", True):
         from .apps import installed_apps
         line(True, f"программы на компьютере: найдено {len(installed_apps())}")

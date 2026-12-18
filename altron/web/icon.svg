@@ -1,13 +1,37 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <defs>
-    <radialGradient id="g" cx="35%" cy="30%" r="75%">
-      <stop offset="0" stop-color="#ffd2b0"/>
-      <stop offset=".35" stop-color="#ff8a3d"/>
-      <stop offset=".7" stop-color="#ff4d5a"/>
-      <stop offset="1" stop-color="#5a0f1a"/>
+    <radialGradient id="halo" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#ff4d5a" stop-opacity=".55"/>
+      <stop offset=".55" stop-color="#46101c" stop-opacity=".5"/>
+      <stop offset="1" stop-color="#0b0f17" stop-opacity="0"/>
     </radialGradient>
+    <radialGradient id="core" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#fff"/>
+      <stop offset=".3" stop-color="#ffd9b8"/>
+      <stop offset=".62" stop-color="#ff4d5a" stop-opacity=".85"/>
+      <stop offset="1" stop-color="#ff4d5a" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ff4d5a"/>
+      <stop offset="1" stop-color="#ff9646"/>
+    </linearGradient>
   </defs>
   <rect width="64" height="64" rx="14" fill="#0b0f17"/>
-  <circle cx="32" cy="32" r="22" fill="url(#g)"/>
-  <circle cx="32" cy="32" r="8" fill="#fff" opacity=".55"/>
+  <circle cx="32" cy="32" r="30" fill="url(#halo)"/>
+  <!-- внешнее кольцо из трёх дуг -->
+  <g fill="none" stroke="url(#ring)" stroke-width="2.4" stroke-linecap="round">
+    <path d="M32 7.5 A24.5 24.5 0 0 1 53.2 19.8"/>
+    <path d="M53.6 45 A24.5 24.5 0 0 1 32.9 56.5"/>
+    <path d="M14.2 48.8 A24.5 24.5 0 0 1 9.9 21.4"/>
+  </g>
+  <!-- пунктирная шкала -->
+  <circle cx="32" cy="32" r="19" fill="none" stroke="#ff9646" stroke-opacity=".55" stroke-width="1.4"
+          stroke-dasharray="1.6 3.2"/>
+  <!-- орбита со спутником -->
+  <ellipse cx="32" cy="32" rx="15" ry="5" fill="none" stroke="#ff4d5a" stroke-opacity=".45" stroke-width="1"
+           transform="rotate(-30 32 32)"/>
+  <circle cx="44.6" cy="24.9" r="1.9" fill="#ffd0a0"/>
+  <!-- ядро -->
+  <circle cx="32" cy="32" r="11.5" fill="url(#core)"/>
+  <circle cx="32" cy="32" r="3.6" fill="#fff"/>
 </svg>

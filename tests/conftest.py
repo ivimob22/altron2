@@ -17,7 +17,8 @@ from altron.storage import Store
 @pytest.fixture(autouse=True)
 def no_real_keys(tmp_path: Path, monkeypatch):
     """Ключи и вход в Anthropic с машины разработчика не должны попадать в тесты."""
-    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "GEMINI_API_KEY", "GOOGLE_API_KEY", "XAI_API_KEY"):
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "GEMINI_API_KEY", "GOOGLE_API_KEY", "XAI_API_KEY",
+                 "OLLAMA_API_KEY"):
         monkeypatch.delenv(name, raising=False)
     home = tmp_path / "home"
     home.mkdir()
@@ -41,6 +42,26 @@ class FakeHttp:
         if isinstance(resp, Exception):
             raise resp
         return resp
+
+
+class FakeStream:
+    """Подмена потоковых ответов Ollama: каждый ответ — список кусков (или ошибка) и журнал запросов."""
+
+    def __init__(self, responses: list):
+        self.responses = list(responses)
+        self.calls: list[dict] = []
+
+    def __call__(self, url: str, headers: dict, body):
+        self.calls.append({"url": url, "headers": headers, "body": json.loads(json.dumps(body))})
+        if not self.responses:
+            raise AssertionError(f"неожиданный лишний запрос: {url}")
+        resp = self.responses.pop(0)
+
+        def chunks():
+            if isinstance(resp, Exception):
+                raise resp
+            yield from resp
+        return chunks()
 
 
 @pytest.fixture

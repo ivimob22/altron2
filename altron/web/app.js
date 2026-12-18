@@ -11,9 +11,11 @@
     memoryDialog: $("memoryDialog"), openMemory: $("openMemory"), toasts: $("toasts"),
     profileView: $("profileView"), reminderList: $("reminderList"), factList: $("factList"),
     assistantName: $("assistantName"), settingsDialog: $("settingsDialog"), openSettings: $("openSettings"),
-    brainSelect: $("brainSelect"), providerList: $("providerList"), offline: $("offline"),
+    brainSelect: $("brainSelect"), providerList: $("providerList"), offline: $("offline"), ollamaBox: $("ollamaBox"),
   };
-  const BRAIN_NAMES = { claude: "Claude", gemini: "Gemini", grok: "Grok" };
+  const BRAIN_NAMES = { claude: "Claude", gemini: "Gemini", grok: "Grok", ollama: "Ollama" };
+  const core = window.AltronCore || { attach() {}, setState() {}, kick() {} };
+  for (const o of document.querySelectorAll(".orb")) core.attach(o);
 
   const state = {
     chatId: localStorage.getItem("altron.chat") || null,
@@ -135,10 +137,12 @@
   function clearMessages() {
     for (const n of [...els.messages.children]) if (n !== els.empty) n.remove();
     els.empty.hidden = false;
+    if (core.refresh) core.refresh();
   }
 
   function setOrb(s) {
     for (const o of document.querySelectorAll(".orb")) o.dataset.state = s;
+    core.setState(s);
     els.stateText.textContent = { idle: state.micOn ? "жду слова «Альтрон»" : "готов", listening: "слушаю", thinking: "думаю…", speaking: "говорю" }[s] || s;
   }
 
@@ -231,6 +235,7 @@
           } else if (ev.type === "text") {
             if (liveChip) { liveChip.classList.remove("live"); liveChip = null; }
             full += ev.text;
+            core.kick(0.06);
             ans.bubble.innerHTML = markdown(full);
             if (speaker) speaker.push(ev.text);
             scrollDown();
@@ -238,6 +243,7 @@
             if (liveChip) liveChip.classList.remove("live");
             liveChip = chip(ev.label, true);
             ans.tools.appendChild(liveChip);
+            core.kick(0.35);
             scrollDown();
           } else if (ev.type === "done") {
             brain = ev.brain || "";
@@ -297,6 +303,7 @@
     u.lang = state.voice.lang || "ru-RU";
     if (ruVoice) u.voice = ruVoice;
     u.rate = 1.05;
+    u.onboundary = () => core.kick(0.4);       // каждое слово — вспышка ядра
     u.onstart = () => { state.speaking = true; pauseListening(); refreshOrb(); };
     u.onend = u.onerror = () => {
       if (!speechSynthesis.speaking && !speechSynthesis.pending) {
@@ -402,7 +409,7 @@
         if (r.isFinal) { els.interim.textContent = ""; onHeard(r[0].transcript); }
         else interim += r[0].transcript;
       }
-      if (interim) els.interim.textContent = "🎙 " + interim;
+      if (interim) { els.interim.textContent = "🎙 " + interim; core.kick(0.15); }
     };
     rec.onerror = (e) => {
       if (e.error === "not-allowed" || e.error === "service-not-allowed") {
@@ -451,7 +458,7 @@
     ptt.onresult = (e) => {
       const r = e.results[e.results.length - 1];
       if (r.isFinal) { els.interim.textContent = ""; send(r[0].transcript, true); }
-      else els.interim.textContent = "🎙 " + r[0].transcript;
+      else { els.interim.textContent = "🎙 " + r[0].transcript; core.kick(0.15); }
     };
     ptt.onend = () => { ptt = null; els.pushToTalk.classList.remove("recording"); els.interim.textContent = ""; resumeListening(); refreshOrb(); };
     try { ptt.start(); } catch { ptt = null; }
@@ -555,8 +562,7 @@
         del.addEventListener("click", async () => {
           if (!confirm(`Удалить ключ ${p.name}?`)) return;
           const r = await api(`/api/key/${p.id}`, { method: "DELETE" });
-          renderProviders(r.providers);
-          updateBanner(r.providers);
+          applyProviders(r.providers);
         });
         box.querySelector(".provider-head").appendChild(del);
       }
@@ -569,8 +575,7 @@
             body: JSON.stringify({ provider: p.id, key: input.value }) });
           const data = await res.json();
           if (!res.ok) throw new Error(data.detail || res.status);
-          renderProviders(data.providers);
-          updateBanner(data.providers);
+          applyProviders(data.providers);
           toast(`Ключ ${p.name} сохранён.`);
         } catch (err) {
           msg.textContent = "Не получилось: " + err.message;
@@ -580,18 +585,125 @@
     }
   }
 
+  // ---------- своя нейросеть в Ollama ----------
+  async function postJSON(path, body) {
+    const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || `ошибка ${res.status}`);
+    return data;
+  }
+
+  function renderOllama(p) {
+    els.ollamaBox.innerHTML = "";
+    if (!p) return;
+    const box = document.createElement("form");
+    box.className = "provider ollama";
+    box.innerHTML = `
+      <div class="provider-head"><b>Ollama</b><span class="status"></span><span class="muted small model"></span></div>
+      <div class="how">Нейросеть работает прямо на твоём компьютере: бесплатно, без ключей и без интернета.
+        <ol>
+          <li>Установи Ollama: <a href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">ollama.com/download</a>.</li>
+          <li>Скачай модель: <code>ollama pull qwen3</code> — или создай свою: <code>ollama create altron -f Modelfile</code>.</li>
+          <li>Нажми «Найти модели», выбери свою и «Подключить».</li>
+        </ol></div>
+      <div class="key-row"><input name="url" autocomplete="off" spellcheck="false" aria-label="Адрес Ollama">
+        <button class="btn" type="button" data-act="find">Найти модели</button></div>
+      <div class="key-row"><select name="model" aria-label="Модель Ollama"></select>
+        <button class="btn primary" type="submit">Подключить</button></div>
+      <details><summary>Ollama на другом сервере просит ключ</summary>
+        <div class="key-row"><input name="key" type="password" autocomplete="off" aria-label="Ключ Ollama"></div></details>
+      <div class="how small">Чтобы Альтрон на своей модели ставил напоминания, запоминал и открывал сайты и программы,
+        модель должна уметь инструменты (tools): подойдут qwen3, llama3.1, qwen2.5, mistral-nemo, gpt-oss.
+        Модель без инструментов тоже ответит, но только разговором.</div>
+      <div class="key-msg"></div>`;
+    const status = box.querySelector(".status");
+    status.textContent = p.key ? "✅ подключена" : "не подключена";
+    status.classList.toggle("on", p.key);
+    box.querySelector(".model").textContent = p.model ? `модель ${p.model}` : "";
+    const url = box.querySelector("[name=url]");
+    url.value = p.url || "http://127.0.0.1:11434";
+    url.placeholder = "http://127.0.0.1:11434";
+    const key = box.querySelector("[name=key]");
+    key.placeholder = p.saved_key ? "ключ сохранён — вставь новый, чтобы заменить" : "обычно не нужен";
+    const select = box.querySelector("select");
+    const msg = box.querySelector(".key-msg");
+    const fill = (models) => {
+      select.innerHTML = "";
+      const list = [...new Set([...(models || []), ...(p.model ? [p.model] : [])])];
+      if (!list.length) {
+        const o = document.createElement("option");
+        o.value = ""; o.textContent = "— моделей пока нет: нажми «Найти модели» —";
+        select.appendChild(o);
+      }
+      for (const m of list) {
+        const o = document.createElement("option");
+        o.value = m; o.textContent = m;
+        select.appendChild(o);
+      }
+      if (p.model) select.value = p.model;
+    };
+    fill([]);
+    const note = (text, ok = false) => { msg.textContent = text; msg.classList.toggle("ok", ok); };
+    const find = async (quiet) => {
+      if (!quiet) note("Ищу Ollama…", true);
+      try {
+        const r = await postJSON("/api/ollama/models", { url: url.value, key: key.value });
+        url.value = r.url;
+        fill(r.models);
+        if (r.models.length) note(`Ollama на связи. Моделей: ${r.models.length}.`, true);
+        else note("Ollama на связи, но моделей нет. Скачай модель командой «ollama pull qwen3» и нажми «Найти модели» ещё раз.");
+      } catch (err) {
+        if (!quiet || p.key) note(err.message);
+      }
+    };
+    box.querySelector("[data-act=find]").addEventListener("click", () => find(false));
+    if (p.key) {
+      const off = document.createElement("button");
+      off.type = "button"; off.className = "del-key"; off.textContent = "отключить";
+      off.addEventListener("click", async () => {
+        if (!confirm("Отключить Ollama?")) return;
+        try {
+          const r = await postJSON("/api/ollama", { url: url.value, model: "" });
+          els.brainSelect.value = r.brain;
+          applyProviders(r.providers);
+          toast("Ollama отключена.");
+        } catch (err) { note(err.message); }
+      });
+      box.querySelector(".provider-head").appendChild(off);
+    }
+    box.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!select.value) { note("Сначала нажми «Найти модели» и выбери модель."); return; }
+      note("Подключаю…", true);
+      try {
+        const r = await postJSON("/api/ollama", { url: url.value, model: select.value, key: key.value });
+        els.brainSelect.value = r.brain;
+        applyProviders(r.providers);
+        toast(`Теперь отвечает твоя нейросеть: ${select.value} в Ollama.`);
+      } catch (err) { note("Не получилось: " + err.message); }
+    });
+    els.ollamaBox.appendChild(box);
+    find(true);
+  }
+
+  function applyProviders(list) {
+    renderOllama(list.find((p) => p.id === "ollama"));
+    renderProviders(list.filter((p) => p.id !== "ollama"));
+    updateBanner(list);
+  }
+
   async function openSettings() {
     const st = await api("/api/status");
     els.brainSelect.value = st.brain || "auto";
-    renderProviders(st.providers || []);
+    applyProviders(st.providers || []);
     if (!els.settingsDialog.open) els.settingsDialog.showModal();
   }
 
   function updateBanner(providers) {
     if (providers.some((p) => p.key)) { els.banner.hidden = true; els.banner.innerHTML = ""; return; }
     els.banner.hidden = false;
-    els.banner.innerHTML = `<div class="key-form"><div>Чтобы Альтрон заработал, нужен хотя бы один ключ: Claude, Gemini или Grok.
-      У Gemini есть бесплатный лимит.</div><div><button class="btn primary" type="button" id="bannerSettings">⚙️ Вставить ключ</button></div></div>`;
+    els.banner.innerHTML = `<div class="key-form"><div>Чтобы Альтрон заработал, нужен хотя бы один мозг: ключ Claude, Gemini или Grok
+      или своя нейросеть в Ollama — бесплатно, прямо на этом компьютере.</div><div><button class="btn primary" type="button" id="bannerSettings">⚙️ Подключить мозг</button></div></div>`;
     $("bannerSettings").addEventListener("click", () => openSettings().catch((e) => toast("Не удалось открыть настройки: " + e.message)));
   }
 
@@ -631,6 +743,9 @@
     try {
       await api("/api/settings", { method: "POST", body: JSON.stringify({ brain: els.brainSelect.value }) });
       toast(els.brainSelect.value === "auto" ? "Отвечает первый, у кого есть ключ." : `Теперь отвечает ${BRAIN_NAMES[els.brainSelect.value]}.`);
+      if (els.brainSelect.value === "ollama" && !(await api("/api/status")).providers.find((p) => p.id === "ollama").key) {
+        toast("Ollama ещё не подключена: выбери модель в карточке Ollama ниже.");
+      }
     } catch (e) { toast("Не получилось: " + e.message); }
   });
   els.openMemory.addEventListener("click", () => openMemory().catch((e) => toast("Не удалось открыть память: " + e.message)));
