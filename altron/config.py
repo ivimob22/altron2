@@ -11,9 +11,62 @@ from typing import Any
 
 import yaml
 
-# В собранном Altron.exe настройки и данные лежат рядом с exe, а не во временной папке распаковки.
+# В собранном Altron.exe настройки и данные лежат рядом с exe, а не во временной папке распаковки
+# (sys._MEIPASS у onefile стирается после выхода). Где именно — решает default_home().
 PROJECT_ROOT = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
                 else Path(__file__).resolve().parent.parent)
+
+
+def _writable(folder: Path) -> bool:
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        probe = folder / f".altron-write-test-{os.getpid()}"
+        probe.write_bytes(b"")
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def user_home() -> Path:
+    """Папка Альтрона в профиле пользователя: %LOCALAPPDATA%\\Altron в Windows, ~/.altron в остальных."""
+    base = os.environ.get("LOCALAPPDATA") if sys.platform == "win32" else ""
+    return Path(base) / "Altron" if base else Path.home() / ".altron"
+
+
+def default_home(frozen: bool | None = None, exe_dir: Path | None = None) -> Path:
+    """Где хранить config и data, если папка не задана (--home или ALTRON_HOME).
+
+    Из исходников — папка проекта. Altron.exe — рядом с exe (переносная папка, установка в
+    %LOCALAPPDATA%\\Programs\\Altron); если туда нельзя писать (например, Program Files) — в профиле
+    пользователя (туда же копируются прежние настройки и память, если они лежали рядом с exe)."""
+    env = os.environ.get("ALTRON_HOME")
+    if env:
+        return Path(env).expanduser().resolve()
+    frozen = getattr(sys, "frozen", False) if frozen is None else frozen
+    if not frozen:
+        return PROJECT_ROOT
+    exe_dir = exe_dir or PROJECT_ROOT
+    if _writable(exe_dir / "data"):
+        return exe_dir
+    home = user_home()
+    _copy_old_home(exe_dir, home)
+    return home
+
+
+def _copy_old_home(src: Path, dst: Path) -> None:
+    """Папку с Altron.exe перенесли туда, где писать нельзя: настройки, ключи и память копируются
+    в профиль пользователя (оригиналы остаются на месте). Уже существующее там не трогается."""
+    import shutil  # noqa: PLC0415
+
+    for sub in ("config", "data"):
+        old, new = src / sub, dst / sub
+        if not old.is_dir() or new.exists():
+            continue
+        try:
+            shutil.copytree(old, new)
+        except OSError:
+            pass
 
 DEFAULTS: dict[str, Any] = {
     "assistant_name": "Альтрон",
@@ -36,17 +89,27 @@ DEFAULTS: dict[str, Any] = {
     "gemini_model": "gemini-flash-latest",
     "grok_model": "grok-4.7",  # если такой модели нет, Альтрон сам возьмёт самую новую доступную
     # Своя нейросеть в Ollama: адрес сервера и модель (пусто — не подключена; проще подключить в окне
-    # «Мозг и ключи»). num_ctx — сколько токенов модель держит в голове: больше — помнит дольше, но ест память.
+    # «Мозг и ключи»). Всё ниже меняется и в окне настроек — выбор там важнее этих строк.
+    # Значения подобраны под RTX 4060 (8 ГБ видеопамяти) и 16 ГБ оперативной.
     "ollama_url": "http://127.0.0.1:11434",
     "ollama_model": "",
-    "ollama_num_ctx": 8192,
-    # Как открывать Альтрона: app — отдельным окном без вкладок и адресной строки (Chrome или Edge
-    # в режиме приложения), browser — вкладкой браузера по умолчанию.
-    "window": "app",
+    "ollama_smart_model": "",         # необязательная модель побольше для SMART, например qwen3.5:9b-q4_K_M
+    "ollama_mode": "fast",            # fast — без размышлений, быстро; smart — с размышлениями
+    "ollama_num_ctx": 4096,           # сколько токенов модель держит в голове: больше — помнит дольше, но ест память
+    "ollama_num_predict": 400,        # предел длины ответа в FAST (в токенах; -1 — без предела)
+    "ollama_num_predict_smart": 2048,  # в SMART размышления тоже считаются в этот предел
+    "ollama_temperature": 0.3,
+    "ollama_top_p": None,             # пусто — значение самой модели
+    "ollama_keep_alive": "10m",       # сколько держать модель в памяти после ответа (-1 — всегда)
+    "ollama_warmup": True,            # загрузить модель в память при запуске, чтобы первый ответ был быстрым
+    "ollama_unload_on_exit": True,    # при выходе освободить видеопамять
+    # Как открывать Альтрона: auto — своё окно (на Windows), а если его нет — браузер; window; browser.
+    "ui": "auto",
     # Открывать ссылки в браузере на этом компьютере по просьбе.
     "allow_open_url": True,
     # Запускать программы, установленные на этом компьютере (только из списка программ системы).
     "allow_open_apps": True,
+    "allow_window_control": True,
     # Папка, с которой Альтрону разрешено работать (читать и писать файлы).
     "workspace": "~/Altron-files",
     "server": {"host": "127.0.0.1", "port": 7777, "token": ""},
@@ -195,6 +258,11 @@ PROVIDER_KEYS: dict[str, dict] = {
     # Своей Ollama на этом компьютере ключ не нужен; он нужен, только если сервер Ollama его просит.
     "ollama": {"file": "ollama.key", "env": ["OLLAMA_API_KEY"], "prefix": "",
                "hint": "ключ Ollama — длинная строка без пробелов"},
+    # Поиск в интернете для Gemini, Grok и Ollama (у Claude он свой) — по желанию.
+    "brave": {"file": "brave.key", "env": ["BRAVE_API_KEY"], "prefix": "",
+              "hint": "ключ Brave Search — длинная строка без пробелов"},
+    "tavily": {"file": "tavily.key", "env": ["TAVILY_API_KEY"], "prefix": "tvly-",
+               "hint": "ключ Tavily начинается с tvly-"},
 }
 
 
@@ -230,7 +298,7 @@ def save_anthropic_key(cfg: "Config", key: str) -> None:
 
 
 def load(home: str | Path | None = None) -> Config:
-    root = Path(home or os.environ.get("ALTRON_HOME") or PROJECT_ROOT).expanduser().resolve()
+    root = Path(home or default_home()).expanduser().resolve()
     user: dict = {}
     cfg_file = root / "config" / "config.yaml"
     if cfg_file.exists():

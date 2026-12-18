@@ -27,7 +27,7 @@ jobs:
           cache: pip
           cache-dependency-path: requirements*.txt
       - run: python -m pip install -r requirements-dev.txt
-      - run: python -m pytest -q
+      - run: python -m pytest -q -rs
 
   # Сборка не ждёт тестов на других системах: очередь на macOS бывает долгой.
   windows-exe:
@@ -42,24 +42,25 @@ jobs:
           cache-dependency-path: requirements*.txt
       - run: python -m pip install -r requirements-dev.txt pyinstaller
       - name: Тесты на Windows
-        run: python -m pytest -q
+        run: python -m pytest -q -rs
 
-      - name: Собрать Altron.exe
-        run: >-
-          pyinstaller --noconfirm --onefile --name Altron
-          --paths .
-          --add-data "altron/web:altron/web"
-          --collect-submodules uvicorn
-          packaging/altron_app.py
+      - name: Голосовые движки для сборки (без моделей)
+        # sherpa-onnx и Piper кладутся в сборку как программы; модели и голоса человек ставит сам, по согласию.
+        run: python -m pip install sherpa-onnx piper-tts
 
-      - name: Проверить, что Altron.exe запускается и открывает окно
+      - name: Собрать Altron (папка, основная сборка)
+        # --windowed: своё окно без чёрной консоли. Папка запускается быстрее одного файла.
+        run: python packaging/build.py --voice
+
+      - name: Проверить, что Altron.exe запускается и отвечает
         shell: pwsh
         run: |
-          & dist\Altron.exe --version
-          if ($LASTEXITCODE -ne 0) { throw "Altron.exe --version не сработал" }
-          $p = Start-Process dist\Altron.exe -ArgumentList "serve", "--no-browser", "--port", "7799" -PassThru
+          $exe = "dist\Altron\Altron.exe"
+          $v = Start-Process $exe -ArgumentList "--version" -PassThru -Wait
+          if ($v.ExitCode -ne 0) { throw "Altron.exe --version не сработал (код $($v.ExitCode))" }
+          $p = Start-Process $exe -ArgumentList "serve", "--no-browser", "--port", "7799" -PassThru
           $ok = $false
-          foreach ($i in 1..30) {
+          foreach ($i in 1..40) {
             Start-Sleep -Seconds 1
             try {
               $st = Invoke-RestMethod http://127.0.0.1:7799/api/status
@@ -67,23 +68,96 @@ jobs:
               if ($st.version -and $page.StatusCode -eq 200) { $ok = $true; break }
             } catch {}
           }
+          $about = $null; $voice = $null
+          if ($ok) {
+            $about = Invoke-RestMethod http://127.0.0.1:7799/api/about
+            $voice = Invoke-RestMethod http://127.0.0.1:7799/api/voice
+          }
           Stop-Process -Id $p.Id -Force
-          if (-not $ok) { throw "Altron.exe не ответил за 30 секунд" }
-          Write-Host "Altron.exe работает, версия $($st.version)"
+          if (Test-Path dist\Altron\data\altron-console.log) { Get-Content dist\Altron\data\altron-console.log -Tail 20 }
+          if (-not $ok) { throw "Altron.exe не ответил за 40 секунд" }
+          Write-Host "Altron.exe работает, версия $($st.version), данные: $($about.data_dir)"
+          if (-not $about.frozen -or $about.data_dir -notlike "*dist\Altron\data") { throw "данные не рядом с exe: $($about.data_dir)" }
+          if (-not $voice.available.sherpa.installed -or -not $voice.available.piper.installed) { throw "в сборке нет sherpa-onnx или Piper" }
+          Write-Host "Голосовые движки в сборке: sherpa-onnx и Piper"
 
-      - name: Упаковать
+      - name: Проверить своё окно (WebView2)
+        # Окно открывается, интерфейс загружается и оживает, потом окно закрывается само.
+        # На серверах GitHub рабочего стола может не быть, поэтому выпуск этот шаг не останавливает.
+        continue-on-error: true
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force Altron\config, Altron\ollama | Out-Null
-          Copy-Item dist\Altron.exe, README.md, LICENSE Altron\
+          $guid = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+          $keys = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$guid", "HKCU:\Software\Microsoft\EdgeUpdate\Clients\$guid"
+          $pv = $keys | ForEach-Object { (Get-ItemProperty $_ -ErrorAction SilentlyContinue).pv } | Where-Object { $_ -and $_ -ne "0.0.0.0" } | Select-Object -First 1
+          if (-not $pv) {
+            Write-Host "WebView2 нет — ставлю"
+            Invoke-WebRequest "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile MicrosoftEdgeWebview2Setup.exe
+            Start-Process .\MicrosoftEdgeWebview2Setup.exe -ArgumentList "/silent", "/install" -Wait
+          } else { Write-Host "WebView2 $pv" }
+          $p = Start-Process dist\Altron\Altron.exe -ArgumentList "app", "--smoke-test", "--port", "7798" -PassThru
+          $null = $p.Handle
+          if (-not $p.WaitForExit(120000)) { Stop-Process -Id $p.Id -Force; throw "окно не закрылось за 2 минуты" }
+          if (Test-Path dist\Altron\data\altron-console.log) { Get-Content dist\Altron\data\altron-console.log -Tail 20 }
+          if ($p.ExitCode -ne 0) { throw "проверка окна не прошла (код $($p.ExitCode))" }
+          Write-Host "Окно Альтрона открывается и работает"
+
+      - name: Упаковать переносную папку
+        shell: pwsh
+        run: |
+          # данные пробных запусков — не в архив
+          Remove-Item -Recurse -Force dist\Altron\data -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force Altron, Altron\config, Altron\ollama | Out-Null
+          Copy-Item -Recurse dist\Altron\* Altron\
+          Copy-Item README.md, LICENSE Altron\
           Copy-Item config\config.example.yaml Altron\config\
           Copy-Item ollama\Modelfile Altron\ollama\
           Compress-Archive -Path Altron\* -DestinationPath Altron-windows.zip
 
+      - name: Собрать установщик (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress | Out-Null
+            $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw "Inno Setup не найден" }
+          $ver = python -c "import altron; print(altron.__version__)"
+          & $iscc "/DAppVersion=$ver" "/DSourceDir=..\dist\Altron" packaging\altron.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup: код $LASTEXITCODE" }
+          Move-Item "dist\Altron-Setup-$ver.exe" Altron-Setup.exe
+
+      - name: Проверить установщик (тихая установка и запуск)
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\AltronInstall"
+          $i = Start-Process .\Altron-Setup.exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$dir" -PassThru -Wait
+          if ($i.ExitCode -ne 0) { throw "установка не удалась (код $($i.ExitCode))" }
+          $v = Start-Process "$dir\Altron.exe" -ArgumentList "--version" -PassThru -Wait
+          if ($v.ExitCode -ne 0) { throw "установленный Altron.exe не запускается" }
+          if (-not (Test-Path "$dir\config\config.example.yaml")) { throw "нет config.example.yaml" }
+          $u = Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES" -PassThru -Wait
+          Write-Host "Установка и удаление прошли (код удаления $($u.ExitCode))"
+
+      - name: Собрать один файл Altron.exe (по желанию)
+        # Один файл удобно носить, но он распаковывается при каждом запуске — дольше стартует.
+        # Собирается для выпусков и ручного запуска сборки.
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          python packaging/build.py --onefile --voice
+          $v = Start-Process dist\Altron.exe -ArgumentList "--version" -PassThru -Wait
+          if ($v.ExitCode -ne 0) { throw "Altron.exe (один файл) не запускается" }
+          Copy-Item dist\Altron.exe Altron-onefile.exe
+
       - uses: actions/upload-artifact@v4
         with:
           name: Altron-windows
-          path: Altron-windows.zip
+          path: |
+            Altron-windows.zip
+            Altron-Setup.exe
+            Altron-onefile.exe
           if-no-files-found: error
 
   release:
@@ -97,7 +171,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: Altron-windows
-      - name: Опубликовать Altron-windows.zip в Releases
+      - name: Опубликовать установщик и сборки в Releases
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" Altron-windows.zip --repo "$GITHUB_REPOSITORY" --title "Альтрон $GITHUB_REF_NAME" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" Altron-Setup.exe Altron-windows.zip $(ls Altron-onefile.exe 2>/dev/null) --repo "$GITHUB_REPOSITORY" --title "Альтрон $GITHUB_REF_NAME" --generate-notes

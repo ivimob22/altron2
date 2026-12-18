@@ -59,6 +59,18 @@ CREATE TRIGGER IF NOT EXISTS facts_au AFTER UPDATE OF text ON facts BEGIN
     INSERT INTO facts_fts(rowid, text) VALUES (new.id, new.text); END;
 """
 
+# Версия схемы (PRAGMA user_version). Миграции только добавляют: ничего из памяти, разговоров,
+# ключей и настроек не удаляется. Перед миграцией базы с данными делается копия в data/backups.
+SCHEMA_VERSION = 2
+MIGRATIONS: dict[int, list[str]] = {
+    # 1: важные факты (всегда в контексте) и время правки
+    1: ["ALTER TABLE facts ADD COLUMN important INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE facts ADD COLUMN updated TEXT NOT NULL DEFAULT ''"],
+    # 2: быстрый список разговоров
+    2: ["CREATE INDEX IF NOT EXISTS chats_updated ON chats(updated)"],
+}
+KEEP_BACKUPS = 5
+
 PROFILE_KEYS = ("name", "city", "language", "address", "about")
 _WORD = re.compile(r"\w+", re.UNICODE)
 
@@ -89,15 +101,72 @@ class Store:
         self._lock = threading.RLock()
         self._con = sqlite3.connect(self.path, timeout=30, check_same_thread=False)
         self._con.row_factory = sqlite3.Row
+        self.backup_path: Path | None = None
         with self._lock:
             self._con.execute("PRAGMA journal_mode=WAL")
+            had_data = bool(self._con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='facts'").fetchone())
             self._con.executescript(SCHEMA)
+            self._migrate(had_data)
             try:
                 self._con.executescript(FTS_SCHEMA)
                 self.has_fts = True
             except sqlite3.OperationalError:  # SQLite без FTS5 — ищем по LIKE
                 self.has_fts = False
             self._con.commit()
+
+    @property
+    def version(self) -> int:
+        with self._lock:
+            return int(self._con.execute("PRAGMA user_version").fetchone()[0])
+
+    def _columns(self, table: str) -> set[str]:
+        return {r[1] for r in self._con.execute(f"PRAGMA table_info({table})").fetchall()}
+
+    def _migrate(self, had_data: bool) -> None:
+        """Обновить схему старой базы до SCHEMA_VERSION. База от более новой версии Альтрона не трогается."""
+        current = int(self._con.execute("PRAGMA user_version").fetchone()[0])
+        if current >= SCHEMA_VERSION:
+            return
+        if had_data and Path(self.path).exists() and self.path != ":memory:":
+            self.backup_path = self.backup(reason=f"v{current}")
+        try:
+            self._con.execute("BEGIN")
+            for version in range(current + 1, SCHEMA_VERSION + 1):
+                for sql in MIGRATIONS.get(version, []):
+                    m = re.match(r"ALTER TABLE (\w+) ADD COLUMN (\w+)", sql)
+                    if m and m.group(2) in self._columns(m.group(1)):
+                        continue  # колонка уже есть (прерванная миграция) — не повторяем
+                    self._con.execute(sql)
+            self._con.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            self._con.execute("COMMIT")
+        except Exception as e:
+            self._con.execute("ROLLBACK")
+            where = f" Копия базы до обновления: {self.backup_path}" if self.backup_path else ""
+            raise RuntimeError(f"Не удалось обновить базу Альтрона: {e}.{where}") from e
+
+    def backup(self, dest_dir: str | Path | None = None, reason: str = "manual") -> Path:
+        """Копия базы (целая, даже во время работы) в data/backups. Хранятся последние KEEP_BACKUPS."""
+        folder = Path(dest_dir) if dest_dir else Path(self.path).parent / "backups"
+        folder.mkdir(parents=True, exist_ok=True)
+        dest = folder / f"altron-{now_local():%Y%m%d-%H%M%S}-{reason}.db"
+        n = 1
+        while dest.exists():
+            n += 1
+            dest = folder / f"altron-{now_local():%Y%m%d-%H%M%S}-{reason}-{n}.db"
+        with self._lock:
+            target = sqlite3.connect(str(dest))
+            try:
+                self._con.backup(target)
+            finally:
+                target.close()
+        old = sorted(folder.glob("altron-*.db"), key=lambda p: p.stat().st_mtime)
+        for extra in old[:-KEEP_BACKUPS]:
+            try:
+                extra.unlink()
+            except OSError:
+                pass
+        return dest
 
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
@@ -152,12 +221,52 @@ class Store:
         with self._tx() as con:
             con.executemany("UPDATE facts SET uses = uses + 1 WHERE id = ?", [(i,) for i in ids])
 
-    def list_facts(self, limit: int = 500) -> list[dict]:
+    def list_facts(self, limit: int = 500, query: str = "") -> list[dict]:
+        """Факты для окна «Память»: важные сверху. query — поиск по словам (как у recall)."""
+        cols = "f.id, f.text, f.created, f.uses, f.important, f.updated"
         with self._lock:
+            if query.strip():
+                ids = [f["id"] for f in self.search_facts(query, limit=limit)]
+                if not ids:
+                    return []
+                marks = ",".join("?" * len(ids))
+                rows = self._con.execute(f"SELECT {cols} FROM facts f WHERE f.id IN ({marks})", ids).fetchall()
+                order = {i: n for n, i in enumerate(ids)}
+                return sorted((dict(r) for r in rows), key=lambda r: order[r["id"]])
             rows = self._con.execute(
-                "SELECT id, text, created, uses FROM facts ORDER BY id DESC LIMIT ?", (limit,)
+                f"SELECT {cols} FROM facts f ORDER BY f.important DESC, f.id DESC LIMIT ?", (limit,)
             ).fetchall()
         return [dict(r) for r in rows]
+
+    def important_facts(self, limit: int = 8) -> list[dict]:
+        """Важные факты — они всегда в контексте, даже если вопрос не о них."""
+        with self._lock:
+            rows = self._con.execute(
+                "SELECT id, text, created FROM facts WHERE important = 1 ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def update_fact(self, fact_id: int, text: str | None = None, important: bool | None = None) -> dict | None:
+        """Исправить текст факта или пометить его важным. None — такого факта нет.
+        ValueError — пустой текст или такой факт уже есть под другим номером."""
+        with self._tx() as con:
+            row = con.execute("SELECT id FROM facts WHERE id = ?", (fact_id,)).fetchone()
+            if not row:
+                return None
+            if text is not None:
+                text = " ".join(text.split())
+                if not text:
+                    raise ValueError("пустой факт")
+                dup = con.execute("SELECT id FROM facts WHERE text = ? AND id != ?", (text, fact_id)).fetchone()
+                if dup:
+                    raise ValueError(f"такой факт уже есть: #{dup['id']}")
+                con.execute("UPDATE facts SET text = ?, updated = ? WHERE id = ?", (text, _iso(), fact_id))
+            if important is not None:
+                con.execute("UPDATE facts SET important = ?, updated = ? WHERE id = ?",
+                            (1 if important else 0, _iso(), fact_id))
+            out = con.execute("SELECT id, text, created, uses, important, updated FROM facts WHERE id = ?",
+                              (fact_id,)).fetchone()
+        return dict(out)
 
     def delete_fact(self, fact_id: int) -> bool:
         with self._tx() as con:
@@ -242,6 +351,38 @@ class Store:
         with self._lock:
             rows = self._con.execute(sql, args).fetchall()
         return [dict(r) for r in rows]
+
+    def search_chats(self, query: str, limit: int = 30) -> list[dict]:
+        """Разговоры, где встречаются слова запроса (в названии или сообщениях), с отрывком."""
+        terms = search_terms(query) or [w for w in query.lower().split() if w]
+        if not terms:
+            return []
+        with self._lock:
+            rows = self._con.execute("SELECT id, title, updated, display FROM chats ORDER BY updated DESC LIMIT 2000"
+                                     ).fetchall()
+        out = []
+        for r in rows:
+            try:
+                display = json.loads(r["display"])
+            except ValueError:
+                display = []
+            texts = [r["title"]] + [str(m.get("text") or "") for m in display if isinstance(m, dict)]
+            low = [t.lower().replace("ё", "е") for t in texts]
+            want = [t.replace("ё", "е") for t in terms]
+            hits = sum(1 for w in want if any(w in t for t in low))
+            if not hits:
+                continue
+            snippet = ""
+            for t, lt in zip(texts[1:], low[1:]):
+                pos = min((lt.find(w) for w in want if w in lt), default=-1)
+                if pos >= 0:
+                    start = max(0, pos - 60)
+                    snippet = ("…" if start else "") + t[start:pos + 120].replace("\n", " ") + "…"
+                    break
+            out.append({"id": r["id"], "title": r["title"], "updated": r["updated"], "snippet": snippet,
+                        "score": hits})
+        out.sort(key=lambda c: -c["score"])  # при равенстве — как были: свежие сверху
+        return out[:limit]
 
     def delete_chat(self, chat_id: str) -> bool:
         with self._tx() as con:

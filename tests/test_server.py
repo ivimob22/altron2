@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 from fastapi.testclient import TestClient
 
 from altron.brain import Brain
 from altron.events import EventBus
-from altron.server import create_app
+from altron.server import WEB, create_app
 
 from .conftest import FakeClaude, message_stream
 
@@ -27,6 +28,43 @@ def test_index_and_status(app_client):
     st = client.get("/api/status").json()
     assert st["model"] == "claude-opus-5-5" and st["credentials"] is True
     assert client.get("/static/app.js").status_code == 200
+
+
+def test_plasma_lab_page(app_client):
+    client, _ = app_client
+    r = client.get("/lab")
+    assert r.status_code == 200 and "Plasma Core Lab" in r.text
+    for name in ("plasma-core.js", "plasma-lab.js", "plasma-lab.css"):
+        assert client.get(f"/static/{name}").status_code == 200
+    for param in ("density", "speed", "glow", "turbulence", "particles", "size"):
+        assert f'data-param="{param}"' in r.text
+    for state in ("idle", "listening", "thinking", "speaking", "error"):
+        assert f'data-state="{state}"' in r.text
+
+
+def test_plasma_core_is_procedural():
+    """Ядро рисуется кодом: ни картинок, ни GIF, ни видео."""
+    for name in ("plasma-core.js", "plasma-lab.js", "plasma-lab.css", "plasma-lab.html"):
+        text = (WEB / name).read_text(encoding="utf-8")
+        assert not re.search(r"\.(png|jpe?g|gif|webp|mp4|webm)\b|<video|<img", text, re.I), name
+
+
+def test_plasma_core_knows_every_window_state():
+    core = (WEB / "plasma-core.js").read_text(encoding="utf-8")
+    for state in ("idle", "listening", "processing", "thinking", "executing", "speaking", "error"):
+        assert re.search(rf"^\s+{state}:\s+look\(", core, re.M), state
+    assert "window.AltronCore = api" in core            # окно Альтрона зовёт ядро прежним именем
+
+
+def test_window_uses_plasma_core(app_client):
+    """Окно Альтрона рисует плазменное ядро и ведёт в лабораторию; старого ядра нет."""
+    client, _ = app_client
+    page = client.get("/").text
+    assert '<script src="/static/plasma-core.js">' in page
+    assert 'src="/static/core.js"' not in page and not (WEB / "core.js").exists()
+    assert page.index("plasma-core.js") < page.index("app.js")   # app.js берёт window.AltronCore при загрузке
+    assert 'id="openLab" href="/lab"' in page
+    assert page.count('class="orb') >= 3
 
 
 def test_chat_stream(app_client, store):
@@ -99,6 +137,19 @@ def test_several_keys_and_brain_choice(app_client, cfg):
     assert client.delete("/api/key/gemini").json()["ok"] is True
     assert not (cfg.config_dir / "gemini.key").exists()
     assert client.delete("/api/key/skynet").status_code == 404
+
+
+def test_stop_and_tools_endpoints(app_client):
+    client, _ = app_client
+    assert client.post("/api/chat/stop", json={"chat_id": "abc"}).json() == {"ok": False}  # никто не отвечает
+    assert client.post("/api/chat/stop", json={}).status_code == 422
+    info = client.get("/api/tools").json()
+    from altron.tools import TOOLS
+    assert {t["name"] for t in info["tools"]} == {t.name for t in TOOLS}
+    assert all(t["group"] != "Другое" for t in info["tools"])     # у каждого инструмента есть раздел
+    search = next(t for t in info["tools"] if t["name"] == "internet_search")
+    assert not search["enabled"] and "ключ" in search["off_reason"]
+    assert info["stats"] == [] and info["recent"] == []
 
 
 def test_speed_choice(app_client, store):
