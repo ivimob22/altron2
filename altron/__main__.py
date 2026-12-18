@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import logging.handlers
 import os
@@ -19,6 +20,7 @@ import webbrowser
 
 from . import __version__
 from . import config as config_mod
+from . import providers
 from .brain import Brain
 from .events import EventBus
 from .providers import NAMES
@@ -345,7 +347,29 @@ def cmd_autostart(args: argparse.Namespace) -> int:
     return 0
 
 
-COMMANDS = {"app": cmd_app, "serve": cmd_serve, "chat": cmd_chat, "doctor": cmd_doctor, "autostart": cmd_autostart}
+def cmd_bench(args: argparse.Namespace) -> int:
+    """Замер скорости своей модели: загрузка, первый токен, ток/с, видеопамять, память, инструменты."""
+    from . import bench  # noqa: PLC0415
+
+    cfg, store, _bus, brain = _build(args.home)
+    s = brain.ollama_settings()
+    print("Замеряю скорость своей модели — модели не скачиваются. Это займёт до пары минут…", flush=True)
+    try:
+        result = bench.run(cfg, store, s, key=brain._ollama_key(), models=args.model or None, smart=args.smart,
+                           runs=args.runs, save_dir=cfg.data_dir / "bench")
+    except providers.ProviderError as e:
+        print(f"⚠ {e.message}")
+        return 1
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print(bench.report(result))
+        print(f"\nПодробности сохранены: {result['saved_to']}")
+    return 0 if any("error" not in m for m in result["models"]) else 1
+
+
+COMMANDS = {"app": cmd_app, "serve": cmd_serve, "chat": cmd_chat, "doctor": cmd_doctor, "autostart": cmd_autostart,
+            "bench": cmd_bench}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -368,6 +392,11 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("serve", parents=[common, net], help="окно чата в браузере")
     sub.add_parser("chat", parents=[common], help="разговор в терминале")
     sub.add_parser("doctor", parents=[common], help="проверить установку")
+    b = sub.add_parser("bench", parents=[common], help="замерить скорость своей модели на этом компьютере")
+    b.add_argument("--model", action="append", help="какую модель замерить (можно несколько раз); по умолчанию — основную")
+    b.add_argument("--smart", action="store_true", help="ещё и в режиме SMART (с моделью для SMART, если она задана)")
+    b.add_argument("--runs", type=int, default=3, help="сколько ответов на модель (по умолчанию 3)")
+    b.add_argument("--json", action="store_true", help="вывести результат в JSON")
     if not any(a_ in COMMANDS for a_ in argv) and not any(a_ in ("-h", "--help", "--version") for a_ in argv):
         argv.insert(0, "app")
     args = p.parse_args(argv)
