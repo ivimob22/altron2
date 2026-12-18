@@ -43,3 +43,22 @@ Edge и Safari. Если в окне Альтрона распознавание
   сначала заставка, потом интерфейс или страница с ошибкой.
 - «Лицо» Альтрона — `altron/web/core.js` (canvas): `AltronCore.setState()` и `AltronCore.kick()`.
 - Запуск программ (`altron/apps.py`) — только из списка программ системы, без команд и параметров.
+- Окна Windows (`altron/winctl.py`): закрыть окно и нажать кнопку — только через `ToolContext.confirm`
+  (`altron/confirm.py`, «Разрешить?» в окне); из Telegram и терминала подтверждения нет — значит, нельзя.
+  Страницы «Параметров» — только из `SETTINGS_PAGES`. В тестах окна подменяются (`tests/test_tools.py`).
+- «Стоп»: `Brain.stop(chat_id)` → `/api/chat/stop`. Каждый цикл шагов у провайдеров проверяет
+  `tctx.stopped()`, `run_tool` после «Стоп» ничего не запускает, а `_close_history` дописывает результаты
+  для незакрытых вызовов инструментов — история Claude остаётся правильной.
+- Голос (`altron/voice.py`): движки грузятся лениво; модели не скачиваются сами (Whisper — только
+  `/api/voice/whisper/download` по кнопке). Микрофон включает только человек кнопкой.
+- База (`altron/storage.py`): новая схема — запись в `MIGRATIONS` и `SCHEMA_VERSION`; перед миграцией делается
+  копия в `data/backups`. Не удаляй и не переименовывай столбцы: старые базы должны открываться.
+- Поиск в интернете для Gemini, Grok и Ollama — `altron/websearch.py` (Brave, Tavily по ключу); у Claude
+  инструмент `internet_search` не передаётся (`CLAUDE_SKIP`), набор инструментов Claude постоянный.
+- Мониторинг — `altron/monitor.py` (`METRICS`, `snapshot`, советы только показываются);
+  замер — `altron/bench.py` (`altron bench`), живые тесты — `tests/test_live_ollama.py`
+  (только с `ALTRON_LIVE_OLLAMA=1`, модели не качают).
+- Сборка — `packaging/build.py` (папка по умолчанию, `--onefile`, `--console`, `--voice`) и `packaging/altron.iss`.
+  Данные Altron.exe — `config.default_home()`: рядом с exe или `%LOCALAPPDATA%\Altron`, не в `_MEIPASS`.
+- Интерфейс: разделы — панели `<dialog>` (`showDialog`), состояния ядра — `AltronCore.setState()`:
+  idle, listening, processing, thinking, executing, speaking, error; анимация ≤30 FPS.
