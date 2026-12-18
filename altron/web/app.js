@@ -947,10 +947,11 @@
       row("Модель sherpa-onnx", select("sherpa_model", [["", models.length ? "— выберите —" : "— нет моделей —"], ...models.map((m) => [m, m])], s.sherpa_model));
       note(`Модели sherpa-onnx (папка с encoder, decoder, joiner и tokens.txt) положите в ${av.sherpa.folder}.`);
     }
-    if (!av.whisper.installed && !av.sherpa.installed) note(`Локальное распознавание — по желанию: ${av.whisper.install} или ${av.sherpa.install}.`);
+    if (!av.whisper.installed && !av.sherpa.installed) note(`Локальное распознавание — по желанию (ставится отдельно, с вашего согласия). Whisper: ${av.whisper.install}. sherpa-onnx: ${av.sherpa.install}.`);
 
     row("Озвучка", select("tts_engine", [["browser", "Голос браузера"],
       ["piper", "Piper на этом компьютере" + (av.piper.installed ? "" : " — не установлен"), !av.piper.installed]], s.tts_engine));
+    if (!av.piper.installed) note(`Piper — по желанию (ставится отдельно, с вашего согласия): ${av.piper.install}.`);
     if (s.tts_engine === "piper") {
       const voices = av.piper.voices;
       row("Голос Piper", select("piper_voice", [["", voices.length ? "— выберите —" : "— нет голосов —"], ...voices.map((v) => [v, v.replace(/\.onnx$/, "")])], s.piper_voice));

@@ -16,10 +16,26 @@ import traceback
 from pathlib import Path
 
 FROZEN = getattr(sys, "frozen", False)
-HOME = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent.parent
+_ROOT = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent.parent
 TERMINAL_COMMANDS = {"chat", "doctor", "serve", "autostart", "--version", "-h", "--help"}
-if not FROZEN and str(HOME) not in sys.path:
-    sys.path.insert(0, str(HOME))  # pythonw.exe packaging\altron_app.py (автозапуск без exe) — найти пакет altron
+if not FROZEN and str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))  # pythonw.exe packaging\altron_app.py (автозапуск без exe) — найти пакет altron
+
+
+def _home() -> Path:
+    """Та же папка, что выберет Альтрон: --home, ALTRON_HOME, рядом с exe или в профиле пользователя."""
+    args = sys.argv[1:]
+    for i, a in enumerate(args):
+        if a == "--home" and i + 1 < len(args):
+            return Path(args[i + 1]).expanduser().resolve()
+        if a.startswith("--home="):
+            return Path(a.split("=", 1)[1]).expanduser().resolve()
+    from altron.config import default_home  # noqa: PLC0415
+
+    return default_home()
+
+
+HOME = _home()
 
 
 def _open_console(allocate: bool) -> str:

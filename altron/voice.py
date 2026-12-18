@@ -212,15 +212,21 @@ def whisper_downloaded(data_dir: Path, model: str) -> bool:
 def availability(data_dir: Path) -> dict:
     """Какие движки можно включить: пакеты и модели на этом компьютере."""
     has_whisper = _importable("faster_whisper")
+    frozen = getattr(sys, "frozen", False)
+    # В Altron.exe pip нет: подсказка говорит, что делать именно этому человеку.
+    hint = {"whisper": "в Altron.exe его нет — он есть в версии из исходников (pip install faster-whisper)",
+            "sherpa": "в этой сборке Altron.exe его нет — возьмите сборку с голосом",
+            "piper": "положите piper.exe в папку data/voice/piper или возьмите сборку с голосом"} if frozen else {
+            "whisper": "pip install faster-whisper", "sherpa": "pip install sherpa-onnx", "piper": "pip install piper-tts"}
     return {
         "whisper": {"installed": has_whisper, "models": list(WHISPER_MODELS),
                     "downloaded": [m for m in WHISPER_MODELS if has_whisper and whisper_downloaded(data_dir, m)],
-                    "install": "pip install faster-whisper"},
+                    "install": hint["whisper"]},
         "sherpa": {"installed": _importable("sherpa_onnx"), "models": sherpa_models(data_dir),
-                   "folder": str(voice_dir(data_dir) / "sherpa"), "install": "pip install sherpa-onnx"},
+                   "folder": str(voice_dir(data_dir) / "sherpa"), "install": hint["sherpa"]},
         "piper": {"installed": piper_module() is not None or piper_binary(data_dir) is not None,
                   "voices": piper_voices(data_dir), "folder": str(voice_dir(data_dir) / "piper"),
-                  "install": "pip install piper-tts"},
+                  "install": hint["piper"]},
     }
 
 
