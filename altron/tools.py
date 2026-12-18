@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import apps as apps_mod
+from . import hardware, websearch, winctl
 from .config import Config
 from .events import EventBus
 from .storage import PROFILE_KEYS, Store, now_local
@@ -46,6 +47,11 @@ class ToolContext:
     list_apps: Callable[[], list] = lambda: apps_mod.installed_apps()      # программы на компьютере
     launch_app: Callable[[Any], Any] = lambda app: apps_mod.launch(app)
     open_path: Callable[[Path], Any] = lambda path: apps_mod.open_path(path)  # файл или папка программой по умолчанию
+    windows: Callable[[], Any] = lambda: winctl.Win32Backend()                # окна Windows
+    # Спросить хозяина в окне Альтрона (опасные действия): (разрешил ли, почему нет). None — спросить негде.
+    confirm: Callable[[str], tuple[bool, str]] | None = None
+    # Хозяин нажал «Стоп»: инструменты этого ответа больше не запускаются.
+    stopped: Callable[[], bool] = lambda: False
 
 
 @dataclass
@@ -108,9 +114,11 @@ def validate(schema: dict, args: Any) -> str | None:
 
 
 # ---------- память и профиль ----------
-def _remember(ctx: ToolContext, fact: str) -> str:
+def _remember(ctx: ToolContext, fact: str, important: bool = False) -> str:
     fid, new = ctx.store.add_fact(fact)
-    return f"Запомнил (#{fid})." if new else f"Это я уже помню (#{fid})."
+    if important:
+        ctx.store.update_fact(fid, important=True)
+    return (f"Запомнил (#{fid})." if new else f"Это я уже помню (#{fid}).") + (" Отметил как важное." if important else "")
 
 
 def _recall(ctx: ToolContext, query: str, limit: int = 8) -> str:
@@ -284,6 +292,9 @@ def _system_info(ctx: ToolContext) -> str:
         f"Диск: свободно {du.free / 2**30:.1f} ГБ из {du.total / 2**30:.1f} ГБ",
         f"Работает без перезагрузки: {(time.time() - psutil.boot_time()) / 3600:.1f} ч",
     ]
+    for g in hardware.gpus():
+        lines.append(f"Видеокарта: {g.name}, видеопамять занята {hardware.gb(g.used)} из {hardware.gb(g.total)} ГБ "
+                     f"(свободно {hardware.gb(g.free)} ГБ)")
     bat = psutil.sensors_battery() if hasattr(psutil, "sensors_battery") else None
     if bat:
         lines.append(f"Батарея: {bat.percent:.0f}%{' (заряжается)' if bat.power_plugged else ''}")
@@ -339,11 +350,114 @@ def _open_file(ctx: ToolContext, path: str = ".") -> str:
     return f"Открыл {'рабочую папку' if shown == '.' else shown}"
 
 
+# ---------- поиск в интернете (Gemini, Grok, Ollama) ----------
+def _internet_search(ctx: ToolContext, query: str, count: int = 5) -> str:
+    query = " ".join(query.split())[:300]
+    if not query:
+        raise ToolError("пустой запрос")
+    try:
+        service, results = websearch.search(ctx.cfg, query, count=count,
+                                            lang=(ctx.store.profile().get("language") or "ru")[:2].lower())
+    except websearch.SearchError as e:
+        raise ToolError(str(e)) from None
+    return websearch.format_results(service, results)
+
+
+# ---------- окна Windows ----------
+def _windows(ctx: ToolContext) -> Any:
+    if not ctx.cfg.get("allow_window_control", True) or ctx.store.get_setting("window_control", "1") == "0":
+        raise ToolError("управление окнами выключено в настройках (⚙️ «Окно и трей» или allow_window_control)")
+    try:
+        return ctx.windows()
+    except winctl.WinError as e:
+        raise ToolError(str(e)) from None
+
+
+def _ask(ctx: ToolContext, text: str) -> None:
+    """Опасное действие — только с разрешения хозяина в окне Альтрона."""
+    if ctx.confirm is None:
+        raise ToolError("это действие нужно подтвердить в окне Альтрона на компьютере, а отсюда спросить нельзя")
+    ok, why = ctx.confirm(text)
+    if not ok:
+        raise ToolError(f"не выполнено: {why}")
+
+
+def _pick_window(backend: Any, query: str) -> winctl.Window:
+    try:
+        return winctl.find_window(backend.windows(), query)
+    except winctl.WinError as e:
+        raise ToolError(str(e)) from None
+
+
+def _list_windows(ctx: ToolContext, query: str = "") -> str:
+    found = _windows(ctx).windows()
+    if query:
+        low = query.lower()
+        found = [w for w in found if low in w.title.lower() or low in w.process.lower()]
+    if not found:
+        return "Открытых окон не нашёл." if not query else f"Нет окон с «{query}»."
+    more = f"\n… и ещё {len(found) - winctl.MAX_WINDOWS}" if len(found) > winctl.MAX_WINDOWS else ""
+    return "\n".join(w.line() for w in found[:winctl.MAX_WINDOWS]) + more
+
+
+def _active_window(ctx: ToolContext) -> str:
+    active = next((w for w in _windows(ctx).windows() if w.active), None)
+    return active.line() if active else "Активного окна нет (рабочий стол)."
+
+
+def _window_action(ctx: ToolContext, window: str, action: str) -> str:
+    backend = _windows(ctx)
+    w = _pick_window(backend, window)
+    if action in winctl.DANGEROUS:
+        _ask(ctx, f"Закрыть окно «{w.title}»{f' ({w.process})' if w.process else ''}? "
+                  "Если там есть несохранённое, программа обычно спросит сама.")
+    try:
+        backend.act(w.handle, action)
+    except winctl.WinError as e:
+        raise ToolError(str(e)) from None
+    done = {"focus": "Переключился на", "minimize": "Свернул", "maximize": "Развернул", "restore": "Восстановил",
+            "close": "Попросил закрыться"}[action]
+    return f"{done} «{w.title}»"
+
+
+def _open_windows_settings(ctx: ToolContext, page: str) -> str:
+    backend = _windows(ctx)
+    title, uri = winctl.SETTINGS_PAGES[page]
+    backend.open_uri(uri)
+    return f"Открыл «Параметры» → {title}"
+
+
+def _window_controls(ctx: ToolContext, window: str) -> str:
+    backend = _windows(ctx)
+    w = _pick_window(backend, window)
+    try:
+        items = backend.controls(w.handle)
+    except winctl.WinError as e:
+        raise ToolError(str(e)) from None
+    if not items:
+        return f"В окне «{w.title}» не нашёл кнопок с названиями."
+    return f"Окно «{w.title}»:\n" + "\n".join(f"- {name} ({kind})" for name, kind in items)
+
+
+def _click_control(ctx: ToolContext, window: str, control: str) -> str:
+    backend = _windows(ctx)
+    w = _pick_window(backend, window)
+    _ask(ctx, f"Нажать «{control}» в окне «{w.title}»{f' ({w.process})' if w.process else ''}?")
+    try:
+        backend.click(w.handle, control)
+    except winctl.WinError as e:
+        raise ToolError(str(e)) from None
+    return f"Нажал «{control}» в окне «{w.title}»"
+
+
 # ---------- реестр ----------
 TOOLS: list[Tool] = [
     Tool("remember", "Запомнить надолго факт о хозяине или его делах (предпочтения, люди, планы, договорённости). "
          "Пиши факт одной законченной фразой от третьего лица, например «Хозяин не ест острое».",
-         _obj({"fact": {"type": "string", "description": "Факт одной фразой"}}, ["fact"]), _remember, "Запоминаю"),
+         _obj({"fact": {"type": "string", "description": "Факт одной фразой"},
+               "important": {"type": "boolean", "description": "true — важное, что нужно помнить всегда "
+                                                              "(аллергия, имена близких, главные правила хозяина)"}},
+              ["fact"]), _remember, "Запоминаю"),
     Tool("recall", "Найти в долгой памяти факты по словам запроса. Используй, когда нужен контекст о хозяине, "
          "которого нет в разговоре.",
          _obj({"query": {"type": "string"}, "limit": {"type": "integer", "description": "Сколько фактов, по умолчанию 8"}},
@@ -380,7 +494,7 @@ TOOLS: list[Tool] = [
          "Подходит для заметок, списков, черновиков, HTML-страниц.",
          _obj({"path": {"type": "string"}, "content": {"type": "string"}, "append": {"type": "boolean"}},
               ["path", "content"]), _write_file, "Пишу файл"),
-    Tool("system_info", "Состояние этого компьютера: система, процессор, память, диск, батарея.",
+    Tool("system_info", "Состояние этого компьютера: система, процессор, память, видеокарта, диск, батарея.",
          _obj({}), _system_info, "Смотрю компьютер"),
     Tool("open_url", "Открыть сайт или ссылку в браузере на компьютере хозяина. Если хозяин назвал сайт "
          "без адреса («открой ютуб»), подставь адрес сам: https://www.youtube.com. Для поиска — "
@@ -395,14 +509,47 @@ TOOLS: list[Tool] = [
     Tool("open_file", "Открыть файл или папку из рабочей папки Альтрона программой по умолчанию "
          "(без path — саму рабочую папку).",
          _obj({"path": {"type": "string"}}), _open_file, "Открываю файл"),
+    Tool("internet_search", "Найти в интернете свежие сведения (новости, курсы, расписания, факты), если подключён "
+         "поисковый сервис. Возвращает заголовки, ссылки и отрывки.",
+         _obj({"query": {"type": "string", "description": "Поисковый запрос"},
+               "count": {"type": "integer", "description": "Сколько результатов, 1–10"}}, ["query"]),
+         _internet_search, "Ищу в интернете"),
+    Tool("list_windows", "Окна, открытые сейчас на компьютере хозяина (Windows): номер, заголовок, программа. "
+         "query — часть заголовка или имени программы.",
+         _obj({"query": {"type": "string", "description": "Часть заголовка, например «Chrome»"}}),
+         _list_windows, "Смотрю окна"),
+    Tool("active_window", "Какое окно сейчас активно на компьютере хозяина (Windows).", _obj({}),
+         _active_window, "Смотрю активное окно"),
+    Tool("window_action", "Переключиться на окно (focus), свернуть, развернуть, восстановить или закрыть его. "
+         "window — номер из list_windows (например «#1234») или часть заголовка. Закрыть можно только "
+         "с разрешения хозяина: он подтвердит в окне Альтрона.",
+         _obj({"window": {"type": "string", "description": "Номер окна (#1234) или часть заголовка"},
+               "action": {"type": "string", "enum": list(winctl.ACTIONS), "description": "Что сделать"}},
+              ["window", "action"]), _window_action, "Управляю окном"),
+    Tool("open_windows_settings", "Открыть страницу «Параметров Windows»: экран, звук, Bluetooth, сеть, Wi-Fi, "
+         "уведомления, питание, память, приложения, доступ к микрофону и камере, обновления и другие.",
+         _obj({"page": {"type": "string", "enum": list(winctl.SETTINGS_PAGES), "description": "Какая страница"}},
+              ["page"]), _open_windows_settings, "Открываю параметры"),
+    Tool("window_controls", "Кнопки и пункты меню в окне программы (через UI Automation) — чтобы потом нажать "
+         "нужную через click_control.",
+         _obj({"window": {"type": "string", "description": "Номер окна (#1234) или часть заголовка"}}, ["window"]),
+         _window_controls, "Смотрю кнопки"),
+    Tool("click_control", "Нажать кнопку или пункт меню в окне программы по названию (из window_controls). "
+         "Каждое нажатие хозяин подтверждает в окне Альтрона.",
+         _obj({"window": {"type": "string", "description": "Номер окна (#1234) или часть заголовка"},
+               "control": {"type": "string", "description": "Название кнопки, как в window_controls"}},
+              ["window", "control"]), _click_control, "Нажимаю кнопку"),
 ]
 
 BY_NAME = {t.name: t for t in TOOLS}
 
 
+CLAUDE_SKIP = {"internet_search"}  # у Claude поиск свой (web_search) — всегда без этого инструмента
+
+
 def api_tools(cfg: Config) -> list[dict]:
     """Все инструменты для запроса к Claude. Набор постоянный, чтобы кэш и разговор не ломались."""
-    tools = [t.to_api() for t in TOOLS]
+    tools = [t.to_api() for t in TOOLS if t.name not in CLAUDE_SKIP]
     if cfg.get("web_search", True):
         tools += [
             {"type": "web_search_20260318", "name": "web_search", "max_uses": 5},
@@ -416,12 +563,19 @@ def run_tool(ctx: ToolContext, name: str, args: Any) -> tuple[str, bool]:
     tool = BY_NAME.get(name)
     if tool is None:
         return f"Нет инструмента {name}", True
+    if ctx.stopped():
+        return "Хозяин остановил ответ — не выполнено.", True
     problem = validate(tool.schema, args)
     if problem:
         return f"INVALID_INPUT: {problem}. Получено: {json.dumps(args, ensure_ascii=False)[:500]}", True
+    started = time.monotonic()
+    result: tuple[str, bool]
     try:
-        return tool.run(ctx, **args), False
+        result = tool.run(ctx, **args), False
     except ToolError as e:
-        return str(e), True
+        result = str(e), True
     except Exception as e:  # noqa: BLE001 — любая поломка инструмента уходит модели как ошибка, а не роняет разговор
-        return f"Сбой инструмента {name}: {type(e).__name__}: {e}", True
+        result = f"Сбой инструмента {name}: {type(e).__name__}: {e}", True
+    from . import monitor  # noqa: PLC0415 — monitor зависит от hardware, а не от tools: без круга импортов
+    monitor.METRICS.add_tool(name, (time.monotonic() - started) * 1000, not result[1])
+    return result

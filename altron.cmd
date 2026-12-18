@@ -1,9 +1,15 @@
 @echo off
 chcp 65001 >nul
-rem Запуск Альтрона: altron.cmd (окно чата), altron.cmd chat (терминал), altron.cmd doctor (проверка)
+rem Запуск Альтрона: altron.cmd (своё окно), altron.cmd serve (в браузере), altron.cmd chat (терминал),
+rem altron.cmd doctor (проверка)
 cd /d "%~dp0"
 if not exist venv\Scripts\python.exe (
   echo Сначала выполните install.ps1
   exit /b 1
+)
+rem Без параметров — своё окно без чёрной консоли; с параметрами — как раньше, в этой консоли.
+if "%~1"=="" if exist venv\Scripts\pythonw.exe (
+  start "" venv\Scripts\pythonw.exe -m altron
+  exit /b 0
 )
 venv\Scripts\python.exe -m altron %*

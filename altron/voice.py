@@ -1,0 +1,480 @@
+"""Голос Альтрона на этом компьютере: распознавание речи и озвучка без облака.
+
+Распознавание (STT):
+  browser — Web Speech API браузера (как раньше; Chrome и Edge отправляют звук в облако Google
+            или Microsoft, а в окне Альтрона на WebView2 часто не работает);
+  whisper — faster-whisper: модель tiny…large-v3, на процессоре (int8) или видеокарте (float16);
+  sherpa  — sherpa-onnx: папка с моделью (transducer или whisper в ONNX) в data/voice/sherpa.
+Озвучка (TTS):
+  browser — SpeechSynthesis браузера;
+  piper   — Piper: голос .onnx + .onnx.json в data/voice/piper.
+
+Локальные движки — необязательные пакеты, а модели к ним весят от десятков мегабайт до гигабайтов:
+ничего не скачивается само. Whisper качается только кнопкой (download_whisper), модели sherpa-onnx
+и голоса Piper человек кладёт в папки сам. Звук с микрофона уходит только во внутренний сервер
+Альтрона (127.0.0.1) и никуда дальше.
+"""
+from __future__ import annotations
+
+import array
+import io
+import json
+import logging
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import wave
+from dataclasses import asdict, dataclass, fields
+from pathlib import Path
+from typing import Any, Callable
+
+from . import hardware
+
+log = logging.getLogger("altron.voice")
+
+SAMPLE_RATE = 16_000
+MAX_SECONDS = 60
+STT_ENGINES = ("browser", "whisper", "sherpa")
+TTS_ENGINES = ("browser", "piper")
+# Сколько памяти нужно модели Whisper (с запасом): float16 на видеокарте и int8 на процессоре.
+WHISPER_MODELS = {
+    "tiny": (0.4, 0.3), "base": (0.5, 0.4), "small": (1.0, 0.7), "medium": (2.2, 1.4),
+    "large-v3": (4.2, 2.5), "large-v3-turbo": (2.4, 1.5),
+}
+SETTING = "voice_engines"
+
+
+@dataclass
+class VoiceSettings:
+    stt_engine: str = "browser"
+    whisper_model: str = "small"
+    whisper_device: str = "auto"      # auto, cpu, cuda
+    sherpa_model: str = ""            # имя папки в data/voice/sherpa
+    tts_engine: str = "browser"
+    piper_voice: str = ""             # имя файла .onnx в data/voice/piper
+    browser_voice: str = ""           # имя голоса SpeechSynthesis (пусто — лучший русский)
+    rate: float = 1.0                 # скорость речи 0.5…2
+    volume: float = 1.0               # громкость 0…1
+    lang: str = "ru-RU"
+    stream_sentences: bool = True     # говорить по предложениям, пока ответ печатается
+    vad_silence_ms: int = 900         # сколько тишины считается концом фразы (локальные движки)
+    vad_threshold: float = 0.015      # громкость, выше которой звук считается речью
+
+    def public(self) -> dict:
+        return asdict(self)
+
+
+def _check(name: str, value: Any) -> Any:
+    if name == "stt_engine":
+        if value not in STT_ENGINES:
+            raise ValueError(f"stt_engine: одно из {', '.join(STT_ENGINES)}")
+    elif name == "tts_engine":
+        if value not in TTS_ENGINES:
+            raise ValueError(f"tts_engine: одно из {', '.join(TTS_ENGINES)}")
+    elif name == "whisper_model":
+        if value not in WHISPER_MODELS:
+            raise ValueError(f"whisper_model: одна из {', '.join(WHISPER_MODELS)}")
+    elif name == "whisper_device":
+        if value not in ("auto", "cpu", "cuda"):
+            raise ValueError("whisper_device: auto, cpu или cuda")
+    elif name in ("sherpa_model", "piper_voice"):
+        value = str(value or "").strip()
+        if value and (Path(value).name != value or value.startswith(".")):
+            raise ValueError(f"{name}: только имя из списка, без пути")
+    elif name in ("browser_voice", "lang"):
+        value = str(value or "").strip()[:100]
+    elif name == "rate":
+        value = float(str(value).replace(",", "."))
+        if not 0.5 <= value <= 2:
+            raise ValueError("rate: от 0,5 до 2")
+    elif name == "volume":
+        value = float(str(value).replace(",", "."))
+        if not 0 <= value <= 1:
+            raise ValueError("volume: от 0 до 1")
+    elif name == "stream_sentences":
+        value = value if isinstance(value, bool) else str(value).lower() in ("1", "true", "on", "да")
+    elif name == "vad_silence_ms":
+        value = int(value)
+        if not 300 <= value <= 5000:
+            raise ValueError("vad_silence_ms: от 300 до 5000")
+    elif name == "vad_threshold":
+        value = float(str(value).replace(",", "."))
+        if not 0.001 <= value <= 0.3:
+            raise ValueError("vad_threshold: от 0,001 до 0,3")
+    else:
+        raise ValueError(f"нет такой настройки: {name}")
+    return value
+
+
+def load_settings(store: Any, cfg: Any = None) -> VoiceSettings:
+    s = VoiceSettings()
+    if cfg is not None:
+        s.lang = str((cfg.get("voice", {}) or {}).get("lang") or s.lang)
+    try:
+        saved = json.loads(store.get_setting(SETTING, "") or "{}")
+    except ValueError:
+        saved = {}
+    names = {f.name for f in fields(VoiceSettings)}
+    for k, v in saved.items():
+        if k in names:
+            try:
+                setattr(s, k, _check(k, v))
+            except (ValueError, TypeError):
+                pass  # испорченное значение — остаётся по умолчанию
+    return s
+
+
+def save_settings(store: Any, values: dict, cfg: Any = None) -> VoiceSettings:
+    """Сначала проверяются все значения, потом сохраняются: при ошибке (ValueError) не меняется ничего."""
+    checked = {}
+    for k, v in values.items():
+        if v is None:
+            continue
+        try:
+            checked[k] = _check(k, v)
+        except ValueError as e:
+            raise ValueError(str(e) if str(e).startswith(k) else f"{k}: неверное значение «{v}»") from None
+        except TypeError:
+            raise ValueError(f"{k}: неверное значение «{v}»") from None
+    s = load_settings(store, cfg)
+    for k, v in checked.items():
+        setattr(s, k, v)
+    current = asdict(s)
+    store.set_setting(SETTING, json.dumps(current, ensure_ascii=False))
+    return s
+
+
+# ---------- что установлено ----------
+def voice_dir(data_dir: Path) -> Path:
+    return data_dir / "voice"
+
+
+def _importable(name: str) -> bool:
+    import importlib.util  # noqa: PLC0415
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def piper_module() -> Any:
+    for name in ("piper_tts", "piper"):
+        try:
+            module = __import__(name)
+            if hasattr(module, "PiperVoice"):
+                return module
+        except Exception:  # noqa: BLE001
+            continue
+    return None
+
+
+def piper_binary(data_dir: Path) -> str | None:
+    exe = "piper.exe" if sys.platform == "win32" else "piper"
+    local = voice_dir(data_dir) / "piper" / exe
+    if local.exists():
+        return str(local)
+    return shutil.which("piper")
+
+
+def sherpa_models(data_dir: Path) -> list[str]:
+    root = voice_dir(data_dir) / "sherpa"
+    if not root.is_dir():
+        return []
+    return sorted(d.name for d in root.iterdir() if d.is_dir() and (d / "tokens.txt").exists())
+
+
+def _piper_files(root: Path) -> list[Path]:
+    """Голоса Piper в папке и подпапках (в том числе по ссылкам): .onnx рядом с .onnx.json."""
+    out = []
+    if root.is_dir():
+        for folder, _dirs, files in os.walk(root, followlinks=True):
+            out += [Path(folder) / f for f in files if f.endswith(".onnx") and f + ".json" in files]
+    return sorted(out, key=lambda p: p.name)
+
+
+def piper_voices(data_dir: Path) -> list[str]:
+    return [p.name for p in _piper_files(voice_dir(data_dir) / "piper")]
+
+
+def whisper_downloaded(data_dir: Path, model: str) -> bool:
+    root = voice_dir(data_dir) / "whisper"
+    try:
+        import faster_whisper  # noqa: PLC0415
+        faster_whisper.download_model(model, local_files_only=True, cache_dir=str(root))
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def availability(data_dir: Path) -> dict:
+    """Какие движки можно включить: пакеты и модели на этом компьютере."""
+    has_whisper = _importable("faster_whisper")
+    frozen = getattr(sys, "frozen", False)
+    # В Altron.exe pip нет: подсказка говорит, что делать именно этому человеку.
+    hint = {"whisper": "в Altron.exe его нет — он есть в версии из исходников (pip install faster-whisper)",
+            "sherpa": "в этой сборке Altron.exe его нет — возьмите сборку с голосом",
+            "piper": "положите piper.exe в папку data/voice/piper или возьмите сборку с голосом"} if frozen else {
+            "whisper": "pip install faster-whisper", "sherpa": "pip install sherpa-onnx", "piper": "pip install piper-tts"}
+    return {
+        "whisper": {"installed": has_whisper, "models": list(WHISPER_MODELS),
+                    "downloaded": [m for m in WHISPER_MODELS if has_whisper and whisper_downloaded(data_dir, m)],
+                    "install": hint["whisper"]},
+        "sherpa": {"installed": _importable("sherpa_onnx"), "models": sherpa_models(data_dir),
+                   "folder": str(voice_dir(data_dir) / "sherpa"), "install": hint["sherpa"]},
+        "piper": {"installed": piper_module() is not None or piper_binary(data_dir) is not None,
+                  "voices": piper_voices(data_dir), "folder": str(voice_dir(data_dir) / "piper"),
+                  "install": hint["piper"]},
+    }
+
+
+def resource_advice(s: VoiceSettings, gpu_list: list[hardware.Gpu], llm_vram: int = 0) -> dict:
+    """Где запускать Whisper, чтобы не мешать своей модели: на видеокарте, только если хватает места
+    вместе с загруженной LLM, иначе на процессоре (int8)."""
+    vram_need, ram_need = (int(x * hardware.GiB) for x in WHISPER_MODELS[s.whisper_model])
+    free = max((g.free for g in gpu_list), default=0)
+    if s.whisper_device == "cpu" or not gpu_list:
+        device, why = "cpu", "на процессоре (int8)" + ("" if gpu_list else ": видеокарты NVIDIA нет")
+    elif free - vram_need >= int(0.5 * hardware.GiB):
+        device, why = "cuda", f"на видеокарте: нужно ≈{hardware.gb(vram_need)} ГБ, свободно {hardware.gb(free)} ГБ"
+    elif s.whisper_device == "cuda":
+        device, why = "cuda", (f"на видеокарте, но свободно только {hardware.gb(free)} ГБ при нужных "
+                               f"≈{hardware.gb(vram_need)} ГБ — может не хватить своей модели")
+    else:
+        device, why = "cpu", (f"на процессоре: в видеокарте свободно {hardware.gb(free)} ГБ, а нужно "
+                              f"≈{hardware.gb(vram_need)} ГБ — место оставлено своей модели")
+    warn = ""
+    if device == "cuda" and llm_vram and free - vram_need < int(0.5 * hardware.GiB):
+        warn = "Whisper и своя модель вместе могут не поместиться в видеокарту — выберите cpu или модель поменьше."
+    if s.whisper_model in ("medium", "large-v3") and device == "cpu":
+        warn = warn or f"{s.whisper_model} на процессоре распознаёт медленно — для i5 лучше small или base."
+    return {"device": device, "compute_type": "float16" if device == "cuda" else "int8", "why": why,
+            "need_vram": vram_need, "need_ram": ram_need, "warning": warn}
+
+
+# ---------- звук ----------
+def read_wav(data: bytes) -> tuple[list[float], int]:
+    """WAV (PCM 16 бит) → отсчёты от -1 до 1 (моно) и частота."""
+    try:
+        with wave.open(io.BytesIO(data), "rb") as w:
+            if w.getsampwidth() != 2:
+                raise ValueError("нужен WAV 16 бит")
+            rate, channels = w.getframerate(), w.getnchannels()
+            if w.getnframes() > rate * MAX_SECONDS:
+                raise ValueError(f"запись длиннее {MAX_SECONDS} секунд")
+            pcm = array.array("h", w.readframes(w.getnframes()))
+    except (wave.Error, EOFError) as e:
+        raise ValueError(f"не WAV: {e}") from None
+    if sys.byteorder == "big":
+        pcm.byteswap()
+    samples = [x / 32768 for x in pcm]
+    if channels > 1:
+        samples = [sum(samples[i:i + channels]) / channels for i in range(0, len(samples), channels)]
+    return samples, rate
+
+
+def resample(samples: list[float], rate: int, target: int = SAMPLE_RATE) -> list[float]:
+    if rate == target or not samples:
+        return samples
+    n = int(len(samples) * target / rate)
+    step = rate / target
+    out = []
+    for i in range(n):
+        pos = i * step
+        j = int(pos)
+        frac = pos - j
+        nxt = samples[j + 1] if j + 1 < len(samples) else samples[j]
+        out.append(samples[j] * (1 - frac) + nxt * frac)
+    return out
+
+
+def to_wav(samples: list[float], rate: int) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(array.array("h", (max(-32768, min(32767, int(x * 32767))) for x in samples)).tobytes())
+    return buf.getvalue()
+
+
+# ---------- движки ----------
+class VoiceError(Exception):
+    pass
+
+
+class WhisperEngine:
+    def __init__(self, model: str, device: str, compute_type: str, root: Path):
+        try:
+            from faster_whisper import WhisperModel  # noqa: PLC0415
+        except ImportError:
+            raise VoiceError("Не установлен faster-whisper: pip install faster-whisper") from None
+        try:
+            # local_files_only: модель не скачивается сама — только кнопкой «Скачать»
+            self.model = WhisperModel(model, device=device, compute_type=compute_type, download_root=str(root),
+                                      local_files_only=True)
+        except Exception as e:  # noqa: BLE001
+            text = str(e)
+            if "local" in text.lower() or "snapshot" in text.lower() or "not found" in text.lower():
+                raise VoiceError(f"Модель Whisper «{model}» не скачана. Скачайте её в ⚙️ «Голос».") from None
+            raise VoiceError(f"Whisper не запустился ({device}): {type(e).__name__}: {e}") from None
+
+    def transcribe(self, samples: list[float], lang: str) -> str:
+        import numpy as np  # noqa: PLC0415 — приходит вместе с faster-whisper
+
+        segments, _ = self.model.transcribe(np.asarray(samples, dtype=np.float32), language=lang[:2] or None,
+                                            beam_size=1, vad_filter=False, condition_on_previous_text=False)
+        return " ".join(seg.text.strip() for seg in segments).strip()
+
+
+class SherpaEngine:
+    def __init__(self, folder: Path, threads: int = 2):
+        try:
+            import sherpa_onnx  # noqa: PLC0415
+        except ImportError:
+            raise VoiceError("Не установлен sherpa-onnx: pip install sherpa-onnx") from None
+        if not (folder / "tokens.txt").exists():
+            raise VoiceError(f"В папке {folder} нет модели sherpa-onnx (tokens.txt).")
+
+        def pick(part: str) -> str | None:
+            found = sorted(folder.glob(f"*{part}*.int8.onnx")) or sorted(folder.glob(f"*{part}*.onnx"))
+            return str(found[0]) if found else None
+        enc, dec, join = pick("encoder"), pick("decoder"), pick("joiner")
+        tokens = str(folder / "tokens.txt")
+        if enc and dec and join:
+            self.rec = sherpa_onnx.OfflineRecognizer.from_transducer(encoder=enc, decoder=dec, joiner=join,
+                                                                     tokens=tokens, num_threads=threads)
+        elif enc and dec and "whisper" in folder.name.lower():
+            self.rec = sherpa_onnx.OfflineRecognizer.from_whisper(encoder=enc, decoder=dec, tokens=tokens,
+                                                                  num_threads=threads)
+        else:
+            raise VoiceError(f"Не понял, что за модель в {folder.name}: нужны encoder, decoder, joiner и tokens.txt.")
+
+    def transcribe(self, samples: list[float], lang: str) -> str:
+        stream = self.rec.create_stream()
+        stream.accept_waveform(SAMPLE_RATE, samples)
+        self.rec.decode_stream(stream)
+        return str(stream.result.text).strip()
+
+
+def piper_synthesize(text: str, voice_path: Path, rate: float = 1.0, data_dir: Path | None = None,
+                     run: Callable = subprocess.run) -> bytes:
+    """Озвучить текст голосом Piper → WAV. Пакет piper-tts, а если его нет — программа piper."""
+    if not voice_path.exists():
+        raise VoiceError(f"Нет голоса Piper {voice_path.name}.")
+    length = round(1 / rate, 3)
+    module = piper_module()
+    if module is not None:
+        voice = _piper_voice(module, voice_path)
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as w:
+            cfg = module.SynthesisConfig(length_scale=length) if hasattr(module, "SynthesisConfig") else None
+            voice.synthesize_wav(text, w, syn_config=cfg)
+        return buf.getvalue()
+    exe = piper_binary(data_dir) if data_dir else shutil.which("piper")
+    if not exe:
+        raise VoiceError("Piper не установлен: pip install piper-tts (или положите piper.exe в data/voice/piper).")
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "say.wav"
+        # Без оболочки: текст идёт на вход программы, а не в командную строку.
+        res = run([exe, "--model", str(voice_path), "--output_file", str(out), "--length_scale", str(length)],
+                  input=text.encode("utf-8"), capture_output=True, timeout=60)
+        if res.returncode != 0 or not out.exists():
+            raise VoiceError("Piper не смог озвучить: " + (res.stderr or b"").decode("utf-8", "replace")[-300:])
+        return out.read_bytes()
+
+
+_piper_cache: dict[str, Any] = {}
+
+
+def _piper_voice(module: Any, path: Path) -> Any:
+    key = str(path)
+    if key not in _piper_cache:
+        _piper_cache.clear()  # держим в памяти один голос
+        _piper_cache[key] = module.PiperVoice.load(str(path))
+    return _piper_cache[key]
+
+
+class Voice:
+    """Движки голоса с ленивой загрузкой: модель грузится при первой фразе и остаётся в памяти."""
+
+    def __init__(self, cfg: Any, store: Any, *, gpus: Callable[[], list] = lambda: hardware.gpus(),
+                 engine_factory: Callable[..., Any] | None = None):
+        self.cfg, self.store = cfg, store
+        self._gpus = gpus
+        self._factory = engine_factory
+        self._lock = threading.Lock()
+        self._engine: tuple[tuple, Any] | None = None
+        self.download_lock = threading.Lock()
+        self._speak_lock = threading.Lock()
+
+    @property
+    def data_dir(self) -> Path:
+        return self.cfg.data_dir
+
+    def settings(self) -> VoiceSettings:
+        return load_settings(self.store, self.cfg)
+
+    def _make(self, s: VoiceSettings) -> tuple[tuple, Any]:
+        if s.stt_engine == "whisper":
+            adv = resource_advice(s, self._gpus())
+            key = ("whisper", s.whisper_model, adv["device"], adv["compute_type"])
+            if self._factory:
+                return key, self._factory(*key)
+            return key, WhisperEngine(s.whisper_model, adv["device"], adv["compute_type"],
+                                      voice_dir(self.data_dir) / "whisper")
+        if s.stt_engine == "sherpa":
+            if not s.sherpa_model:
+                raise VoiceError("Не выбрана модель sherpa-onnx.")
+            key = ("sherpa", s.sherpa_model)
+            folder = voice_dir(self.data_dir) / "sherpa" / s.sherpa_model
+            return key, (self._factory(*key) if self._factory else SherpaEngine(folder))
+        raise VoiceError("Распознавание идёт в браузере: локальный движок не выбран.")
+
+    def transcribe(self, wav: bytes) -> str:
+        s = self.settings()
+        samples, rate = read_wav(wav)
+        samples = resample(samples, rate)
+        with self._lock:
+            if self._engine is None or self._engine[0] != self._key(s):
+                self._engine = None
+                self._engine = self._make(s)
+            engine = self._engine[1]
+            return engine.transcribe(samples, s.lang)
+
+    def _key(self, s: VoiceSettings) -> tuple:
+        if s.stt_engine == "whisper":
+            adv = resource_advice(s, self._gpus())
+            return ("whisper", s.whisper_model, adv["device"], adv["compute_type"])
+        return (s.stt_engine, s.sherpa_model)
+
+    def release(self) -> None:
+        with self._lock:
+            self._engine = None
+
+    def speak(self, text: str) -> bytes:
+        s = self.settings()
+        if s.tts_engine != "piper" or not s.piper_voice:
+            raise VoiceError("Озвучка идёт в браузере: голос Piper не выбран.")
+        root = voice_dir(self.data_dir) / "piper"
+        path = next((p for p in _piper_files(root) if p.name == s.piper_voice), root / s.piper_voice)
+        with self._speak_lock:  # один голос Piper в памяти — фразы озвучиваются по очереди
+            return piper_synthesize(text, path, s.rate, self.data_dir)
+
+    def download_whisper(self, model: str) -> None:
+        """Скачать модель Whisper — только по нажатию кнопки, с согласия человека."""
+        _check("whisper_model", model)
+        try:
+            import faster_whisper  # noqa: PLC0415
+        except ImportError:
+            raise VoiceError("Не установлен faster-whisper: pip install faster-whisper") from None
+        if not self.download_lock.acquire(blocking=False):
+            raise VoiceError("Модель уже скачивается.")
+        try:
+            faster_whisper.download_model(model, cache_dir=str(voice_dir(self.data_dir) / "whisper"))
+        except Exception as e:  # noqa: BLE001
+            raise VoiceError(f"Не удалось скачать модель {model}: {type(e).__name__}: {e}") from None
+        finally:
+            self.download_lock.release()

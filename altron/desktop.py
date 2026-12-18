@@ -1,0 +1,547 @@
+"""Своё окно Альтрона: настоящее приложение, а не вкладка браузера.
+
+На Windows окно рисует Microsoft Edge WebView2 (через pywebview), на macOS и Linux — системный
+движок, если он есть. Интерфейс тот же, что в браузере (altron/web), и говорит с тем же
+FastAPI-сервером, только Chrome для этого не нужен.
+
+Как устроено:
+- окно живёт в главном потоке — так требует Windows; сервер (uvicorn), напоминания, Telegram
+  и прогрев модели работают в фоновых потоках;
+- окно сразу показывает заставку и переходит на интерфейс, только когда сервер ответил, а если
+  сервер не поднялся — объясняет, что случилось: пустого окна не бывает;
+- без WebView2 окно не открывается (pywebview иначе молча взял бы старый движок Internet
+  Explorer, и окно было бы пустым): Альтрон объясняет, как поставить WebView2, и открывается в браузере;
+- второй запуск не поднимает второго Альтрона, а показывает уже открытое окно;
+- закрыли окно — останавливаются сервер и фоновые службы, своя модель выгружается из видеопамяти.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import socket
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import webbrowser
+from html import escape
+from pathlib import Path
+from typing import Any, Callable
+
+from . import __version__
+
+log = logging.getLogger("altron.desktop")
+
+WEBVIEW2_GUID = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+WEBVIEW2_DOWNLOAD = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
+WEBVIEW2_PAGE = "https://developer.microsoft.com/microsoft-edge/webview2/"
+BG = "#0b0f17"
+ICON_FILE = Path(__file__).resolve().parent.parent / "packaging" / "altron.ico"
+DEFAULT_SIZE = (1200, 820)
+MIN_SIZE = (760, 540)
+READY_TIMEOUT = 30
+
+
+# ---------- можно ли открыть своё окно ----------
+def webview2_version(winreg_mod: Any = None) -> str | None:
+    """Версия Microsoft Edge WebView2 Runtime, или None, если его нет (по правилам Microsoft:
+    значение pv в EdgeUpdate\\Clients\\{GUID} есть и не равно 0.0.0.0)."""
+    if winreg_mod is None:
+        if os.name != "nt":
+            return None
+        import winreg as winreg_mod  # noqa: PLC0415
+    places = [
+        (winreg_mod.HKEY_LOCAL_MACHINE, rf"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_GUID}"),
+        (winreg_mod.HKEY_LOCAL_MACHINE, rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_GUID}"),
+        (winreg_mod.HKEY_CURRENT_USER, rf"Software\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_GUID}"),
+    ]
+    for hive, path in places:
+        try:
+            with winreg_mod.OpenKey(hive, path) as key:
+                pv, _ = winreg_mod.QueryValueEx(key, "pv")
+        except OSError:
+            continue
+        if pv and str(pv).strip() not in ("", "0.0.0.0"):
+            return str(pv).strip()
+    return None
+
+
+def window_support() -> tuple[bool, str]:
+    """(можно ли, причина если нельзя): «pywebview» — нет пакета, «webview2» — нет WebView2 на Windows."""
+    try:
+        import webview  # noqa: F401, PLC0415
+    except ImportError:
+        return False, "pywebview"
+    if sys.platform == "win32" and not webview2_version():
+        return False, "webview2"
+    return True, ""
+
+
+def message_box(text: str, title: str = "Альтрон", ask: bool = False) -> bool:
+    """Окошко с сообщением (Windows). ask=True — кнопки «Да/Нет», возвращает True на «Да».
+    На других системах и без окон — просто печатает."""
+    if os.name == "nt":
+        try:
+            import ctypes  # noqa: PLC0415
+            flags = (0x04 | 0x20) if ask else 0x40  # MB_YESNO|MB_ICONQUESTION или MB_ICONINFORMATION
+            return ctypes.windll.user32.MessageBoxW(None, text, title, flags | 0x10000) == 6  # MB_SETFOREGROUND, IDYES
+        except Exception:  # noqa: BLE001
+            pass
+    print(f"{title}: {text}", file=sys.stderr)
+    return False
+
+
+def explain_missing_webview2() -> None:
+    text = ("Для собственного окна Альтрону нужен компонент Microsoft Edge WebView2 Runtime. "
+            "В Windows 11 он есть всегда, в Windows 10 обычно ставится вместе с Edge.\n\n"
+            "Скачать его сейчас? Откроется страница Microsoft: запустите скачанный файл, "
+            "дождитесь установки и откройте Альтрона снова.\n\n"
+            "А пока Альтрон откроется в браузере.")
+    if message_box(text, "Альтрон: нужен WebView2", ask=True):
+        webbrowser.open(WEBVIEW2_DOWNLOAD)
+
+
+# ---------- сервер в фоне ----------
+def make_url(port: int, token: str = "") -> str:
+    return f"http://127.0.0.1:{port}/" + (f"?{urllib.parse.urlencode({'token': token})}" if token else "")
+
+
+def probe_altron(port: int, token: str = "", timeout: float = 1.5) -> dict | None:
+    """Если на этом порту уже работает Альтрон — его /api/status, иначе None."""
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/api/status",
+                                 headers={"x-altron-token": token} if token else {})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 — только 127.0.0.1
+            data = json.loads(resp.read().decode("utf-8"))
+    except (OSError, ValueError, urllib.error.URLError):
+        return None
+    return data if isinstance(data, dict) and data.get("version") and "providers" in data else None
+
+
+def ask_running(port: int, action: str, token: str = "") -> bool:
+    """Попросить уже запущенного Альтрона показать окно (action=show) и т. п. True — он справился."""
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/api/app/{action}", data=b"{}", method="POST",
+                                 headers={"Content-Type": "application/json",
+                                          **({"x-altron-token": token} if token else {})})
+    try:
+        with urllib.request.urlopen(req, timeout=3) as resp:  # noqa: S310 — только 127.0.0.1
+            return bool(json.loads(resp.read().decode("utf-8")).get("ok"))
+    except (OSError, ValueError, urllib.error.URLError):
+        return False
+
+
+def port_free(host: str, port: int) -> bool:
+    with socket.socket() as s:
+        if os.name != "nt":
+            # как у uvicorn: порт, где только что работал прежний Альтрон (TIME_WAIT), свободен.
+            # На Windows этот флаг значит другое — там TIME_WAIT и так не мешает.
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind((host, port))
+        except OSError:
+            return False
+    return True
+
+
+RUNNING_FILE = "running.json"  # на каком порту работает открытое окно, если обычный порт был занят
+
+
+def find_running(cfg: Any, token: str = "") -> int | None:
+    """Порт уже запущенного Альтрона: обычный или запасной (из data/running.json), иначе None."""
+    ports = [cfg.port]
+    try:
+        saved = int(json.loads((cfg.data_dir / RUNNING_FILE).read_text(encoding="utf-8")).get("port") or 0)
+        if saved and saved not in ports:
+            ports.append(saved)
+    except (OSError, ValueError, AttributeError):
+        pass
+    return next((p for p in ports if probe_altron(p, token)), None)
+
+
+def _mark_running(cfg: Any, port: int | None) -> None:
+    """Запомнить порт открытого окна (port=None — окно закрыто: стереть, если запись наша)."""
+    path = cfg.data_dir / RUNNING_FILE
+    try:
+        if port is not None:
+            path.write_text(json.dumps({"port": port, "pid": os.getpid()}), encoding="utf-8")
+        elif json.loads(path.read_text(encoding="utf-8")).get("pid") == os.getpid():
+            path.unlink()
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
+def free_port(host: str = "127.0.0.1") -> int:
+    with socket.socket() as s:
+        s.bind((host, 0))
+        return int(s.getsockname()[1])
+
+
+def make_server(app: Any, host: str, port: int, *, on_shutdown: Callable[[], None] | None = None,
+                **config: Any) -> Any:
+    """uvicorn.Server, который перед остановкой сначала вызывает on_shutdown (закрыть шину событий):
+    иначе открытый поток /api/events держал бы сервер до конца тайм-аута."""
+    import uvicorn  # noqa: PLC0415
+
+    class AltronServer(uvicorn.Server):
+        async def shutdown(self, sockets: Any = None) -> None:
+            if on_shutdown:
+                try:
+                    on_shutdown()
+                except Exception:  # noqa: BLE001
+                    log.exception("остановка служб перед сервером")
+            await super().shutdown(sockets=sockets)
+
+    return AltronServer(uvicorn.Config(app, host=host, port=port, log_level="warning",
+                                       timeout_graceful_shutdown=3, **config))
+
+
+class ServerThread:
+    """uvicorn в фоновом потоке: окно остаётся в главном, а Ctrl+C и сигналы не нужны."""
+
+    def __init__(self, app: Any, host: str, port: int, on_shutdown: Callable[[], None] | None = None):
+        # log_config=None: uvicorn не трогает журнал и не спрашивает консоль (её у окна нет).
+        self.server = make_server(app, host, port, on_shutdown=on_shutdown, log_config=None)
+        self.port = port
+        self.error: BaseException | None = None
+        self.thread = threading.Thread(target=self._run, name="altron-server", daemon=True)
+
+    def _run(self) -> None:
+        try:
+            self.server.run()
+        except BaseException as e:  # noqa: BLE001 — в том числе SystemExit, если порт занят
+            self.error = e
+            log.exception("сервер не запустился")
+
+    def start(self) -> "ServerThread":
+        self.thread.start()
+        return self
+
+    def wait_ready(self, timeout: float = READY_TIMEOUT) -> bool:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.server.started:
+                return True
+            if not self.thread.is_alive():
+                return False
+            time.sleep(0.05)
+        return False
+
+    def stop(self, timeout: float = 5.0) -> None:
+        self.server.should_exit = True
+        self.thread.join(timeout)
+
+
+# ---------- что окно может попросить из JavaScript ----------
+class WindowApi:
+    """window.pywebview.api в интерфейсе. Только простые и безопасные действия."""
+
+    def __init__(self, url: str):
+        self._url = url
+
+    def info(self) -> dict:
+        return {"desktop": True, "version": __version__, "webview2": webview2_version() or ""}
+
+    def open_external(self, url: str) -> bool:
+        """Открыть ссылку в обычном браузере (только http и https)."""
+        parsed = urllib.parse.urlparse(str(url))
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return False
+        webbrowser.open(str(url))
+        return True
+
+    def open_in_browser(self) -> bool:
+        """Тот же Альтрон в браузере: там работает распознавание речи Edge и Chrome."""
+        webbrowser.open(self._url)
+        return True
+
+
+# ---------- страницы заставки и ошибки ----------
+_PAGE = """<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><title>Альтрон</title><style>
+html,body{height:100%;margin:0;background:%BG%;color:#e6ebf5;font:15px/1.5 "Segoe UI",system-ui,sans-serif}
+body{display:grid;place-items:center;overflow:hidden}
+.box{text-align:center;max-width:560px;padding:24px}
+.orb{width:150px;height:150px;margin:0 auto 28px;border-radius:50%;position:relative;
+ background:radial-gradient(circle at 50% 50%,#fff3e6 0,#ff8a3d 18%,#ff4d5a 42%,rgba(70,10,24,.9) 66%,transparent 70%);
+ box-shadow:0 0 60px rgba(255,77,90,.45),0 0 140px rgba(255,138,61,.18);animation:pulse 2.4s ease-in-out infinite}
+.orb:before,.orb:after{content:"";position:absolute;inset:-18px;border-radius:50%;border:2px solid rgba(255,138,61,.35);
+ border-top-color:rgba(255,77,90,.95);animation:spin 2.8s linear infinite}
+.orb:after{inset:-34px;border-width:1px;border-color:rgba(255,77,90,.18);border-right-color:rgba(255,170,120,.8);
+ animation-duration:5s;animation-direction:reverse}
+h1{margin:0 0 6px;font-size:28px;letter-spacing:.04em;background:linear-gradient(90deg,#ff4d5a,#ff8a3d);
+ -webkit-background-clip:text;background-clip:text;color:transparent}
+p{color:#8b97ad;margin:4px 0}.err{color:#ffb4b4;text-align:left;background:rgba(255,77,90,.1);
+ border:1px solid rgba(255,77,90,.35);border-radius:10px;padding:12px 14px;margin-top:16px;white-space:pre-wrap}
+code{font-family:Consolas,monospace;font-size:13px;color:#e6ebf5}
+@keyframes spin{to{transform:rotate(360deg)}}@keyframes pulse{50%{transform:scale(1.05);filter:brightness(1.2)}}
+@media (prefers-reduced-motion:reduce){.orb,.orb:before,.orb:after{animation:none}}
+</style></head><body><div class="box"><div class="orb"></div>%BODY%</div></body></html>"""
+
+
+def splash_html() -> str:
+    body = f"<h1>Альтрон</h1><p>Запускаюсь…</p><p style='font-size:12px;opacity:.6'>версия {__version__}</p>"
+    return _PAGE.replace("%BG%", BG).replace("%BODY%", body)
+
+
+def error_html(message: str, log_path: str = "") -> str:
+    body = ("<h1>Альтрон не запустился</h1><div class='err'>" + escape(message) + "</div>"
+            + (f"<p>Подробности — в журнале: <code>{escape(log_path)}</code></p>" if log_path else "")
+            + "<p>Закройте окно и откройте Альтрона снова. Если повторится — пришлите журнал разработчику.</p>")
+    return _PAGE.replace("%BG%", BG).replace("%BODY%", body)
+
+
+OLD_ENGINE_HTML = """<html><head><meta charset="utf-8"></head><body style="font-family:Segoe UI,Arial;padding:24px">
+<h2>Нужен Microsoft Edge WebView2</h2><p>Окно Альтрона работает на движке WebView2, а его на этом компьютере нет.</p>
+<p>Скачайте его: <b>""" + WEBVIEW2_PAGE + """</b> («Evergreen Bootstrapper»), установите и откройте Альтрона снова.</p>
+</body></html>"""
+
+
+# ---------- окно ----------
+def _bring_to_front(window: Any) -> None:
+    for step in (window.restore, window.show):
+        try:
+            step()
+        except Exception:  # noqa: BLE001
+            pass
+    try:  # Windows не даёт фоновой программе просто вытащить окно наверх — короткое «поверх всех» помогает
+        window.on_top = True
+        window.on_top = False
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _saved_size(store: Any) -> tuple[int, int]:
+    try:
+        w, h = (int(x) for x in store.get_setting("window_size", "").split("x"))
+        if w >= MIN_SIZE[0] and h >= MIN_SIZE[1]:
+            return min(w, 4000), min(h, 3000)
+    except (ValueError, AttributeError):
+        pass
+    return DEFAULT_SIZE
+
+
+def _is_foreground(window: Any) -> bool | None:
+    """Окно Альтрона сейчас активно? None — не узнать (не Windows)."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes  # noqa: PLC0415
+        hwnd = int(window.native.Handle.ToInt64())
+        return int(ctypes.windll.user32.GetForegroundWindow() or 0) == hwnd
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def run(cfg: Any, store: Any, brain: Any, bus: Any, *, services: Any, create_app: Callable[..., Any],
+        smoke_test: bool = False, start_hidden: bool = False, webview_mod: Any = None,
+        tray_factory: Callable[..., Any] | None = None, hotkey_factory: Callable[..., Any] | None = None) -> int:
+    """Открыть окно Альтрона и вернуть код выхода, когда его закроют.
+
+    services — фоновые службы (напоминания, Telegram, своя модель): start() после запуска сервера,
+    stop() после закрытия окна. smoke_test — для проверки сборки: открыть окно, убедиться, что
+    интерфейс загрузился, и выйти (0 — всё хорошо, 1 — нет). start_hidden — запуститься свёрнутым
+    в трей (автозапуск); без трея окно всё равно показывается.
+
+    Если работает значок в трее, крестик прячет окно в трей (настройка close_to_tray), а выключает
+    Альтрона пункт «Завершить работу». Глобальная клавиша (настройка hotkey) показывает и прячет окно."""
+    webview = webview_mod
+    if webview is None:
+        import webview  # noqa: PLC0415
+
+    token = cfg.token
+    port = cfg.port
+    server: ServerThread | None = None
+    app = None
+    running = None if smoke_test else find_running(cfg, token)
+    if running:
+        # Альтрон уже работает: пусть он покажет своё окно. Если это сервер без окна (запущен
+        # для браузера) — откроем окно к нему, второго сервера не поднимаем.
+        port = running
+        if ask_running(port, "show", token):
+            return 0
+        log.info("Альтрон уже работает на порту %s — открываю окно к нему", port)
+    else:
+        bind_host = cfg.host
+        if not port_free(bind_host, port):
+            port = free_port(bind_host if bind_host not in ("0.0.0.0", "::") else "127.0.0.1")
+            log.warning("порт %s занят другой программой — Альтрон работает на %s", cfg.port, port)
+        app = create_app(cfg, store, brain, bus)
+        server = ServerThread(app, bind_host, port, on_shutdown=bus.close).start()
+
+    url = make_url(port, token)
+    width, height = _saved_size(store)
+    title = cfg.get("assistant_name", "Альтрон")
+    state = {"visible": True, "quitting": False, "hinted": False}
+    holder: dict[str, Any] = {}
+
+    def show() -> None:
+        state["visible"] = True
+        _bring_to_front(holder["window"])
+
+    def hide() -> None:
+        state["visible"] = False
+        try:
+            holder["window"].hide()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def quit_() -> None:
+        state["quitting"] = True
+        holder["window"].destroy()
+
+    def ui(action: str, *, front: bool = False) -> Callable[[], None]:
+        def do() -> None:
+            if front:
+                show()
+            bus.publish({"type": "ui", "action": action})
+        return do
+
+    # Значок в трее. Микрофон из трея включается только вместе с показом окна: скрытно он не слушает.
+    from . import tray as tray_mod  # noqa: PLC0415
+    tray = None
+    if not smoke_test and app is not None:  # к чужому серверу (Альтрон для браузера) трей не цепляем
+        tray = (tray_factory or tray_mod.Tray)(title, {
+            "show": show, "mic_on": ui("mic_on", front=True), "mic_off": ui("mic_off"),
+            "voice_pause": ui("voice_pause"), "settings": ui("settings", front=True), "quit": quit_})
+        if not tray.start():
+            tray = None
+
+    def toggle() -> None:
+        if not state["visible"]:
+            show()
+        elif tray is not None and _is_foreground(holder["window"]) is not False:
+            hide()  # окно впереди — прячем в трей
+        else:
+            show()  # окно за другими — вытаскиваем наверх
+
+    hotkey = None if smoke_test or app is None else (hotkey_factory or tray_mod.Hotkey)(toggle)
+
+    def set_hotkey(combo: str) -> tuple[bool, str]:
+        if hotkey is None:
+            return False, "недоступно"
+        if not combo:
+            hotkey.stop()
+            return True, ""
+        ok = hotkey.start(combo)
+        return ok, hotkey.error
+
+    hidden = bool(start_hidden and tray is not None)
+    state["visible"] = not hidden
+    window = webview.create_window(
+        title, html=splash_html(), js_api=WindowApi(url), hidden=hidden,
+        width=width, height=height, min_size=MIN_SIZE, background_color=BG, text_select=True, zoomable=True)
+    holder["window"] = window
+    result = {"code": 0}
+    size: dict[str, tuple[int, int]] = {}
+
+    def on_closing() -> bool:
+        """Крестик: при работающем трее — спрятать окно, а не выключать Альтрона."""
+        if state["quitting"] or tray is None or store.get_setting("close_to_tray", "1") != "1":
+            return True
+        state["visible"] = False
+        threading.Thread(target=window.hide, daemon=True).start()  # обработчик идёт в потоке окна
+        if not state["hinted"]:
+            state["hinted"] = True
+            tray.notify("Альтрон работает в трее. Выключить — правой кнопкой по значку → «Завершить работу».")
+        return False
+
+    try:
+        window.events.closing += on_closing
+    except Exception:  # noqa: BLE001
+        pass
+
+    if app is not None:
+        app.state.on_show = show
+        app.state.on_quit = quit_
+        app.state.on_mic = (lambda on: tray.set_mic(on)) if tray is not None else None
+        app.state.on_hotkey = set_hotkey
+        app.state.desktop = {"tray": tray is not None, "hotkey": hotkey is not None and sys.platform == "win32"}
+
+    def remember_size(w: int, h: int) -> None:
+        size["last"] = (int(w), int(h))
+
+    try:
+        window.events.resized += remember_size
+    except Exception:  # noqa: BLE001 — размер окна не так важен, чтобы мешать запуску
+        pass
+
+    def boot() -> None:
+        renderer = getattr(webview, "renderer", None)
+        if sys.platform == "win32" and renderer and renderer != "edgechromium":
+            # WebView2 нет, а старый движок Internet Explorer интерфейс не покажет.
+            window.load_html(OLD_ENGINE_HTML)
+            result["code"] = 1
+            if smoke_test:
+                window.destroy()
+            return
+        if server is not None:
+            if not server.wait_ready():
+                why = f"{type(server.error).__name__}: {server.error}" if server.error else "сервер не ответил вовремя"
+                window.load_html(error_html(f"Не запустился внутренний сервер на порту {port}.\n{why}",
+                                            str(cfg.data_dir / "altron.log")))
+                result["code"] = 1
+                if smoke_test:
+                    window.destroy()
+                return
+            services.start()
+            _mark_running(cfg, port)
+            if hotkey is not None:
+                combo = store.get_setting("hotkey", tray_mod.DEFAULT_HOTKEY)
+                if combo and sys.platform == "win32" and not hotkey.start(combo):
+                    log.warning("глобальная клавиша: %s", hotkey.error)
+        window.load_url(url)
+        if smoke_test:
+            result["code"] = 0 if _smoke_check(window) else 1
+            window.destroy()
+
+    settings = getattr(webview, "settings", None)
+    if isinstance(settings, dict) or hasattr(settings, "__setitem__"):
+        settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True  # ссылки target=_blank — в обычный браузер
+    storage = cfg.data_dir / "webview"  # здесь окно хранит localStorage и разрешение на микрофон
+    extra = {}
+    icon = ICON_FILE
+    if icon.exists() and not getattr(sys, "frozen", False):  # у Altron.exe иконка уже своя
+        extra["icon"] = str(icon)
+    try:
+        webview.start(boot, gui="edgechromium" if sys.platform == "win32" else None, private_mode=False,
+                      storage_path=str(storage), debug=bool(os.environ.get("ALTRON_DEBUG")), **extra)
+    finally:
+        # окно закрыто: останавливаем всё, что запускали
+        try:
+            if "last" in size and not smoke_test:
+                store.set_setting("window_size", "%dx%d" % size["last"])
+            if hotkey is not None:
+                hotkey.stop()
+            if tray is not None:
+                tray.stop()
+            services.stop()
+        finally:
+            if server is not None:
+                _mark_running(cfg, None)
+                server.stop()
+    return result["code"]
+
+
+def _smoke_check(window: Any, timeout: float = 30) -> bool:
+    """Проверка сборки: интерфейс загрузился, скрипты работают, сервер отвечает изнутри окна."""
+    if not window.events.loaded.wait(timeout):
+        print("smoke: страница не загрузилась", file=sys.stderr)
+        return False
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            state = window.evaluate_js(
+                "JSON.stringify({ui: !!document.getElementById('composer'), core: !!window.AltronCore,"
+                " name: (document.getElementById('assistantName') || {}).textContent || '',"
+                " ready: document.body.dataset.ready === '1'})")
+            data = json.loads(state) if isinstance(state, str) else (state or {})
+        except Exception as e:  # noqa: BLE001
+            data = {"error": str(e)}
+        if data.get("ui") and data.get("core") and data.get("ready"):
+            print(f"smoke: окно работает ({data})")
+            return True
+        time.sleep(0.5)
+    print(f"smoke: интерфейс не ожил: {data}", file=sys.stderr)
+    return False

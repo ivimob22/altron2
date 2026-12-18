@@ -98,3 +98,16 @@ def test_several_keys_and_brain_choice(app_client, cfg):
     assert client.delete("/api/key/gemini").json()["ok"] is True
     assert not (cfg.config_dir / "gemini.key").exists()
     assert client.delete("/api/key/skynet").status_code == 404
+
+
+def test_stop_and_tools_endpoints(app_client):
+    client, _ = app_client
+    assert client.post("/api/chat/stop", json={"chat_id": "abc"}).json() == {"ok": False}  # никто не отвечает
+    assert client.post("/api/chat/stop", json={}).status_code == 422
+    info = client.get("/api/tools").json()
+    from altron.tools import TOOLS
+    assert {t["name"] for t in info["tools"]} == {t.name for t in TOOLS}
+    assert all(t["group"] != "Другое" for t in info["tools"])     # у каждого инструмента есть раздел
+    search = next(t for t in info["tools"] if t["name"] == "internet_search")
+    assert not search["enabled"] and "ключ" in search["off_reason"]
+    assert info["stats"] == [] and info["recent"] == []

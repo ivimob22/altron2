@@ -10,12 +10,15 @@
    Claude, Gemini или Grok в окне Альтрона (⚙️ «Мозг и ключи») или положить его в `config/anthropic.key`,
    `config/gemini.key` или `config/xai.key` (`chmod 600`). Для Claude подойдёт и `ant auth login`.
    Не проси вставлять ключ в чат с тобой. Никогда не выводи и не читай вслух ключ.
-   Без ключей — своя модель в Ollama: установить Ollama (ollama.com/download), `ollama pull qwen3`
+   Без ключей — своя модель в Ollama 0.30+: установить Ollama (ollama.com/download), `ollama pull qwen3.5:4b-q4_K_M`
    (или `ollama create altron -f ollama/Modelfile`), затем в окне ⚙️ → Ollama → «Найти модели» → «Подключить».
+   Модели скачивай только с согласия человека: они весят гигабайты.
 3. Если человек хочет автозапуск: `./install.sh --autostart` (Windows: `install.ps1 -Autostart`).
-4. Запуск: `./altron.sh` (Windows: `altron.cmd`) — откроется http://127.0.0.1:7777.
+4. Запуск: `./altron.sh` (Windows: `altron.cmd`) — на Windows откроется своё окно Альтрона (WebView2),
+   на macOS и Linux — http://127.0.0.1:7777 в браузере. `serve` — всегда в браузере.
 
-Скажи человеку: браузер один раз спросит доступ к микрофону — нужно разрешить; голос работает в Chrome, Edge и Safari.
+Скажи человеку: браузер или окно один раз спросит доступ к микрофону — нужно разрешить; голос работает в Chrome,
+Edge и Safari. Если в окне Альтрона распознавание речи не работает, там есть кнопка «Открыть голосовой режим в браузере».
 
 ## Разработка
 - Тесты: `venv/bin/pip install -r requirements-dev.txt && venv/bin/python -m pytest`.
@@ -28,8 +31,34 @@
 - Gemini, Grok и Ollama (`altron/providers.py`) видят разговор, собранный из `display` (последние 40 сообщений,
   у Ollama — сколько влезет в `ollama_num_ctx`); после их ответа в историю Claude дописывается текст ответа,
   чтобы Claude мог продолжить тот же разговор.
-- Ollama: `/api/chat` потоком (`stream_ndjson`, в тестах — `FakeStream`), ключ не нужен; адрес и модель
-  из окна настроек хранятся в базе (`Brain.ollama_url/ollama_model`) и важнее `config.yaml`.
+- Ollama: `/api/chat` потоком (`stream_ndjson`, в тестах — `FakeStream`), ключ не нужен; адрес, модель и параметры
+  из окна настроек хранятся в базе и важнее `config.yaml` (`Brain.ollama_settings()` → `providers.OllamaSettings`).
   Модель без инструментов (`does not support tools`) отвечает без них; `<think>…</think>` вырезается.
+  `think` отправляется только при Ollama ≥ 0.9 и `thinking` в `/api/show` (`providers.think_param`).
+  Модели сам не скачивай и не пиши код, который качает их без кнопки: только `/api/ollama/pull` по нажатию.
+- Память видеокарты — `altron/hardware.py` (`nvidia-smi`, в тестах подменяется); оценки консервативные:
+  не обещай, что 9B поместится в 8 ГБ.
+- Своё окно — `altron/desktop.py` (pywebview): окно в главном потоке, сервер и службы (`scheduler.Services`)
+  в фоновых. В тестах pywebview и реестр подменяются (`tests/test_desktop.py`). Пустого окна быть не должно:
+  сначала заставка, потом интерфейс или страница с ошибкой.
 - «Лицо» Альтрона — `altron/web/core.js` (canvas): `AltronCore.setState()` и `AltronCore.kick()`.
 - Запуск программ (`altron/apps.py`) — только из списка программ системы, без команд и параметров.
+- Окна Windows (`altron/winctl.py`): закрыть окно и нажать кнопку — только через `ToolContext.confirm`
+  (`altron/confirm.py`, «Разрешить?» в окне); из Telegram и терминала подтверждения нет — значит, нельзя.
+  Страницы «Параметров» — только из `SETTINGS_PAGES`. В тестах окна подменяются (`tests/test_tools.py`).
+- «Стоп»: `Brain.stop(chat_id)` → `/api/chat/stop`. Каждый цикл шагов у провайдеров проверяет
+  `tctx.stopped()`, `run_tool` после «Стоп» ничего не запускает, а `_close_history` дописывает результаты
+  для незакрытых вызовов инструментов — история Claude остаётся правильной.
+- Голос (`altron/voice.py`): движки грузятся лениво; модели не скачиваются сами (Whisper — только
+  `/api/voice/whisper/download` по кнопке). Микрофон включает только человек кнопкой.
+- База (`altron/storage.py`): новая схема — запись в `MIGRATIONS` и `SCHEMA_VERSION`; перед миграцией делается
+  копия в `data/backups`. Не удаляй и не переименовывай столбцы: старые базы должны открываться.
+- Поиск в интернете для Gemini, Grok и Ollama — `altron/websearch.py` (Brave, Tavily по ключу); у Claude
+  инструмент `internet_search` не передаётся (`CLAUDE_SKIP`), набор инструментов Claude постоянный.
+- Мониторинг — `altron/monitor.py` (`METRICS`, `snapshot`, советы только показываются);
+  замер — `altron/bench.py` (`altron bench`), живые тесты — `tests/test_live_ollama.py`
+  (только с `ALTRON_LIVE_OLLAMA=1`, модели не качают).
+- Сборка — `packaging/build.py` (папка по умолчанию, `--onefile`, `--console`, `--voice`) и `packaging/altron.iss`.
+  Данные Altron.exe — `config.default_home()`: рядом с exe или `%LOCALAPPDATA%\Altron`, не в `_MEIPASS`.
+- Интерфейс: разделы — панели `<dialog>` (`showDialog`), состояния ядра — `AltronCore.setState()`:
+  idle, listening, processing, thinking, executing, speaking, error; анимация ≤30 FPS.

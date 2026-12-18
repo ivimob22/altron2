@@ -4,16 +4,21 @@ from __future__ import annotations
 import hmac
 import json
 import queue
+import sys
+import threading
 from pathlib import Path
 from typing import Iterator
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import __version__
+from . import __version__, autostart, hardware, monitor, providers, websearch
+from . import tray as tray_mod
+from . import voice as voice_mod
 from .brain import Brain
 from .config import Config, delete_provider_key, save_provider_key
 from .events import EventBus
@@ -25,10 +30,53 @@ LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1"}
 TOKEN_COOKIE = "altron_token"
 
 
+TOOL_GROUPS = [
+    ("Память", ("remember", "recall", "forget", "update_profile")),
+    ("Напоминания", ("add_reminder", "list_reminders", "cancel_reminder")),
+    ("Файлы в рабочей папке", ("list_files", "read_file", "write_file", "open_file")),
+    ("Компьютер и сайты", ("system_info", "open_url", "list_apps", "open_app", "get_weather")),
+    ("Интернет", ("internet_search",)),
+    ("Окна Windows", ("list_windows", "active_window", "window_action", "open_windows_settings",
+                      "window_controls", "click_control")),
+]
+
+
+class StopIn(BaseModel):
+    chat_id: str = Field(min_length=1, max_length=64)
+
+
 class ChatIn(BaseModel):
     text: str = Field(min_length=1, max_length=20_000)
     chat_id: str | None = Field(default=None, max_length=64)
     voice: bool = False
+
+
+class AppSettingsIn(BaseModel):
+    close_to_tray: bool | None = None
+    hotkey: str | None = Field(default=None, max_length=40)
+    autostart: bool | None = None
+
+
+class MicIn(BaseModel):
+    on: bool
+
+
+class FactIn(BaseModel):
+    text: str | None = Field(default=None, max_length=2000)
+    important: bool | None = None
+
+
+class ConfirmIn(BaseModel):
+    id: str = Field(min_length=1, max_length=40)
+    ok: bool
+
+
+class SpeakIn(BaseModel):
+    text: str = Field(min_length=1, max_length=3000)
+
+
+class ModelIn(BaseModel):
+    model: str = Field(min_length=1, max_length=40)
 
 
 class KeyIn(BaseModel):
@@ -45,6 +93,26 @@ class OllamaIn(BaseModel):
     model: str = Field(default="", max_length=200)  # пусто — отключить Ollama
     key: str = Field(default="", max_length=500)    # нужен, только если сервер Ollama просит ключ
     use: bool = True                                 # сразу сделать Ollama главным мозгом
+
+
+Num = int | float | str | None
+
+
+class OllamaParamsIn(BaseModel):
+    """Параметры своей модели из окна. None — не менять; пустой top_p — значение модели."""
+    mode: str | None = Field(default=None, max_length=10)
+    smart_model: str | None = Field(default=None, max_length=200)
+    num_ctx: Num = None
+    num_predict: Num = None
+    num_predict_smart: Num = None
+    temperature: Num = None
+    top_p: Num = None
+    keep_alive: Num = None
+
+
+class PullIn(BaseModel):
+    model: str = Field(min_length=1, max_length=200)
+    url: str = Field(default="", max_length=300)
 
 
 class ProfileIn(BaseModel):
@@ -67,6 +135,8 @@ def _hostname(host_header: str) -> str:
 
 def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAPI:
     app = FastAPI(title="Altron", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
+    voice = voice_mod.Voice(cfg, store)
+    app.state.voice = voice
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
@@ -107,9 +177,21 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
                 "model": models[p], "key_page": KEY_PAGES[p]} for p, name in NAMES.items()]
         for p in out:
             if p["id"] == "ollama":
-                p["url"] = brain.ollama_url()
+                s = brain.ollama_settings()
+                p["url"] = s.url
                 p["local"] = True
+                p["mode"] = s.mode
+                p["smart_model"] = s.smart_model
+                p["settings"] = s.public()
+                p["recommended"] = providers.OLLAMA_RECOMMENDED
+                p["smart_recommended"] = providers.OLLAMA_SMART_RECOMMENDED
+                p["first"] = brain.candidates()[0][:1] == ["ollama"]  # отвечает именно она
         return out
+
+    def app_info() -> dict:
+        desk = getattr(app.state, "desktop", None) or {}
+        return {"window": bool(getattr(app.state, "on_show", None)), "can_quit": bool(getattr(app.state, "on_quit", None)),
+                "tray": bool(desk.get("tray"))}
 
     @app.get("/api/status")
     def status() -> dict:
@@ -120,10 +202,14 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
             "credentials": any(brain.available(p) for p in NAMES),
             "brain": brain.choice(),
             "providers": providers_info(),
+            "active": (brain.candidates()[0] or [None])[0],   # кто ответит на следующее сообщение
             "profile": store.profile(),
             "voice": cfg.get("voice", {}),
             "web_search": bool(cfg.get("web_search", True)),
             "workspace": str(cfg.workspace),
+            "ollama": brain.ollama_state,
+            "app": app_info(),
+            "voice_engines": voice.settings().public(),
         }
 
     @app.post("/api/chat")
@@ -136,6 +222,11 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
 
         return StreamingResponse(stream(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+    @app.post("/api/chat/stop")
+    def chat_stop(body: StopIn) -> dict:
+        """Кнопка «Стоп»: прервать ответ в разговоре (ответ, который уже пришёл, остаётся в истории)."""
+        return {"ok": brain.stop(body.chat_id)}
 
     @app.get("/api/chats")
     def chats() -> list[dict]:
@@ -153,12 +244,48 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
         return {"ok": store.delete_chat(chat_id)}
 
     @app.get("/api/memory")
-    def memory() -> list[dict]:
-        return store.list_facts()
+    def memory(q: str = "") -> list[dict]:
+        """Факты из долгой памяти (важные сверху); q — поиск по словам."""
+        return store.list_facts(query=q[:200])
+
+    @app.post("/api/memory")
+    def memory_add(body: FactIn) -> dict:
+        try:
+            fid, new = store.add_fact(body.text or "")
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        if body.important:
+            store.update_fact(fid, important=True)
+        return {"id": fid, "new": new}
+
+    @app.patch("/api/memory/{fact_id}")
+    def memory_edit(fact_id: int, body: FactIn) -> dict:
+        try:
+            fact = store.update_fact(fact_id, text=body.text, important=body.important)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        if fact is None:
+            raise HTTPException(404, "нет такого факта")
+        return fact
 
     @app.delete("/api/memory/{fact_id}")
     def memory_delete(fact_id: int) -> dict:
         return {"ok": store.delete_fact(fact_id)}
+
+    @app.post("/api/memory/backup")
+    def memory_backup() -> dict:
+        """Копия всей базы (память, разговоры, напоминания, настройки) в data/backups."""
+        path = store.backup()
+        return {"ok": True, "path": str(path)}
+
+    @app.get("/api/search")
+    def search(q: str) -> dict:
+        """Поиск сразу по памяти и по разговорам."""
+        q = q.strip()[:200]
+        if not q:
+            return {"facts": [], "chats": []}
+        chats_found = [c for c in store.search_chats(q) if not c["id"].startswith("tg-")]
+        return {"facts": store.list_facts(query=q, limit=30), "chats": chats_found}
 
     @app.post("/api/key")
     def set_key(body: KeyIn) -> dict:
@@ -180,6 +307,13 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
         if provider == "claude":
             brain.reset_client()
         return {"ok": removed, "providers": providers_info()}
+
+    @app.get("/api/websearch")
+    def websearch_info() -> dict:
+        """Поиск в интернете для Gemini, Grok и Ollama: подключён ли и каким сервисом (ключи не отдаются)."""
+        return {"service": websearch.configured(cfg),
+                "services": [{"id": n, "name": websearch.NAMES[n], "key": bool(cfg.provider_key(n)),
+                              "page": websearch.KEY_PAGES[n]} for n in websearch.SERVICES]}
 
     @app.post("/api/settings")
     def settings(body: SettingsIn) -> dict:
@@ -221,6 +355,313 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
             store.set_setting("brain", "auto")
         return {"ok": True, "brain": brain.choice(), "providers": providers_info()}
 
+    @app.post("/api/ollama/settings")
+    def ollama_params(body: OllamaParamsIn) -> dict:
+        try:
+            s = brain.set_ollama_params(**body.model_dump(exclude_none=True))
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        return {"ok": True, "settings": s.public(), "providers": providers_info()}
+
+    @app.post("/api/ollama/state")
+    def ollama_state(body: OllamaIn) -> dict:
+        """Всё о своей модели для окна настроек: версия Ollama, скачанные и загруженные модели,
+        видеокарта и память, поместятся ли основная, SMART и рекомендуемые модели."""
+        s = brain.ollama_settings()
+        try:
+            base = ollama_base(body.url or s.url)
+        except ProviderError as e:
+            raise HTTPException(400, e.message) from None
+        key = _ollama_key(body)
+        out: dict = {"url": base, "settings": s.public(), "state": brain.ollama_state, "hardware": hardware.summary(),
+                     "local": providers.is_local_url(base)}
+        try:
+            out["version"] = providers.ollama_version(url=base, key=key, request=brain._http)
+            out["models"] = providers.ollama_list(url=base, key=key, request=brain._http)
+            out["loaded"] = providers.ollama_ps(url=base, key=key, request=brain._http)
+        except ProviderError as e:
+            return {**out, "ok": False, "error": e.message}
+        out["version_ok"] = providers.version_tuple(out["version"]) >= providers.OLLAMA_RECOMMENDED_NEEDS
+        names = [m["name"] for m in out["models"]]
+        sizes = {m["name"]: m["size"] for m in out["models"]}
+        gpus, mem = hardware.gpus(), hardware.memory()
+
+        def fit(model: str) -> dict:
+            size = next((v for n, v in sizes.items() if providers.same_model(n, model)), None)
+            size = size or providers.RECOMMENDED_SIZES.get(model)
+            mine = next((m for m in out["loaded"] if providers.same_model(m["name"], model)), None)
+            if mine and mine["size"]:  # уже в памяти — как Ollama её разместила на самом деле
+                if mine["gpu_percent"] >= 98:
+                    return {"verdict": "gpu", "message": "уже загружена целиком в видеокарту"}
+                return {"verdict": "partial", "message": f"уже загружена, в видеокарте {mine['gpu_percent']}% — "
+                                                         "часть работает на процессоре, ответы медленнее"}
+            if not out["local"]:
+                return {"verdict": "unknown", "message": "Ollama на другом компьютере — его память отсюда не видно"}
+            reclaim = sum(m["size_vram"] for m in out["loaded"])  # другие модели Ollama уступит место
+            f = hardware.check_fit(size, s.num_ctx, gpu_list=gpus, mem=mem, reclaimable_vram=reclaim)
+            return {"verdict": f.verdict, "message": f.message}
+
+        out["recommended"] = [{"model": m, "role": role, "installed": providers.has_model(names, m), "fit": fit(m),
+                               "size": providers.RECOMMENDED_SIZES.get(m)}
+                              for m, role in ((providers.OLLAMA_RECOMMENDED, "main"),
+                                              (providers.OLLAMA_SMART_RECOMMENDED, "smart"))]
+        out["fits"] = {m: fit(m) for m in {s.model, s.smart_model} if m}
+        return {**out, "ok": True}
+
+    def _loaded_models() -> list[dict]:
+        s = brain.ollama_settings()
+        if not s.model and not s.smart_model:
+            return []
+        return providers.ollama_ps(url=s.url, key=brain._ollama_key(), request=brain._http)
+
+    @app.get("/api/monitor")
+    def monitor_state() -> dict:
+        """Мониторинг ПК: процессор, память, видеокарта, своя модель, скорость ответов, время инструментов.
+        Снимок кэшируется на 2 секунды — открытое окно мониторинга почти не нагружает компьютер."""
+        snap = monitor.snapshot(ollama=_loaded_models)
+        s = brain.ollama_settings()
+        warns = monitor.warnings(snap)
+        if s.model and providers.is_local_url(s.url) and not snap.get("ollama"):
+            fit = brain.ollama_fit(s, s.model)
+            if fit.verdict in ("partial", "no"):
+                warns.append(f"{s.model}: {fit.message}. Можно выбрать модель полегче в «Мониторинг ПК» → советы.")
+        return {**snap, "metrics": monitor.METRICS.summary(), "warnings": warns,
+                "model": s.model, "smart_model": s.smart_model, "mode": s.mode, "num_ctx": s.num_ctx,
+                "ollama_state": brain.ollama_state}
+
+    @app.get("/api/monitor/advice")
+    def monitor_advice() -> dict:
+        """Советы по настройкам своей модели для этого компьютера. Ничего не меняет:
+        применить их можно только кнопкой (через /api/ollama/settings)."""
+        s = brain.ollama_settings()
+        rec = monitor.recommend(hardware.gpus(), hardware.memory())
+        current = {"model": s.model, "smart_model": s.smart_model, "num_ctx": s.num_ctx, "keep_alive": s.keep_alive,
+                   "num_predict": s.num_predict, "temperature": s.temperature}
+        diff = {k: v for k, v in rec.items() if k in current and v != current[k] and v != ""}
+        return {"recommended": rec, "current": current, "differs": diff, "hardware": hardware.summary()}
+
+    pull_lock = threading.Lock()
+
+    @app.post("/api/ollama/pull")
+    def ollama_pull(body: PullIn) -> StreamingResponse:
+        """Скачать модель — только по нажатию кнопки хозяином. Ход загрузки идёт потоком событий."""
+        try:
+            base = ollama_base(body.url or brain.ollama_url())
+        except ProviderError as e:
+            raise HTTPException(400, e.message) from None
+        if not pull_lock.acquire(blocking=False):
+            raise HTTPException(409, "Уже скачиваю другую модель — дождись конца.")
+
+        def stream() -> Iterator[str]:
+            try:
+                last = None
+                for chunk in providers.ollama_pull(url=base, model=body.model, key=cfg.provider_key("ollama"),
+                                                   stream=brain._stream):
+                    ev = {"type": "progress", "status": str(chunk.get("status") or ""),
+                          "total": int(chunk.get("total") or 0), "completed": int(chunk.get("completed") or 0)}
+                    if ev != last:
+                        last = ev
+                        yield _sse(ev)
+                brain.set_ollama(brain.ollama_url(), brain.ollama_model())  # сбросить запомненное о моделях
+                yield _sse({"type": "done", "model": body.model})
+            except ProviderError as e:
+                yield _sse({"type": "error", "message": e.message})
+            finally:
+                pull_lock.release()
+
+        return StreamingResponse(stream(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+    @app.post("/api/ollama/load")
+    def ollama_load() -> dict:
+        if not brain.ollama_model():
+            raise HTTPException(400, "Сначала подключи модель Ollama.")
+        threading.Thread(target=brain.ollama_prepare, kwargs={"force": True}, name="altron-ollama-load",
+                         daemon=True).start()
+        return {"ok": True}
+
+    @app.post("/api/ollama/unload")
+    def ollama_unload() -> dict:
+        brain.ollama_release(force=True)
+        return {"ok": True}
+
+    # ---------- своё окно ----------
+    @app.post("/api/app/show")
+    def app_show() -> dict:
+        """Второй запуск Altron.exe просит показать уже открытое окно, а не открывать второе."""
+        show = getattr(app.state, "on_show", None)
+        if not show:
+            return {"ok": False}
+        show()
+        return {"ok": True}
+
+    @app.post("/api/app/quit")
+    def app_quit() -> dict:
+        quit_ = getattr(app.state, "on_quit", None)
+        if not quit_:
+            raise HTTPException(409, "Этот Альтрон выключается из окна, где он запущен.")
+        threading.Timer(0.3, quit_).start()  # сначала ответ, потом выключение
+        return {"ok": True}
+
+    def _app_settings(hotkey_error: str = "") -> dict:
+        desk = getattr(app.state, "desktop", None) or {}
+        return {"tray": bool(desk.get("tray")), "hotkey_supported": bool(desk.get("hotkey")),
+                "close_to_tray": store.get_setting("close_to_tray", "1") == "1",
+                "hotkey": store.get_setting("hotkey", tray_mod.DEFAULT_HOTKEY), "hotkey_error": hotkey_error,
+                "autostart": autostart.status()}
+
+    @app.get("/api/app/settings")
+    def app_settings_get() -> dict:
+        """Окно и трей: прятать ли окно в трей крестиком, глобальная клавиша, автозапуск."""
+        return _app_settings()
+
+    @app.post("/api/app/settings")
+    def app_settings_set(body: AppSettingsIn) -> dict:
+        error = ""
+        if body.hotkey is not None:
+            combo = body.hotkey.strip()
+            if combo:
+                try:
+                    combo = tray_mod.normalize_hotkey(combo)
+                except ValueError as e:
+                    raise HTTPException(400, str(e)) from None
+            store.set_setting("hotkey", combo)
+            apply = getattr(app.state, "on_hotkey", None)
+            if apply:
+                ok, why = apply(combo)
+                error = "" if ok else why
+        if body.close_to_tray is not None:
+            store.set_setting("close_to_tray", "1" if body.close_to_tray else "0")
+        if body.autostart is not None:
+            if not autostart.supported():
+                raise HTTPException(400, "Автозапуск из окна настраивается только в Windows. "
+                                         "На macOS и Linux: ./install.sh --autostart")
+            try:
+                autostart.enable(cfg.home) if body.autostart else autostart.disable()
+            except OSError as e:
+                raise HTTPException(500, f"Не удалось изменить автозапуск: {e}") from None
+        return _app_settings(error)
+
+    @app.post("/api/app/mic")
+    def app_mic(body: MicIn) -> dict:
+        """Окно сообщает, что микрофон включён или выключен: значок в трее это показывает."""
+        on_mic = getattr(app.state, "on_mic", None)
+        if on_mic:
+            on_mic(body.on)
+        return {"ok": True}
+
+    @app.post("/api/confirm")
+    def confirm_answer(body: ConfirmIn) -> dict:
+        """Ответ хозяина на «Разрешить?» (закрыть окно, нажать кнопку в программе)."""
+        if not brain.confirmations.answer(body.id, body.ok):
+            raise HTTPException(404, "Этот вопрос уже не актуален.")
+        return {"ok": True}
+
+    @app.get("/api/confirm")
+    def confirm_pending() -> list[dict]:
+        return brain.confirmations.pending()
+
+    @app.get("/api/window-control")
+    def window_control_get() -> dict:
+        return {"enabled": store.get_setting("window_control", "1") == "1",
+                "allowed_by_config": bool(cfg.get("allow_window_control", True)),
+                "supported": sys.platform == "win32"}
+
+    @app.post("/api/window-control")
+    def window_control_set(body: dict) -> dict:
+        store.set_setting("window_control", "1" if body.get("enabled") else "0")
+        return window_control_get()
+
+    @app.get("/api/about")
+    def about() -> dict:
+        """Раздел «Об Альтроне»: версия и где лежат настройки, память и рабочая папка."""
+        import platform  # noqa: PLC0415
+        return {"name": cfg.get("assistant_name", "Альтрон"), "version": __version__,
+                "python": platform.python_version(), "os": f"{platform.system()} {platform.release()}",
+                "frozen": bool(getattr(sys, "frozen", False)), "home": str(cfg.home),
+                "config_dir": str(cfg.config_dir), "data_dir": str(cfg.data_dir), "database": store.path,
+                "schema_version": store.version, "workspace": str(cfg.workspace),
+                "window": app_info()["window"], "tray": app_info()["tray"]}
+
+    @app.get("/api/tools")
+    def tools_list() -> dict:
+        """Раздел «Инструменты»: что Альтрон умеет делать сам, что сейчас выключено и почему,
+        и сколько времени заняли последние запуски. Только для показа: запускать отсюда ничего нельзя."""
+        from .tools import TOOLS
+        win = window_control_get()
+        win_off = ("только в Windows" if not win["supported"] else
+                   "выключено в config.yaml (allow_window_control)" if not win["allowed_by_config"] else
+                   "выключено в разделе «Инструменты»" if not win["enabled"] else "")
+        search_off = "" if websearch.configured(cfg) else "нужен ключ Brave Search или Tavily (у Claude поиск свой)"
+        out = []
+        for t in TOOLS:
+            group = next((g for g, names in TOOL_GROUPS if t.name in names), "Другое")
+            off = win_off if group == "Окна Windows" else search_off if t.name == "internet_search" else ""
+            out.append({"name": t.name, "label": t.label or t.name, "description": t.description, "group": group,
+                        "enabled": not off, "off_reason": off,
+                        # закрыть окно (window_action close) и нажать кнопку — только после «Разрешить»
+                        "confirm": t.name in ("click_control", "window_action")})
+        summary = monitor.METRICS.summary()
+        return {"tools": out, "groups": [g for g, _ in TOOL_GROUPS], "window_control": win,
+                "stats": summary["tools"], "recent": summary["recent_tools"]}
+
+    # ---------- голос на этом компьютере ----------
+    @app.get("/api/voice")
+    def voice_info() -> dict:
+        """Настройки голоса, установленные движки и модели, совет, где запускать Whisper."""
+        s = voice.settings()
+        loaded = 0
+        try:
+            loaded = sum(m["size_vram"] for m in _loaded_models())
+        except ProviderError:
+            pass
+        return {"settings": s.public(), "available": voice_mod.availability(cfg.data_dir),
+                "whisper_advice": voice_mod.resource_advice(s, hardware.gpus(), loaded),
+                "privacy": "Локальные движки (Whisper, sherpa-onnx, Piper) работают на этом компьютере: звук никуда "
+                           "не отправляется. Распознавание браузера в Chrome и Edge отправляет звук в облако."}
+
+    @app.post("/api/voice/settings")
+    def voice_settings(body: dict) -> dict:
+        try:
+            s = voice_mod.save_settings(store, body, cfg)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        voice.release()  # другая модель — загрузится при следующей фразе
+        return {"settings": s.public()}
+
+    @app.post("/api/voice/transcribe")
+    async def voice_transcribe(request: Request) -> dict:
+        """Фраза с микрофона (WAV) → текст локальным движком. Звук не сохраняется и никуда не уходит."""
+        data = await request.body()
+        if not data or len(data) > 8 * 2**20:
+            raise HTTPException(400, "Нужна запись WAV до 8 МБ.")
+        try:
+            text = await run_in_threadpool(voice.transcribe, data)
+        except ValueError as e:
+            raise HTTPException(400, f"Не разобрал запись: {e}") from None
+        except voice_mod.VoiceError as e:
+            raise HTTPException(409, str(e)) from None
+        return {"text": text}
+
+    @app.post("/api/voice/speak")
+    def voice_speak(body: SpeakIn) -> Response:
+        try:
+            wav = voice.speak(body.text)
+        except voice_mod.VoiceError as e:
+            raise HTTPException(409, str(e)) from None
+        return Response(wav, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/voice/whisper/download")
+    def voice_whisper_download(body: ModelIn) -> dict:
+        """Скачать модель Whisper — только по нажатию кнопки (модели весят от 75 МБ до 3 ГБ)."""
+        try:
+            voice.download_whisper(body.model)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        except voice_mod.VoiceError as e:
+            raise HTTPException(409, str(e)) from None
+        return {"ok": True, "available": voice_mod.availability(cfg.data_dir)}
+
     @app.get("/api/profile")
     def profile_get() -> dict:
         return store.profile()
@@ -244,11 +685,15 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
         def stream() -> Iterator[str]:
             try:
                 yield "retry: 3000\n\n"
-                while True:
+                while not bus.closed:
                     try:
-                        yield _sse(q.get(timeout=15))
+                        ev = q.get(timeout=15)
                     except queue.Empty:
                         yield ": ping\n\n"
+                        continue
+                    if ev is None:  # Альтрон выключается
+                        return
+                    yield _sse(ev)
             finally:
                 bus.unsubscribe(q)
 

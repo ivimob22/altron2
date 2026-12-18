@@ -165,3 +165,115 @@ def test_whole_numbers_from_other_models_are_accepted(cfg, store):
     out, err = run_tool(ctx(cfg, store), "forget", {"fact_id": float(fid)})
     assert not err and store.list_facts() == []
     assert run_tool(ctx(cfg, store), "forget", {"fact_id": 1.5})[1] is True
+
+
+# ---------- окна Windows (поддельные) ----------
+import threading  # noqa: E402
+
+from altron import winctl  # noqa: E402
+from altron.confirm import Confirmations  # noqa: E402
+from altron.providers import gemini_schema  # noqa: E402
+
+
+class FakeWindows:
+    def __init__(self):
+        self.wins = [winctl.Window(101, "Документ — Блокнот", "notepad.exe", active=True),
+                     winctl.Window(202, "Altron — Google Chrome", "chrome.exe"),
+                     winctl.Window(303, "Загрузки — Google Chrome", "chrome.exe", minimized=True)]
+        self.done, self.opened, self.clicked = [], [], []
+
+    def windows(self):
+        return self.wins
+
+    def act(self, hwnd, action):
+        self.done.append((hwnd, action))
+
+    def open_uri(self, uri):
+        self.opened.append(uri)
+
+    def controls(self, hwnd):
+        return [("Сохранить", "Button"), ("Файл", "MenuItem")]
+
+    def click(self, hwnd, name):
+        self.clicked.append((hwnd, name))
+
+
+def win_ctx(cfg, store, answer=None):
+    fake = FakeWindows()
+    return ctx(cfg, store, windows=lambda: fake, confirm=answer), fake
+
+
+def test_windows_listed_and_switched(cfg, store):
+    c, fake = win_ctx(cfg, store)
+    out, err = run_tool(c, "list_windows", {})
+    assert not err and "#101: Документ — Блокнот — notepad.exe (активное)" in out and "(свёрнуто)" in out
+    assert run_tool(c, "list_windows", {"query": "chrome"})[0].count("#") == 2
+    assert run_tool(c, "active_window", {})[0].startswith("#101")
+    out, err = run_tool(c, "window_action", {"window": "блокнот", "action": "minimize"})
+    assert not err and fake.done == [(101, "minimize")]
+    out, err = run_tool(c, "window_action", {"window": "Chrome", "action": "focus"})
+    assert err and "несколько окон" in out and "#202" in out          # неоднозначно — спрашиваем номер
+    assert not run_tool(c, "window_action", {"window": "#303", "action": "restore"})[1]
+    assert run_tool(c, "window_action", {"window": "#1", "action": "explode"})[1]     # нет такого действия
+
+
+def test_dangerous_window_actions_need_owner(cfg, store):
+    c, fake = win_ctx(cfg, store)                                         # спросить негде (Telegram, терминал)
+    out, err = run_tool(c, "window_action", {"window": "#101", "action": "close"})
+    assert err and "подтвердить" in out and fake.done == []
+    asked = []
+    c, fake = win_ctx(cfg, store, answer=lambda text: (asked.append(text), (False, "хозяин не разрешил"))[1])
+    out, err = run_tool(c, "click_control", {"window": "#101", "control": "Сохранить"})
+    assert err and "не разрешил" in out and fake.clicked == [] and "Сохранить" in asked[0]
+    c, fake = win_ctx(cfg, store, answer=lambda text: (True, ""))
+    assert not run_tool(c, "window_action", {"window": "#101", "action": "close"})[1]
+    assert not run_tool(c, "click_control", {"window": "#101", "control": "Сохранить"})[1]
+    assert fake.done == [(101, "close")] and fake.clicked == [(101, "Сохранить")]
+    assert "Сохранить (Button)" in run_tool(c, "window_controls", {"window": "блокнот"})[0]
+
+
+def test_settings_pages_only_from_list(cfg, store):
+    c, fake = win_ctx(cfg, store)
+    assert not run_tool(c, "open_windows_settings", {"page": "sound"})[1]
+    out, err = run_tool(c, "open_windows_settings", {"page": "ms-settings:anything"})
+    assert err and fake.opened == ["ms-settings:sound"]
+
+
+def test_window_control_can_be_switched_off(cfg, store):
+    c, _ = win_ctx(cfg, store)
+    store.set_setting("window_control", "0")
+    out, err = run_tool(c, "list_windows", {})
+    assert err and "выключено" in out
+    store.set_setting("window_control", "1")
+    cfg.data["allow_window_control"] = False
+    assert run_tool(c, "active_window", {})[1]
+
+
+def test_windows_tools_outside_windows_are_explained(cfg, store, monkeypatch):
+    monkeypatch.setattr(winctl.sys, "platform", "linux")
+    out, err = run_tool(ctx(cfg, store), "list_windows", {})
+    assert err and "только в Windows" in out
+
+
+def test_window_tool_schemas_work_for_gemini():
+    for name in ("window_action", "open_windows_settings", "click_control"):
+        g = gemini_schema(BY_NAME[name].schema)
+        assert g["type"] == "OBJECT" and "oneOf" not in str(g) and "$ref" not in str(g)
+    assert gemini_schema(BY_NAME["open_windows_settings"].schema)["properties"]["page"]["enum"][0] == "display"
+
+
+def test_owner_confirms_in_window():
+    bus = EventBus()
+    q = bus.subscribe()
+    conf = Confirmations(bus)
+    result = {}
+    t = threading.Thread(target=lambda: result.update(r=conf.ask("Закрыть окно?", timeout=5)))
+    t.start()
+    ev = q.get(timeout=2)
+    assert ev["type"] == "confirm" and ev["text"] == "Закрыть окно?"
+    assert conf.answer("чужой", True) is False
+    assert conf.answer(ev["id"], True) is True
+    t.join(5)
+    assert result["r"] == (True, "") and q.get(timeout=1) == {"type": "confirm_done", "id": ev["id"]}
+    assert conf.ask("ещё?", timeout=0.05) == (False, "хозяин не ответил вовремя")
+    assert Confirmations(EventBus()).ask("никого нет") == (False, "окно Альтрона не открыто — подтвердить некому")

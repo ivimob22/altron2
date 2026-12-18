@@ -108,3 +108,33 @@ def test_fallbacks_can_be_disabled(make_brain, cfg):
     assert "fallbacks" not in fake.requests[0]
     assert FALLBACK_BETA not in fake.headers[0]["anthropic-beta"]
     assert not any(t["name"].startswith("web_") for t in fake.requests[0]["tools"])
+
+
+def test_stop_after_tool_call_keeps_claude_history_valid(make_brain, store):
+    brain, fake = make_brain([
+        message_stream([{"type": "tool_use", "id": "toolu_9", "name": "remember", "input": {"fact": "Хозяин любит чай"}}],
+                       "tool_use"),
+        message_stream([{"type": "text", "text": "Не должен понадобиться."}], "end_turn", msg_id="msg_2"),
+        message_stream([{"type": "text", "text": "Хорошо."}], "end_turn", msg_id="msg_3"),
+    ])
+    assert brain.stop("нет-такого") is False                     # никто не отвечает — нечего останавливать
+    gen = brain.run(None, "Запомни, что я люблю чай", channel="web")
+    evs = []
+    for ev in gen:
+        evs.append(ev)
+        if ev["type"] == "tool" and ev["name"] == "remember":
+            assert brain.stop(evs[0]["id"]) is True               # «Стоп», пока инструмент ещё не запущен
+    cid = evs[0]["id"]
+    assert evs[-2] == {"type": "tool", "name": "stopped", "label": "Остановлено"}
+    assert evs[-1]["type"] == "done"
+    assert not store.list_facts()                                # инструмент не выполнен
+    assert len(fake.requests) == 1                               # следующего шага к модели не было
+    hist = store.get_chat(cid)["api_messages"]
+    assert [m["role"] for m in hist] == ["user", "assistant", "user", "assistant"]
+    assert hist[2]["content"][0]["tool_use_id"] == "toolu_9" and hist[2]["content"][0]["is_error"]
+    assert "остановил" in hist[3]["content"][0]["text"]
+    assert store.get_chat(cid)["display"][-1]["tools"][-1] == "Остановлено"
+
+    # следующий ход идёт как обычно, история только дописывается
+    assert events_of(brain.run(cid, "Ладно, не надо", channel="web"))[-1]["text"] == "Не должен понадобиться."
+    assert fake.requests[1]["messages"][:4] == hist

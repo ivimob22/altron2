@@ -9,6 +9,7 @@ import pytest
 from anthropic import DefaultHttpxClient
 
 from altron import config as config_mod
+from altron import monitor
 from altron.brain import Brain
 from altron.events import EventBus
 from altron.storage import Store
@@ -26,16 +27,31 @@ def no_real_keys(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("USERPROFILE", str(home))
 
 
-class FakeHttp:
-    """Подмена запросов к Gemini и Grok: заранее записанные ответы и журнал запросов."""
+@pytest.fixture(autouse=True)
+def fresh_metrics(monkeypatch):
+    """Журнал скорости и снимок компьютера общие на процесс — каждому тесту свои."""
+    monkeypatch.setattr(monitor, "METRICS", monitor.Metrics())
+    monkeypatch.setattr(monitor, "_snap", (0.0, {}))
 
-    def __init__(self, responses: list):
+
+class FakeHttp:
+    """Подмена запросов к Gemini, Grok и Ollama: заранее записанные ответы и журнал запросов.
+
+    routes — постоянные ответы по концу адреса (например «/api/version»): они не расходуют очередь."""
+
+    def __init__(self, responses: list, routes: dict | None = None):
         self.responses = list(responses)
+        self.routes = dict(routes or {})
         self.calls: list[dict] = []
 
-    def __call__(self, method: str, url: str, headers: dict, body):
+    def __call__(self, method: str, url: str, headers: dict, body, **kw):
         self.calls.append({"method": method, "url": url, "headers": headers,
                            "body": json.loads(json.dumps(body)) if body is not None else None})
+        for suffix, resp in self.routes.items():
+            if url.endswith(suffix):
+                if isinstance(resp, Exception):
+                    raise resp
+                return resp(body) if callable(resp) else resp
         if not self.responses:
             raise AssertionError(f"неожиданный лишний запрос: {url}")
         resp = self.responses.pop(0)
