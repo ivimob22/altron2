@@ -119,6 +119,7 @@ dialog h3 { font-size: 14px; color: var(--muted); text-transform: uppercase; let
   .sidebar.open { transform: none; }
   .only-mobile { display: inline-grid; }
   .pill { padding: 0; width: 40px; height: 40px; font-size: 18px; }
+  .pill.mode-pill { width: auto; padding: 0 10px; font-size: 13px; }
   .mic-label { display: none; }
   .top { padding: 10px 12px; gap: 8px; }
   .msg.user { max-width: 92%; }
@@ -153,3 +154,23 @@ dialog h3 { font-size: 14px; color: var(--muted); text-transform: uppercase; let
 .provider details summary { cursor: pointer; font-size: 13px; color: var(--muted); }
 .provider details .key-row { margin-top: 8px; }
 .key-msg.ok { color: var(--ok); }
+
+/* ---------- своя модель: режим, параметры, скачивание ---------- */
+.mode-pill[aria-pressed="true"] { border-color: var(--blue); background: rgba(90, 169, 255, .15); }
+.ollama-extra { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--line); padding-top: 10px; }
+.mode-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.mode-opt { display: flex; gap: 8px; align-items: flex-start; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; cursor: pointer; }
+.mode-opt:has(input:checked) { border-color: var(--accent-2); background: rgba(255, 138, 61, .1); }
+.provider .mode-opt input { flex: none; padding: 0; margin: 4px 0 0; accent-color: var(--accent-2); }
+.provider .field { display: flex; flex-direction: column; gap: 4px; }
+.provider .field select, .provider .field input { flex: none; }
+.param-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; margin: 10px 0; }
+.recommend { display: flex; flex-direction: column; gap: 6px; }
+.recommend:empty { display: none; }
+.rec-row { display: flex; gap: 10px; align-items: center; justify-content: space-between; border: 1px dashed var(--line); border-radius: 10px; padding: 8px 10px; }
+.rec-act { display: flex; gap: 8px; align-items: center; flex: none; }
+.rec-act progress { width: 120px; accent-color: var(--accent-2); }
+.dlg-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); }
+.dlg-foot[hidden], .ollama-extra[hidden] { display: none; }
+.voice-banner { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+@media (max-width: 560px) { .mode-row { grid-template-columns: 1fr; } .rec-row { flex-direction: column; align-items: stretch; } }

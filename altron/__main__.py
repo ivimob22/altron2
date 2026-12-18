@@ -1,6 +1,8 @@
 """Запуск Альтрона.
 
-    python -m altron            — окно чата с голосом (http://127.0.0.1:7777)
+    python -m altron            — своё окно Альтрона (Windows: WebView2); где окна нет — браузер
+    python -m altron app        — своё окно (то же самое, явно)
+    python -m altron serve      — окно чата в браузере (http://127.0.0.1:7777), для разработки и других систем
     python -m altron chat       — разговор в терминале
     python -m altron doctor     — проверить, всё ли готово
 """
@@ -20,11 +22,19 @@ from . import config as config_mod
 from .brain import Brain
 from .events import EventBus
 from .providers import NAMES
-from .scheduler import ReminderLoop
+from .scheduler import ReminderLoop, Services
 from .storage import Store
 
-
 ALREADY_RUNNING = False  # второй запуск: Альтрон уже работает, окно можно сразу закрыть
+log = logging.getLogger("altron")
+
+
+def _ensure_streams() -> None:
+    """У pythonw.exe и у Altron.exe без консоли нет stdout и stderr: print и uvicorn тогда падают.
+    Подставляем «пустые» потоки (Altron.exe дополнительно пишет их в журнал, см. packaging/altron_app.py)."""
+    for name in ("stdout", "stderr"):
+        if getattr(sys, name) is None:
+            setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))  # noqa: SIM115 — до конца работы
 
 
 def _build(home: str | None):
@@ -37,10 +47,13 @@ def _build(home: str | None):
 
 def _log_to_file(cfg) -> None:
     """Ошибки пишутся ещё и в data/altron.log — по нему видно, что сломалось, даже если окно закрыли."""
+    root = logging.getLogger()
+    if any(getattr(h, "_altron", False) for h in root.handlers):
+        return
     handler = logging.handlers.RotatingFileHandler(cfg.data_dir / "altron.log", maxBytes=1_000_000,
                                                    backupCount=1, encoding="utf-8")
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
-    root = logging.getLogger()
+    handler._altron = True  # type: ignore[attr-defined]
     root.addHandler(handler)
     root.setLevel(logging.WARNING)
 
@@ -56,34 +69,19 @@ def _windows_console() -> None:
         mode = ctypes.c_uint32()
         if kernel.GetConsoleMode(handle, ctypes.byref(mode)):
             kernel.SetConsoleMode(handle, (mode.value & ~0x0040) | 0x0080)  # без QuickEdit
-        kernel.SetConsoleTitleW("Альтрон — не закрывайте это окно")
+            kernel.SetConsoleTitleW("Альтрон — не закрывайте это окно")
     except Exception:  # noqa: BLE001 — не консоль или нет прав: просто работаем дальше
         pass
 
 
-def cmd_serve(args: argparse.Namespace) -> int:
-    import uvicorn
-
-    from .server import create_app
-
-    cfg, store, bus, brain = _build(args.home)
-    if args.host:
+def _apply_server_args(cfg, args: argparse.Namespace) -> None:
+    if getattr(args, "host", None):
         cfg.data.setdefault("server", {})["host"] = args.host
-    if args.port:
+    if getattr(args, "port", None):
         cfg.data.setdefault("server", {})["port"] = args.port
-    if not cfg.is_local_only and not cfg.token:
-        print("Альтрон слушает сеть, а не только этот компьютер: задайте server.token в config/config.yaml "
-              "(или ALTRON_TOKEN), иначе любой в сети сможет им пользоваться.", file=sys.stderr)
-        return 2
 
-    ReminderLoop(store, bus).start()
-    if cfg.get("telegram.enabled"):
-        if cfg.telegram_token:
-            from .telegram_bot import TelegramBot
-            TelegramBot(cfg, store, brain, bus).start()
-            print("Telegram: бот запущен.")
-        else:
-            print("Telegram включён, но нет токена: положите его в config/telegram.key.", file=sys.stderr)
+
+def _print_brains(brain: Brain) -> None:
     ready, _ = brain.candidates()
     if ready:
         print("Мозги: " + ", ".join(NAMES[b] + (f" ({brain.ollama_model()})" if b == "ollama" else "") for b in ready))
@@ -91,31 +89,110 @@ def cmd_serve(args: argparse.Namespace) -> int:
         print("⚠ Нет ни одного мозга: вставьте ключ Claude, Gemini или Grok в окне Альтрона (⚙️ «Мозг и ключи») "
               "или подключите там свою модель в Ollama.")
 
+
+def _network_needs_token(cfg) -> bool:
+    if not cfg.is_local_only and not cfg.token:
+        print("Альтрон слушает сеть, а не только этот компьютер: задайте server.token в config/config.yaml "
+              "(или ALTRON_TOKEN), иначе любой в сети сможет им пользоваться.", file=sys.stderr)
+        return True
+    return False
+
+
+# ---------- браузер ----------
+def cmd_serve(args: argparse.Namespace, built=None) -> int:
+    cfg, store, bus, brain = built or _build(args.home)
+    _apply_server_args(cfg, args)
+    if _network_needs_token(cfg):
+        return 2
+    return _serve(cfg, store, bus, brain, no_browser=bool(getattr(args, "no_browser", False)))
+
+
+def _serve(cfg, store, bus, brain, no_browser: bool) -> int:
+    import uvicorn
+
+    from .desktop import make_url, probe_altron
+    from .server import create_app
+
     url = f"http://{'127.0.0.1' if cfg.is_local_only else cfg.host}:{cfg.port}/"
     if cfg.token:
         url += f"?token={cfg.token}"
     with socket.socket() as probe:
         busy = probe.connect_ex(("127.0.0.1", cfg.port)) == 0
     if busy:
-        # Второй двойной щелчок по Altron.exe: Альтрон уже работает — просто открываем его окно.
-        global ALREADY_RUNNING
-        ALREADY_RUNNING = True
-        print(f"Альтрон уже запущен — открываю {url}")
-        if not args.no_browser:
-            webbrowser.open(url)
-        return 0
+        if probe_altron(cfg.port, cfg.token):
+            # Второй двойной щелчок: Альтрон уже работает — просто открываем его.
+            global ALREADY_RUNNING
+            ALREADY_RUNNING = True
+            print(f"Альтрон уже запущен — открываю {url}")
+            if not no_browser:
+                webbrowser.open(make_url(cfg.port, cfg.token))
+            return 0
+        print(f"Порт {cfg.port} занят другой программой. Запустите Альтрона на другом: --port 7778 "
+              "(или server.port в config/config.yaml).", file=sys.stderr)
+        return 2
 
     _log_to_file(cfg)
     _windows_console()
+    services = Services(cfg, store, brain, bus)
+    services.start()
+    _print_brains(brain)
     print(f"Альтрон {__version__} — {url}")
     print("Не закрывайте это окно: пока оно открыто, Альтрон работает. Свернуть можно кнопкой «—».")
-    if not args.no_browser:
+    if not no_browser:
         threading.Timer(1.2, lambda: webbrowser.open(url)).start()
-    uvicorn.run(create_app(cfg, store, brain, bus), host=cfg.host, port=cfg.port, log_level="warning")
+    app = create_app(cfg, store, brain, bus)
+    server = uvicorn.Server(uvicorn.Config(app, host=cfg.host, port=cfg.port, log_level="warning",
+                                           timeout_graceful_shutdown=3))
+    # «Выключить Альтрона» из окна чата: без консоли (pythonw, автозапуск) по-другому его не остановить.
+    app.state.on_quit = lambda: setattr(server, "should_exit", True)
+    try:
+        server.run()
+    finally:
+        services.stop()
     print("Альтрон выключен.")
     return 0
 
 
+# ---------- своё окно ----------
+def cmd_app(args: argparse.Namespace) -> int:
+    from . import desktop
+    from .server import create_app
+
+    built = _build(args.home)
+    cfg, store, bus, brain = built
+    _apply_server_args(cfg, args)
+    if _network_needs_token(cfg):
+        return 2
+    ui = str(cfg.get("ui", "auto")).strip().lower()
+    smoke = bool(getattr(args, "smoke_test", False))
+    wants_window = smoke or ui == "window" or (ui == "auto" and (sys.platform == "win32" or getattr(sys, "frozen", False)))
+    if not wants_window:
+        return _serve(cfg, store, bus, brain, no_browser=args.no_browser)
+
+    ok, why = desktop.window_support()
+    if not ok:
+        if why == "webview2":
+            desktop.explain_missing_webview2()
+        else:
+            print("Своё окно недоступно: не установлен пакет pywebview (pip install pywebview). "
+                  "Открываю Альтрона в браузере.", file=sys.stderr)
+        return 1 if smoke else _serve(cfg, store, bus, brain, no_browser=args.no_browser)
+
+    _log_to_file(cfg)
+    services = Services(cfg, store, brain, bus)
+    try:
+        return desktop.run(cfg, store, brain, bus, services=services, create_app=create_app, smoke_test=smoke)
+    except Exception as e:  # noqa: BLE001 — движок окна не запустился (например, нет GTK или Qt в Linux)
+        log.exception("своё окно не открылось")
+        if smoke:
+            print(f"smoke: окно не открылось: {type(e).__name__}: {e}", file=sys.stderr)
+            return 1
+        print(f"Своё окно не открылось ({type(e).__name__}: {e}). Открываю Альтрона в браузере.", file=sys.stderr)
+        bus = EventBus()  # прежняя шина закрыта вместе со службами окна
+        return _serve(cfg, store, bus, Brain(cfg, store, bus), no_browser=args.no_browser)
+
+
+# ---------- терминал ----------
 def cmd_chat(args: argparse.Namespace) -> int:
     cfg, store, bus, brain = _build(args.home)
     loop = ReminderLoop(store, bus)
@@ -145,13 +222,17 @@ def cmd_chat(args: argparse.Namespace) -> int:
         print()
 
 
+# ---------- проверка ----------
 def cmd_doctor(args: argparse.Namespace) -> int:
+    from . import hardware, providers
+
     ok = True
 
-    def line(good: bool, text: str, hint: str = "") -> None:
+    def line(good: bool, text: str, hint: str = "", soft: bool = False) -> None:
+        """soft — не ошибка, а совет: значок ⚠ и «Всё готово» не портит."""
         nonlocal ok
-        ok = ok and good
-        print(("✅ " if good else "❌ ") + text + (f"\n   → {hint}" if hint and not good else ""))
+        ok = ok and (good or soft)
+        print(("✅ " if good else "⚠️ " if soft else "❌ ") + text + (f"\n   → {hint}" if hint and not good else ""))
 
     line(sys.version_info >= (3, 10), f"Python {sys.version.split()[0]}", "нужен Python 3.10 или новее")
     for mod in ("anthropic", "fastapi", "uvicorn", "yaml"):
@@ -170,28 +251,62 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     store = Store(cfg.db_path)
     line(True, f"база: {cfg.db_path} (поиск FTS5: {'да' if store.has_fts else 'нет, будет LIKE'})")
     line(True, f"рабочая папка: {cfg.workspace}")
+
+    # своё окно
+    from . import desktop
+    window_ok, why = desktop.window_support()
+    if sys.platform == "win32":
+        line(window_ok, "своё окно (pywebview + Microsoft Edge WebView2" +
+             (f" {desktop.webview2_version()})" if window_ok else ")"),
+             "установите WebView2: " + desktop.WEBVIEW2_PAGE if why == "webview2" else "pip install pywebview",
+             soft=True)
+    else:
+        line(window_ok, "своё окно: pywebview " + ("есть (нужен ещё GTK или Qt; иначе — браузер)" if window_ok
+                                                  else "не установлен — Альтрон откроется в браузере"),
+             "необязательно: pip install pywebview", soft=True)
+
     brain = Brain(cfg, store)
     ready = [b for b in NAMES if brain.available(b)]
     line(bool(ready), "мозги: " + (", ".join(NAMES[b] for b in ready) or "нет ни одного"),
          "вставьте ключ Claude, Gemini или Grok в окне Альтрона (⚙️ «Мозг и ключи») "
          "или положите его в config/anthropic.key, gemini.key или xai.key; "
-         "или подключите там свою модель в Ollama")
+         f"или подключите там свою модель в Ollama ({providers.OLLAMA_RECOMMENDED})")
+
+    for g in hardware.gpus():
+        line(True, f"видеокарта {g.name}: свободно {hardware.gb(g.free)} из {hardware.gb(g.total)} ГБ видеопамяти")
+    mem = hardware.memory()
+    if mem:
+        line(True, f"оперативная память: свободно {hardware.gb(mem.available)} из {hardware.gb(mem.total)} ГБ")
+
     if brain.available("ollama"):
-        from .providers import ProviderError, ollama_models
-        model = brain.ollama_model()
+        s = brain.ollama_settings()
+        okey = cfg.provider_key("ollama")
         try:
-            models = ollama_models(url=brain.ollama_url(), key=cfg.provider_key("ollama"))
-        except ProviderError as e:
-            line(False, f"Ollama ({brain.ollama_url()})", e.message)
+            version = providers.ollama_version(url=s.url, key=okey)
+            listing = providers.ollama_list(url=s.url, key=okey)
+        except providers.ProviderError as e:
+            line(False, f"Ollama ({s.url})", e.message)
         else:
-            found = model in models or f"{model}:latest" in models
-            line(found, f"Ollama ({brain.ollama_url()}): модель {model}",
-                 f"модели {model} нет в Ollama — скачайте её: ollama pull {model}")
+            new_enough = providers.version_tuple(version) >= providers.OLLAMA_RECOMMENDED_NEEDS
+            line(new_enough, f"Ollama {version} ({s.url})",
+                 "для моделей qwen3.5 нужна Ollama 0.30 или новее — обновите с ollama.com/download", soft=True)
+            names = [m["name"] for m in listing]
+            for model, role in ((s.model, "основная"), (s.smart_model, "для SMART")):
+                if not model:
+                    continue
+                found = providers.has_model(names, model)
+                line(found, f"модель {role}: {model}", f"скачайте её: ollama pull {model} (или кнопкой в ⚙️)")
+                if found and providers.is_local_url(s.url):
+                    fit = brain.ollama_fit(s, model)
+                    line(fit.verdict in ("gpu", "unknown"), f"   {model}: {fit.message}",
+                         "это не ошибка, но ответы будут медленнее", soft=fit.ok)
+            print(f"   режим {s.mode.upper()}, num_ctx {s.num_ctx}, num_predict {s.num_predict}, "
+                  f"temperature {s.temperature}, keep_alive {s.keep_alive}")
     if cfg.get("allow_open_apps", True):
         from .apps import installed_apps
         line(True, f"программы на компьютере: найдено {len(installed_apps())}")
-    with socket.socket() as s:
-        busy = s.connect_ex(("127.0.0.1", cfg.port)) == 0
+    with socket.socket() as s_:
+        busy = s_.connect_ex(("127.0.0.1", cfg.port)) == 0
     line(True, f"порт {cfg.port}: {'занят (возможно, Альтрон уже запущен)' if busy else 'свободен'}")
     if cfg.get("telegram.enabled"):
         line(bool(cfg.telegram_token), "токен Telegram", "положите токен бота в config/telegram.key")
@@ -201,24 +316,28 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
-COMMANDS = {"serve": cmd_serve, "chat": cmd_chat, "doctor": cmd_doctor}
+COMMANDS = {"app": cmd_app, "serve": cmd_serve, "chat": cmd_chat, "doctor": cmd_doctor}
 
 
 def main(argv: list[str] | None = None) -> int:
+    _ensure_streams()
     argv = list(sys.argv[1:] if argv is None else argv)
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--home", help="папка Альтрона (по умолчанию — папка проекта или ALTRON_HOME)")
+    net = argparse.ArgumentParser(add_help=False)
+    net.add_argument("--host")
+    net.add_argument("--port", type=int)
+    net.add_argument("--no-browser", action="store_true", help="не открывать браузер")
     p = argparse.ArgumentParser(prog="altron", description="Альтрон — личный ИИ-помощник")
     p.add_argument("--version", action="version", version=f"altron {__version__}")
     sub = p.add_subparsers(dest="cmd")
-    s = sub.add_parser("serve", parents=[common], help="окно чата с голосом (по умолчанию)")
-    s.add_argument("--host")
-    s.add_argument("--port", type=int)
-    s.add_argument("--no-browser", action="store_true", help="не открывать браузер")
+    a = sub.add_parser("app", parents=[common, net], help="своё окно Альтрона (по умолчанию)")
+    a.add_argument("--smoke-test", action="store_true", help=argparse.SUPPRESS)  # проверка сборки в CI
+    sub.add_parser("serve", parents=[common, net], help="окно чата в браузере")
     sub.add_parser("chat", parents=[common], help="разговор в терминале")
     sub.add_parser("doctor", parents=[common], help="проверить установку")
-    if not any(a in COMMANDS for a in argv) and not any(a in ("-h", "--help", "--version") for a in argv):
-        argv.insert(0, "serve")
+    if not any(a_ in COMMANDS for a_ in argv) and not any(a_ in ("-h", "--help", "--version") for a_ in argv):
+        argv.insert(0, "app")
     args = p.parse_args(argv)
     if args.cmd is None:
         p.print_help()

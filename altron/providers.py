@@ -17,6 +17,7 @@ import socket
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import asdict, dataclass
 from typing import Any, Callable, Iterator
 
 from .tools import BY_NAME, TOOLS, ToolContext, run_tool
@@ -43,11 +44,15 @@ NO_WEB_NOTE = """
 
 
 class ProviderError(Exception):
-    """Мозг не смог ответить. message — понятное хозяину объяснение."""
+    """Мозг не смог ответить. message — понятное хозяину объяснение.
 
-    def __init__(self, message: str):
+    kind — что случилось (для своей модели): memory — не хватило памяти, missing — модели нет,
+    version — нужна новая Ollama, offline — Ollama не отвечает, timeout — слишком долго, other — прочее."""
+
+    def __init__(self, message: str, kind: str = "other"):
         super().__init__(message)
         self.message = message
+        self.kind = kind
 
 
 class HttpError(Exception):
@@ -61,12 +66,12 @@ Request = Callable[[str, str, dict, Any], Any]  # (method, url, headers, body) -
 Stream = Callable[[str, dict, Any], Iterator[dict]]  # (url, headers, body) -> куски ответа (NDJSON)
 
 
-def request_json(method: str, url: str, headers: dict, body: Any = None) -> Any:
+def request_json(method: str, url: str, headers: dict, body: Any = None, timeout: float = TIMEOUT) -> Any:
     data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
     req = urllib.request.Request(url, data=data, method=method, headers={
-        "Content-Type": "application/json", "User-Agent": "Altron/0.3", **headers})
+        "Content-Type": "application/json", "User-Agent": "Altron/2.0", **headers})
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:  # noqa: S310 — адреса только из этого файла
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 — адреса только из этого файла
             return json.loads(resp.read().decode("utf-8") or "null")
     except urllib.error.HTTPError as e:
         raise HttpError(e.code, e.read().decode("utf-8", errors="replace")[:2000]) from None
@@ -76,7 +81,7 @@ def stream_ndjson(url: str, headers: dict, body: Any) -> Iterator[dict]:
     """POST и ответ построчно: каждая строка — JSON (так Ollama отдаёт ответ по мере готовности)."""
     data = json.dumps(body, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(url, data=data, method="POST", headers={
-        "Content-Type": "application/json", "User-Agent": "Altron/0.3", **headers})
+        "Content-Type": "application/json", "User-Agent": "Altron/2.0", **headers})
     try:
         resp = urllib.request.urlopen(req, timeout=OLLAMA_TIMEOUT)  # noqa: S310 — адрес задаёт хозяин
     except urllib.error.HTTPError as e:
@@ -294,7 +299,142 @@ NO_TOOLS_NOTE = """
 
 Сейчас инструменты недоступны: модель их не поддерживает. Ты не можешь ничего запомнить, \
 поставить напоминание, открыть сайт или программу — если хозяин об этом просит, честно скажи, \
-что для этого нужна модель с поддержкой инструментов (например qwen3 или llama3.1)."""
+что для этого нужна модель с поддержкой инструментов (например qwen3.5 или llama3.1)."""
+
+# Рекомендации для RTX 4060 (8 ГБ видеопамяти) и 16 ГБ оперативной: 4B целиком помещается
+# в видеокарту и отвечает быстро; 9B — необязательная, для сложных вопросов, целиком в 8 ГБ
+# не помещается (часть слоёв уходит на процессор). Обеим нужна Ollama 0.30 или новее.
+OLLAMA_RECOMMENDED = "qwen3.5:4b-q4_K_M"
+OLLAMA_SMART_RECOMMENDED = "qwen3.5:9b-q4_K_M"
+OLLAMA_RECOMMENDED_NEEDS = (0, 30, 0)
+# Сколько они весят (модель и визуальная часть) — чтобы оценить память ещё до скачивания.
+RECOMMENDED_SIZES = {OLLAMA_RECOMMENDED: int(3.10 * 2**30), OLLAMA_SMART_RECOMMENDED: int(6.10 * 2**30)}
+THINK_SINCE = (0, 9, 0)    # с этой версии Ollama понимает параметр think
+PROBE_TIMEOUT = 5          # проверка версии и модели не должна задерживать ответ
+MODES = ("fast", "smart")  # FAST — без размышлений; SMART — с размышлениями и моделью побольше
+_MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-/:]{0,199}$")
+_DURATION = re.compile(r"^(\d+(\.\d+)?(ns|us|µs|ms|s|m|h))+$")
+
+# Числовые параметры модели: (тип, минимум, максимум). Значения по умолчанию — в OllamaSettings.
+OLLAMA_PARAMS: dict[str, tuple[type, float, float]] = {
+    "num_ctx": (int, 512, 262_144),
+    "num_predict": (int, -1, 32_768),        # -1 — без ограничения
+    "num_predict_smart": (int, -1, 32_768),  # в SMART размышления тоже считаются в лимит
+    "temperature": (float, 0.0, 2.0),
+    "top_p": (float, 0.0, 1.0),              # пусто — значение модели
+}
+
+
+def keep_alive_value(value: Any) -> int | str:
+    """Сколько держать модель в памяти после ответа: «10m», «1h», «30s», число секунд, -1 — всегда, 0 — сразу выгрузить."""
+    s = str(value).strip().lower().replace(" ", "")
+    if re.fullmatch(r"-?\d+", s):
+        return int(s)
+    if _DURATION.fullmatch(s):
+        return s
+    raise ValueError("keep_alive: длительность вроде 10m, 1h, 30s или число секунд (-1 — держать всегда, 0 — выгружать сразу)")
+
+
+def parse_ollama_param(name: str, value: Any) -> Any:
+    """Проверить параметр своей модели (из окна, config.yaml или базы). Ошибка — ValueError с понятным текстом."""
+    if name == "keep_alive":
+        return keep_alive_value(value)
+    if name == "mode":
+        v = str(value or "").strip().lower()
+        if v not in MODES:
+            raise ValueError("mode: fast или smart")
+        return v
+    if name == "smart_model":
+        v = str(value or "").strip()
+        if v and not _MODEL_NAME.match(v):
+            raise ValueError("smart_model: это не похоже на название модели")
+        return v
+    if name not in OLLAMA_PARAMS:
+        raise ValueError(f"неизвестный параметр {name}")
+    typ, lo, hi = OLLAMA_PARAMS[name]
+    if value is None or (isinstance(value, str) and not value.strip()):
+        if name == "top_p":
+            return None
+        raise ValueError(f"{name}: нужно число")
+    if isinstance(value, bool):
+        raise ValueError(f"{name}: нужно число")
+    try:
+        num = float(str(value).strip().replace(",", "."))
+    except ValueError:
+        raise ValueError(f"{name}: нужно число") from None
+    if typ is int and not num.is_integer():
+        raise ValueError(f"{name}: нужно целое число")
+    if not lo <= num <= hi:
+        raise ValueError(f"{name}: от {lo:g} до {hi:g}")
+    if name.startswith("num_predict") and num == 0:
+        raise ValueError(f"{name}: 0 — модель ничего не скажет; -1 — без ограничения")
+    return int(num) if typ is int else round(num, 3)
+
+
+@dataclass
+class OllamaSettings:
+    """Настройки своей модели. Начальные значения подобраны под RTX 4060 8 ГБ и 16 ГБ памяти."""
+    url: str = OLLAMA_URL
+    model: str = ""
+    smart_model: str = ""          # необязательная модель побольше для режима SMART
+    mode: str = "fast"
+    num_ctx: int = 4096
+    num_predict: int = 400
+    num_predict_smart: int = 2048
+    temperature: float = 0.3
+    top_p: float | None = None
+    keep_alive: int | str = "10m"
+    warmup: bool = True            # загрузить модель в память при запуске Альтрона
+    unload_on_exit: bool = True    # освободить видеопамять при выходе
+
+    @property
+    def smart(self) -> bool:
+        return self.mode == "smart"
+
+    def options(self, smart: bool | None = None) -> dict:
+        smart = self.smart if smart is None else smart
+        opts: dict[str, Any] = {"num_ctx": self.num_ctx,
+                                "num_predict": self.num_predict_smart if smart else self.num_predict,
+                                "temperature": self.temperature}
+        if self.top_p is not None:
+            opts["top_p"] = self.top_p
+        return opts
+
+    def history_chars(self, smart: bool | None = None) -> int:
+        """Сколько символов прошлого разговора отдать модели. Подсказка и описания инструментов
+        занимают около 2800 токенов, ещё нужно место под ответ; кириллица — примерно 2,5 символа на токен."""
+        predict = self.options(smart)["num_predict"]
+        predict = self.num_ctx // 4 if predict < 0 else predict
+        return max(1200, int((self.num_ctx - predict - 2800) * 2.5))
+
+    def public(self) -> dict:
+        return asdict(self)
+
+
+def version_tuple(version: str | None) -> tuple[int, int, int]:
+    m = re.match(r"\s*v?(\d+)\.(\d+)(?:\.(\d+))?", version or "")
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)) if m else (0, 0, 0)
+
+
+def think_param(version: str | None, capabilities: set[str] | None, want: bool) -> bool | None:
+    """think отправляем, только если и Ollama, и модель его понимают; иначе None — не отправлять."""
+    if not version or capabilities is None or "thinking" not in capabilities:
+        return None
+    if version_tuple(version) < THINK_SINCE:
+        return None
+    return want
+
+
+def same_model(a: str, b: str) -> bool:
+    """«qwen3» и «qwen3:latest» — одна и та же модель."""
+    def norm(n: str) -> str:
+        n = n.strip()
+        return n if ":" in n.split("/")[-1] else n + ":latest"
+    return bool(a and b) and norm(a) == norm(b)
+
+
+def has_model(names: list[str], model: str) -> bool:
+    return any(same_model(n, model) for n in names)
 
 
 def ollama_base(url: str | None) -> str:
@@ -312,8 +452,17 @@ def ollama_base(url: str | None) -> str:
     return url
 
 
+def is_local_url(url: str) -> bool:
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
 def _ollama_headers(key: str) -> dict:
     return {"Authorization": f"Bearer {key}"} if key else {}
+
+
+_MEMORY_HINTS = ("out of memory", "memory", "cudamalloc", "cuda error", "unable to allocate", "failed to allocate",
+                 "insufficient")
 
 
 def explain_ollama(base: str, model: str, e: Exception) -> ProviderError:
@@ -323,35 +472,126 @@ def explain_ollama(base: str, model: str, e: Exception) -> ProviderError:
     if isinstance(e, HttpError):
         msg = _api_message(e.body)
         low = msg.lower()
+        if "newer version" in low or e.status == 412:
+            return ProviderError(f"Модели «{model}» нужна более новая Ollama. Обнови Ollama с ollama.com/download "
+                                 "и повтори.", "version")
         if e.status == 404 and "not found" in low:
-            return ProviderError(f"Модели «{model}» нет в Ollama. Скачай её командой: ollama pull {model}")
+            return ProviderError(f"Модели «{model}» нет в Ollama. Скачай её командой: ollama pull {model}", "missing")
         if e.status in (401, 403):
             return ProviderError(f"Ollama по адресу {base} просит ключ. Вставь его в ⚙️ «Мозг и ключи». ({msg})")
-        if "memory" in low or "out of memory" in low:
-            return ProviderError(f"Модели «{model}» не хватает памяти компьютера — выбери модель поменьше. ({msg})")
+        if "runner process has terminated" in low or "runner process no longer running" in low:
+            return ProviderError(f"Модель «{model}» аварийно остановилась — чаще всего от нехватки видеопамяти. "
+                                 "Закрой игры и тяжёлые программы, уменьши num_ctx в ⚙️ или выбери модель поменьше. "
+                                 f"({msg})", "memory")
+        if any(h in low for h in _MEMORY_HINTS):
+            return ProviderError(f"Модели «{model}» не хватило памяти (видеокарты или оперативной). Закрой игры "
+                                 "и тяжёлые программы, уменьши num_ctx в ⚙️ или выбери модель поменьше, "
+                                 f"например {OLLAMA_RECOMMENDED}. ({msg})", "memory")
         return ProviderError(f"Ollama не смогла ответить ({e.status}): {msg}")
     if isinstance(e, (socket.timeout, TimeoutError)):
         return ProviderError(f"Модель «{model}» слишком долго не отвечает. Возьми модель поменьше "
-                             "или подожди, пока она загрузится, и повтори.")
+                             "или подожди, пока она загрузится, и повтори.", "timeout")
     if isinstance(e, (urllib.error.URLError, ConnectionError)):
         return ProviderError(f"Ollama не отвечает по адресу {base}. Запусти Ollama (на Windows и Mac — "
-                             "программа Ollama, в Linux — команда «ollama serve») и проверь адрес в ⚙️.")
+                             "программа Ollama, в Linux — команда «ollama serve») и проверь адрес в ⚙️.", "offline")
     if isinstance(e, ValueError):
         return ProviderError(f"По адресу {base} отвечает что-то, но не Ollama. Проверь адрес в ⚙️.")
     return ProviderError(f"Ollama: непонятный ответ ({type(e).__name__}: {e})")
 
 
-def ollama_models(*, url: str, key: str = "", request: Request = request_json) -> list[str]:
-    """Модели, скачанные в Ollama (ollama list)."""
-    base = ollama_base(url)
+def _ollama_get(base: str, path: str, key: str, request: Request, body: Any = None, method: str = "GET",
+                model: str = "", timeout: float | None = None) -> Any:
+    kw = {"timeout": timeout} if timeout else {}
     try:
-        data = request("GET", f"{base}/api/tags", _ollama_headers(key), None)
+        return request(method, f"{base}{path}", _ollama_headers(key), body, **kw)
     except Exception as e:  # noqa: BLE001
-        raise explain_ollama(base, "", e) from None
+        raise explain_ollama(base, model, e) from None
+
+
+def ollama_list(*, url: str, key: str = "", request: Request = request_json) -> list[dict]:
+    """Скачанные модели с размерами (ollama list): [{"name", "size", "details"}]."""
+    base = ollama_base(url)
+    data = _ollama_get(base, "/api/tags", key, request)
     if not isinstance(data, dict) or not isinstance(data.get("models"), list):
         raise ProviderError(f"По адресу {base} отвечает что-то, но не Ollama. Проверь адрес.")
-    names = [str(m.get("name") or m.get("model") or "") for m in data["models"] if isinstance(m, dict)]
-    return sorted(n for n in names if n)
+    out = []
+    for m in data["models"]:
+        if isinstance(m, dict) and (m.get("name") or m.get("model")):
+            out.append({"name": str(m.get("name") or m.get("model")), "size": int(m.get("size") or 0),
+                        "details": m.get("details") if isinstance(m.get("details"), dict) else {}})
+    return sorted(out, key=lambda m: m["name"])
+
+
+def ollama_models(*, url: str, key: str = "", request: Request = request_json) -> list[str]:
+    """Названия скачанных в Ollama моделей."""
+    return [m["name"] for m in ollama_list(url=url, key=key, request=request)]
+
+
+def ollama_version(*, url: str, key: str = "", request: Request = request_json) -> str:
+    base = ollama_base(url)
+    data = _ollama_get(base, "/api/version", key, request, timeout=PROBE_TIMEOUT)
+    if not isinstance(data, dict) or not data.get("version"):
+        raise ProviderError(f"По адресу {base} отвечает что-то, но не Ollama. Проверь адрес.")
+    return str(data["version"])
+
+
+def ollama_capabilities(*, url: str, model: str, key: str = "", request: Request = request_json) -> set[str] | None:
+    """Что умеет модель (tools, thinking, vision…). None — Ollama старая и не говорит."""
+    base = ollama_base(url)
+    data = _ollama_get(base, "/api/show", key, request, {"model": model}, "POST", model, timeout=PROBE_TIMEOUT)
+    caps = data.get("capabilities") if isinstance(data, dict) else None
+    return {str(c) for c in caps} if isinstance(caps, list) else None
+
+
+def ollama_ps(*, url: str, key: str = "", request: Request = request_json) -> list[dict]:
+    """Модели, которые сейчас в памяти: размер, сколько из него в видеокарте, до какого времени держать."""
+    base = ollama_base(url)
+    data = _ollama_get(base, "/api/ps", key, request, timeout=PROBE_TIMEOUT)
+    models = data.get("models") if isinstance(data, dict) else None
+    out = []
+    for m in models if isinstance(models, list) else []:
+        if isinstance(m, dict):
+            size, vram = int(m.get("size") or 0), int(m.get("size_vram") or 0)
+            out.append({"name": str(m.get("name") or m.get("model") or ""), "size": size, "size_vram": vram,
+                        "gpu_percent": round(100 * vram / size) if size else 0,
+                        "expires_at": m.get("expires_at"), "context_length": m.get("context_length")})
+    return out
+
+
+def ollama_load(*, url: str, model: str, key: str = "", keep_alive: int | str = "10m",
+                request: Request = request_json) -> None:
+    """Загрузить модель в память заранее, чтобы первый ответ не ждал загрузки."""
+    base = ollama_base(url)
+    _ollama_get(base, "/api/generate", key, request, {"model": model, "keep_alive": keep_alive, "stream": False},
+                "POST", model)
+
+
+def ollama_unload(*, url: str, model: str, key: str = "", request: Request = request_json) -> None:
+    """Выгрузить модель из памяти (освободить видеокарту)."""
+    base = ollama_base(url)
+    _ollama_get(base, "/api/generate", key, request, {"model": model, "keep_alive": 0, "stream": False},
+                "POST", model, timeout=PROBE_TIMEOUT)
+
+
+def ollama_pull(*, url: str, model: str, key: str = "", stream: Stream = stream_ndjson) -> Iterator[dict]:
+    """Скачать модель (только по явной просьбе хозяина). Отдаёт ход загрузки: status, total, completed."""
+    base = ollama_base(url)
+    model = model.strip()
+    if not _MODEL_NAME.match(model):
+        raise ProviderError("Это не похоже на название модели, например qwen3.5:4b-q4_K_M.")
+    try:
+        for chunk in stream(f"{base}/api/pull", _ollama_headers(key), {"model": model, "stream": True}):
+            if not isinstance(chunk, dict):
+                continue
+            if chunk.get("error"):
+                raise HttpError(500, json.dumps({"error": chunk["error"]}, ensure_ascii=False))
+            yield chunk
+    except Exception as e:  # noqa: BLE001
+        err = explain_ollama(base, model, e)
+        if isinstance(e, HttpError) and "file does not exist" in e.body:
+            err = ProviderError(f"Модели «{model}» нет в библиотеке Ollama. Проверь название на ollama.com/search.",
+                                "missing")
+        raise err from None
 
 
 class ThinkFilter:
@@ -406,25 +646,36 @@ def _tool_args(raw: Any) -> Any:
 
 
 def ollama_turn(*, url: str, model: str, key: str, system: str, transcript: list[dict], tctx: ToolContext,
-                num_ctx: int = 8192, stream: Stream = stream_ndjson) -> Iterator[dict]:
-    """Ход разговора своей моделью в Ollama (/api/chat, ответ потоком)."""
+                num_ctx: int = 4096, options: dict | None = None, keep_alive: int | str | None = None,
+                think: bool | None = None, stream: Stream = stream_ndjson) -> Iterator[dict]:
+    """Ход разговора своей моделью в Ollama (/api/chat, ответ потоком).
+
+    options — параметры модели (num_predict, temperature…), keep_alive — сколько держать модель
+    в памяти, think — включить или выключить размышления (None — не отправлять: модель или Ollama не умеют)."""
     base = ollama_base(url)
     if not model:
-        raise ProviderError("Не выбрана модель Ollama. Открой ⚙️ «Мозг и ключи» и подключи её.")
+        raise ProviderError("Не выбрана модель Ollama. Открой ⚙️ «Мозг и ключи» и подключи её.", "missing")
     messages: list[dict] = [{"role": "system", "content": system + NO_WEB_NOTE}]
     messages += [{"role": m["role"], "content": m["text"]} for m in transcript]
     headers = _ollama_headers(key)
     use_tools = True
+    use_think = think
     steps = 0
     while steps < MAX_STEPS:
         steps += 1
         body: dict[str, Any] = {"model": model, "messages": messages, "stream": True,
-                                "options": {"num_ctx": int(num_ctx)}}
+                                "options": {"num_ctx": int(num_ctx), **(options or {})}}
+        if keep_alive is not None:
+            body["keep_alive"] = keep_alive
+        if use_think is not None:
+            body["think"] = use_think
         if use_tools:
             body["tools"] = openai_tools()
-        think = ThinkFilter()
+        think_filter = ThinkFilter()
         text_parts: list[str] = []
+        thinking: list[str] = []
         calls: list[dict] = []
+        done_reason = ""
         try:
             for chunk in stream(f"{base}/api/chat", headers, body):
                 if not isinstance(chunk, dict):
@@ -432,13 +683,24 @@ def ollama_turn(*, url: str, model: str, key: str, system: str, transcript: list
                 if chunk.get("error"):
                     raise HttpError(500, json.dumps({"error": chunk["error"]}, ensure_ascii=False))
                 msg = chunk.get("message") or {}
-                piece = think.feed(msg.get("content") or "")
+                if msg.get("thinking"):
+                    if use_think and not thinking and not text_parts:
+                        yield {"type": "tool", "name": "notice", "label": "Размышляю"}
+                    thinking.append(str(msg["thinking"]))
+                piece = think_filter.feed(msg.get("content") or "")
                 if piece and (text_parts or piece.strip()):
                     text_parts.append(piece)
                     yield {"type": "text", "text": piece}
                 calls += [c for c in (msg.get("tool_calls") or []) if isinstance(c, dict)]
+                if chunk.get("done"):
+                    done_reason = str(chunk.get("done_reason") or "")
         except HttpError as e:
-            if use_tools and e.status == 400 and "does not support tools" in e.body and not text_parts:
+            nothing_yet = not text_parts
+            if use_think is not None and e.status == 400 and "does not support thinking" in e.body and nothing_yet:
+                use_think = None  # модель не умеет размышлять — спрашиваем без think
+                steps -= 1
+                continue
+            if use_tools and e.status == 400 and "does not support tools" in e.body and nothing_yet:
                 # Модель без инструментов: отвечает как может, просто разговором.
                 use_tools = False
                 steps -= 1
@@ -448,16 +710,25 @@ def ollama_turn(*, url: str, model: str, key: str, system: str, transcript: list
             raise explain_ollama(base, model, e) from None
         except Exception as e:  # noqa: BLE001
             raise explain_ollama(base, model, e) from None
-        tail = think.flush()
+        tail = think_filter.flush()
         if tail and (text_parts or tail.strip()):
             text_parts.append(tail)
             yield {"type": "text", "text": tail}
         text = "".join(text_parts)
+        if done_reason == "length":
+            yield {"type": "tool", "name": "notice",
+                   "label": "Ответ упёрся в лимит длины (num_predict) — его можно увеличить в ⚙️"}
         if not calls:
             if not text.strip():
+                if done_reason == "length" and thinking:
+                    raise ProviderError(f"Модель «{model}» так долго размышляла, что не успела ответить: увеличь "
+                                        "num_predict для SMART в ⚙️ или спроси в режиме FAST.")
                 raise ProviderError(f"Модель «{model}» ничего не ответила. Повтори или выбери другую модель.")
             return
-        messages.append({"role": "assistant", "content": text, "tool_calls": calls})
+        assistant: dict[str, Any] = {"role": "assistant", "content": text, "tool_calls": calls}
+        if thinking:
+            assistant["thinking"] = "".join(thinking)
+        messages.append(assistant)
         for call in calls:
             fn = call.get("function") or {}
             name = str(fn.get("name", ""))

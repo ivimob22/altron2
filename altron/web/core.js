@@ -57,7 +57,7 @@
       const css = this.host.clientWidth || 40;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const px = Math.round(css * dpr);
-      if (this.canvas.width !== px) {
+      if (this.canvas.width !== px || this.canvas.height !== px) {  // холст по умолчанию 300×150: при 300 px ядро сплющивалось
         this.canvas.width = this.canvas.height = px;
         this.small = css < 90;
         this.points = sphere(this.small ? 70 : 260);

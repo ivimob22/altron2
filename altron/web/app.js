@@ -12,6 +12,8 @@
     profileView: $("profileView"), reminderList: $("reminderList"), factList: $("factList"),
     assistantName: $("assistantName"), settingsDialog: $("settingsDialog"), openSettings: $("openSettings"),
     brainSelect: $("brainSelect"), providerList: $("providerList"), offline: $("offline"), ollamaBox: $("ollamaBox"),
+    modeToggle: $("modeToggle"), voiceBanner: $("voiceBanner"), appFoot: $("appFoot"), appVersion: $("appVersion"),
+    quitApp: $("quitApp"),
   };
   const BRAIN_NAMES = { claude: "Claude", gemini: "Gemini", grok: "Grok", ollama: "Ollama" };
   const core = window.AltronCore || { attach() {}, setState() {}, kick() {} };
@@ -26,13 +28,72 @@
     followUntil: 0,
     pendingFollow: false,
     voice: { wake_words: ["альтрон"], follow_up_seconds: 8, lang: "ru-RU" },
+    // Своё окно Альтрона (pywebview) — не браузер: ссылки, масштаб и голос там работают чуть иначе.
+    desktop: !!window.pywebview,
+    modelLoading: "",
+    ollama: null,
   };
+
+  // ---------- своё окно (Windows: WebView2) ----------
+  const desktopApi = () => (window.pywebview && window.pywebview.api) || null;
+  window.addEventListener("pywebviewready", () => { state.desktop = true; document.documentElement.classList.add("desktop"); });
+  if (state.desktop) document.documentElement.classList.add("desktop");
+
+  // Чужие ссылки — в обычный браузер, а не внутрь окна Альтрона.
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest && e.target.closest("a[href]");
+    if (!a || !state.desktop) return;
+    let url;
+    try { url = new URL(a.href, location.href); } catch { return; }
+    if (url.origin === location.origin || !/^https?:$/.test(url.protocol)) return;
+    const api = desktopApi();
+    if (api && api.open_external) { e.preventDefault(); api.open_external(url.href); }
+  });
+
+  // Масштаб окна: Ctrl+плюс, Ctrl+минус, Ctrl+0 (в браузере этим занимается сам браузер).
+  const ZOOMS = [0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
+  function applyZoom(z) {
+    document.documentElement.style.zoom = z === 1 ? "" : String(z);
+    localStorage.setItem("altron.zoom", String(z));
+    if (core.refresh) core.refresh();
+  }
+  if (state.desktop) applyZoom(parseFloat(localStorage.getItem("altron.zoom")) || 1);
+  document.addEventListener("keydown", (e) => {
+    if (!state.desktop || !(e.ctrlKey || e.metaKey)) return;
+    const cur = parseFloat(localStorage.getItem("altron.zoom")) || 1;
+    let i = ZOOMS.findIndex((z) => z >= cur - 0.001);
+    if (i < 0) i = ZOOMS.indexOf(1);
+    if (e.key === "+" || e.key === "=") applyZoom(ZOOMS[Math.min(i + 1, ZOOMS.length - 1)]);
+    else if (e.key === "-" || e.key === "_") applyZoom(ZOOMS[Math.max(i - 1, 0)]);
+    else if (e.key === "0") applyZoom(1);
+    else return;
+    e.preventDefault();
+  });
 
   // ---------- сервер ----------
   async function api(path, opts = {}) {
     const res = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
     if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
     return res.json();
+  }
+
+  // Поток событий (SSE) из ответа fetch: ответ модели, ход скачивания модели.
+  async function readSSE(res, onEvent) {
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let cut;
+      while ((cut = buf.indexOf("\n\n")) >= 0) {
+        const raw = buf.slice(0, cut);
+        buf = buf.slice(cut + 2);
+        const data = raw.split("\n").filter((l) => l.startsWith("data: ")).map((l) => l.slice(6)).join("\n");
+        if (data) onEvent(JSON.parse(data));
+      }
+    }
   }
 
   // ---------- безопасный markdown ----------
@@ -143,7 +204,8 @@
   function setOrb(s) {
     for (const o of document.querySelectorAll(".orb")) o.dataset.state = s;
     core.setState(s);
-    els.stateText.textContent = { idle: state.micOn ? "жду слова «Альтрон»" : "готов", listening: "слушаю", thinking: "думаю…", speaking: "говорю" }[s] || s;
+    const idle = state.modelLoading ? "загружаю модель…" : state.micOn ? "жду слова «Альтрон»" : "готов";
+    els.stateText.textContent = { idle, listening: "слушаю", thinking: "думаю…", speaking: "говорю" }[s] || s;
   }
 
   function refreshOrb() {
@@ -216,20 +278,7 @@
         body: JSON.stringify({ text, chat_id: state.chatId, voice: viaVoice }),
       });
       if (!res.ok || !res.body) throw new Error(`сервер ответил ${res.status}`);
-      const reader = res.body.getReader();
-      const dec = new TextDecoder();
-      let buf = "";
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buf += dec.decode(value, { stream: true });
-        let cut;
-        while ((cut = buf.indexOf("\n\n")) >= 0) {
-          const raw = buf.slice(0, cut);
-          buf = buf.slice(cut + 2);
-          const data = raw.split("\n").filter((l) => l.startsWith("data: ")).map((l) => l.slice(6)).join("\n");
-          if (!data) continue;
-          const ev = JSON.parse(data);
+      await readSSE(res, (ev) => {
           if (ev.type === "chat") {
             if (state.chatId !== ev.id) { state.chatId = ev.id; localStorage.setItem("altron.chat", ev.id); }
           } else if (ev.type === "text") {
@@ -251,10 +300,9 @@
             ans.wrap.insertBefore(errorBox(ev.message), ans.meta);
             if (speaker && !full) speaker.push("Не получилось. " + ev.message);
           }
-        }
-      }
+      });
     } catch (err) {
-      ans.wrap.insertBefore(errorBox("Альтрон не отвечает: похоже, чёрное окно Altron закрыто. " +
+      ans.wrap.insertBefore(errorBox("Альтрон не отвечает: похоже, он выключен. " +
         "Запусти Altron.exe снова и повтори сообщение."), ans.meta);
       els.offline.hidden = false;
     } finally {
@@ -396,8 +444,32 @@
     }
   }
 
+  // В своём окне (WebView2) браузерное распознавание речи Microsoft не поддерживает — тогда
+  // предлагаем тот же Альтрон в Edge или Chrome: память, разговоры и настройки там общие.
+  function voiceFallback(reason) {
+    if (!state.desktop) return false;
+    els.voiceBanner.innerHTML = "";
+    const text = document.createElement("div");
+    text.textContent = `🎙 ${reason} Говорить голосом можно в браузере Edge или Chrome — там тот же Альтрон, с той же памятью и разговорами.`;
+    const row = document.createElement("div");
+    row.className = "key-row";
+    const open = document.createElement("button");
+    open.type = "button"; open.className = "btn primary"; open.textContent = "Открыть голосовой режим в браузере";
+    open.addEventListener("click", () => { const a = desktopApi(); if (a) a.open_in_browser(); els.voiceBanner.hidden = true; });
+    const close = document.createElement("button");
+    close.type = "button"; close.className = "btn ghost"; close.textContent = "Закрыть";
+    close.addEventListener("click", () => { els.voiceBanner.hidden = true; });
+    row.append(open, close);
+    els.voiceBanner.append(text, row);
+    els.voiceBanner.hidden = false;
+    return true;
+  }
+
+  const NO_SR = "Этот браузер не умеет распознавать речь. Откройте Альтрона в Chrome, Edge или Safari.";
+  const SR_BROKEN = ["network", "service-not-allowed", "not-allowed", "language-not-supported", "audio-capture"];
+
   function startListening() {
-    if (!SR) { toast("Этот браузер не умеет распознавать речь. Откройте Альтрона в Chrome, Edge или Safari."); return false; }
+    if (!SR) { if (!voiceFallback("В этом окне нет распознавания речи.")) toast(NO_SR); return false; }
     rec = new SR();
     rec.lang = state.voice.lang || "ru-RU";
     rec.continuous = true;
@@ -411,14 +483,23 @@
       }
       if (interim) { els.interim.textContent = "🎙 " + interim; core.kick(0.15); }
     };
+    let heardAudio = false;
+    rec.onaudiostart = () => { heardAudio = true; };
     rec.onerror = (e) => {
-      if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+      if (state.desktop && SR_BROKEN.includes(e.error)) {
+        voiceFallback("Распознавание речи в окне не работает или нет доступа к микрофону.");
+        setMic(false);
+      } else if (e.error === "not-allowed" || e.error === "service-not-allowed") {
         toast("Нет доступа к микрофону. Разрешите его в настройках браузера.");
         setMic(false);
       }
     };
     rec.onend = () => { if (state.micOn && !recPaused) setTimeout(() => { try { rec && rec.start(); } catch {} }, 300); };
     try { rec.start(); } catch {}
+    if (state.desktop) {
+      // Молчит и не сообщает об ошибке — значит, распознавание в окне не заработало.
+      setTimeout(() => { if (state.micOn && !heardAudio && !recPaused) { voiceFallback("Микрофон в окне не включился."); setMic(false); } }, 6000);
+    }
     return true;
   }
 
@@ -446,7 +527,7 @@
   }
 
   function pushToTalk() {
-    if (!SR) { toast("Этот браузер не умеет распознавать речь. Откройте Альтрона в Chrome, Edge или Safari."); return; }
+    if (!SR) { if (!voiceFallback("В этом окне нет распознавания речи.")) toast(NO_SR); return; }
     if (ptt) { try { ptt.stop(); } catch {} return; }
     stopSpeaking();
     pauseListening();
@@ -460,6 +541,7 @@
       if (r.isFinal) { els.interim.textContent = ""; send(r[0].transcript, true); }
       else { els.interim.textContent = "🎙 " + r[0].transcript; core.kick(0.15); }
     };
+    ptt.onerror = (e) => { if (state.desktop && SR_BROKEN.includes(e.error)) voiceFallback("Распознавание речи в окне не работает или нет доступа к микрофону."); };
     ptt.onend = () => { ptt = null; els.pushToTalk.classList.remove("recording"); els.interim.textContent = ""; resumeListening(); refreshOrb(); };
     try { ptt.start(); } catch { ptt = null; }
   }
@@ -490,6 +572,7 @@
     es.onmessage = (m) => {
       let ev;
       try { ev = JSON.parse(m.data); } catch { return; }
+      if (ev.type === "ollama") { onOllamaState(ev); return; }
       if (ev.type !== "reminder") return;
       toast(ev.message);
       say("Напоминаю: " + ev.text);
@@ -497,6 +580,39 @@
         new Notification("Альтрон", { body: ev.message, icon: "/static/icon.svg" });
       }
     };
+  }
+
+  // Своя модель: проверка, загрузка в память, готовность — в строке состояния и всплывающих сообщениях.
+  function onOllamaState(ev) {
+    const was = state.modelLoading;
+    state.modelLoading = ev.state === "checking" || ev.state === "loading" ? (ev.message || "загружаю модель…") : "";
+    if (ev.state === "ready" && was) toast(ev.message || "Модель готова.");
+    else if (["missing", "offline", "error"].includes(ev.state) && ev.message) toast(ev.message);
+    refreshOrb();
+  }
+
+  // ---------- режим своей модели: FAST / SMART ----------
+  function showMode(p) {
+    state.ollama = p || null;
+    const on = !!(p && p.key && p.first);
+    els.modeToggle.hidden = !on;
+    if (!on) return;
+    const smart = (p.settings && p.settings.mode) === "smart";
+    const sm = p.settings && p.settings.smart_model;
+    els.modeToggle.textContent = smart ? "🧠 SMART" : "⚡ FAST";
+    els.modeToggle.setAttribute("aria-pressed", String(smart));
+    els.modeToggle.title = smart
+      ? `SMART: модель размышляет перед ответом${sm ? ` (${sm})` : ""} — вдумчивее, но медленнее. Нажми — FAST.`
+      : "FAST: быстрые ответы без размышлений. Нажми — SMART.";
+  }
+
+  async function setMode(mode) {
+    const r = await postJSON("/api/ollama/settings", { mode });
+    const p = (r.providers || []).find((x) => x.id === "ollama");
+    showMode(p);
+    for (const radio of document.querySelectorAll("#ollamaBox [name=mode]")) radio.checked = radio.value === mode;
+    toast(mode === "smart" ? "SMART: модель будет размышлять — ответы вдумчивее, но медленнее." : "FAST: быстрые ответы без размышлений.");
+    return p;
   }
 
   // ---------- память ----------
@@ -593,6 +709,16 @@
     return data;
   }
 
+  const GB = (n) => (n / 2 ** 30).toFixed(1).replace(".", ",");
+  const PARAMS = [
+    ["num_ctx", "Контекст (num_ctx)", "сколько токенов модель держит в голове; больше — помнит дольше, но ест видеопамять"],
+    ["num_predict", "Длина ответа FAST", "предел в токенах; -1 — без предела"],
+    ["num_predict_smart", "Длина ответа SMART", "размышления тоже считаются в этот предел"],
+    ["temperature", "Температура", "0 — строго и одинаково, 1 — свободнее"],
+    ["top_p", "top_p", "пусто — значение самой модели"],
+    ["keep_alive", "Держать в памяти", "после ответа: 10m, 1h, 30s; -1 — всегда, 0 — сразу выгружать"],
+  ];
+
   function renderOllama(p) {
     els.ollamaBox.innerHTML = "";
     if (!p) return;
@@ -603,19 +729,38 @@
       <div class="how">Нейросеть работает прямо на твоём компьютере: бесплатно, без ключей и без интернета.
         <ol>
           <li>Установи Ollama: <a href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">ollama.com/download</a>.</li>
-          <li>Скачай модель: <code>ollama pull qwen3</code> — или создай свою: <code>ollama create altron -f Modelfile</code>.</li>
+          <li>Скачай модель кнопкой ниже или командой <code></code>.</li>
           <li>Нажми «Найти модели», выбери свою и «Подключить».</li>
         </ol></div>
+      <div class="recommend"></div>
       <div class="key-row"><input name="url" autocomplete="off" spellcheck="false" aria-label="Адрес Ollama">
         <button class="btn" type="button" data-act="find">Найти модели</button></div>
       <div class="key-row"><select name="model" aria-label="Модель Ollama"></select>
         <button class="btn primary" type="submit">Подключить</button></div>
+      <div class="ollama-extra" hidden>
+        <div class="mode-row" role="radiogroup" aria-label="Режим">
+          <label class="mode-opt"><input type="radio" name="mode" value="fast"><span><b>⚡ FAST</b><br><span class="muted small">быстро, без размышлений</span></span></label>
+          <label class="mode-opt"><input type="radio" name="mode" value="smart"><span><b>🧠 SMART</b><br><span class="muted small">размышляет, вдумчивее и медленнее</span></span></label>
+        </div>
+        <label class="field"><span class="small muted">Модель для SMART (необязательно — побольше, для сложных вопросов)</span>
+          <select name="smart" aria-label="Модель для SMART"></select></label>
+        <div class="fit small muted"></div>
+        <details class="params"><summary>Параметры модели</summary>
+          <div class="param-grid"></div>
+          <div class="key-row"><button class="btn" type="button" data-act="save">Сохранить параметры</button></div>
+        </details>
+        <div class="ollama-status small muted"></div>
+        <div class="key-row"><button class="btn" type="button" data-act="load">Загрузить в память</button>
+          <button class="btn ghost" type="button" data-act="unload">Выгрузить из памяти</button></div>
+      </div>
       <details><summary>Ollama на другом сервере просит ключ</summary>
         <div class="key-row"><input name="key" type="password" autocomplete="off" aria-label="Ключ Ollama"></div></details>
       <div class="how small">Чтобы Альтрон на своей модели ставил напоминания, запоминал и открывал сайты и программы,
-        модель должна уметь инструменты (tools): подойдут qwen3, llama3.1, qwen2.5, mistral-nemo, gpt-oss.
+        модель должна уметь инструменты (tools): подойдут qwen3.5, qwen3, llama3.1, mistral-nemo, gpt-oss.
         Модель без инструментов тоже ответит, но только разговором.</div>
       <div class="key-msg"></div>`;
+    const settings = p.settings || {};
+    box.querySelector("ol code").textContent = `ollama pull ${p.recommended || "qwen3.5:4b-q4_K_M"}`;
     const status = box.querySelector(".status");
     status.textContent = p.key ? "✅ подключена" : "не подключена";
     status.classList.toggle("on", p.key);
@@ -625,38 +770,207 @@
     url.placeholder = "http://127.0.0.1:11434";
     const key = box.querySelector("[name=key]");
     key.placeholder = p.saved_key ? "ключ сохранён — вставь новый, чтобы заменить" : "обычно не нужен";
-    const select = box.querySelector("select");
+    const select = box.querySelector("[name=model]");
+    const smart = box.querySelector("[name=smart]");
     const msg = box.querySelector(".key-msg");
+    const extra = box.querySelector(".ollama-extra");
+    extra.hidden = !p.key;
+    let installed = [];
+
+    const option = (sel, value, text) => { const o = document.createElement("option"); o.value = value; o.textContent = text; sel.appendChild(o); };
     const fill = (models) => {
+      installed = models || [];
       select.innerHTML = "";
-      const list = [...new Set([...(models || []), ...(p.model ? [p.model] : [])])];
-      if (!list.length) {
-        const o = document.createElement("option");
-        o.value = ""; o.textContent = "— моделей пока нет: нажми «Найти модели» —";
-        select.appendChild(o);
-      }
+      const list = [...new Set([...installed.map((m) => m.name), ...(p.model ? [p.model] : [])])];
+      if (!list.length) option(select, "", "— моделей пока нет: нажми «Найти модели» —");
       for (const m of list) {
-        const o = document.createElement("option");
-        o.value = m; o.textContent = m;
-        select.appendChild(o);
+        const info = installed.find((x) => x.name === m);
+        option(select, m, info && info.size ? `${m} · ${GB(info.size)} ГБ` : m);
       }
       if (p.model) select.value = p.model;
+      smart.innerHTML = "";
+      option(smart, "", "— та же модель, только с размышлениями —");
+      for (const m of [...new Set([...list, ...(settings.smart_model ? [settings.smart_model] : [])])]) if (m !== p.model) option(smart, m, m);
+      smart.value = settings.smart_model || "";
     };
     fill([]);
     const note = (text, ok = false) => { msg.textContent = text; msg.classList.toggle("ok", ok); };
-    const find = async (quiet) => {
+    const saved = (r) => { Object.assign(settings, r.settings || {}); showMode((r.providers || []).find((x) => x.id === "ollama")); };
+
+    // режим
+    for (const r of box.querySelectorAll("[name=mode]")) {
+      r.checked = (settings.mode || "fast") === r.value;
+      r.addEventListener("change", () => setMode(r.value).catch((e) => note(e.message)));
+    }
+    smart.addEventListener("change", async () => {
+      try { saved(await postJSON("/api/ollama/settings", { smart_model: smart.value })); note(smart.value ? `В SMART отвечает ${smart.value}.` : "В SMART отвечает основная модель.", true); refresh(true); }
+      catch (e) { note(e.message); }
+    });
+
+    // параметры
+    const grid = box.querySelector(".param-grid");
+    for (const [name, label, hint] of PARAMS) {
+      const f = document.createElement("label");
+      f.className = "field";
+      f.innerHTML = `<span class="small"></span><input name="p_${name}" autocomplete="off" spellcheck="false"><span class="muted small"></span>`;
+      f.querySelector("span").textContent = label;
+      f.querySelector("span.muted").textContent = hint;
+      const v = settings[name];
+      f.querySelector("input").value = v === null || v === undefined ? "" : String(v);
+      grid.appendChild(f);
+    }
+    box.querySelector("[data-act=save]").addEventListener("click", async () => {
+      const body = {};
+      for (const [name] of PARAMS) body[name] = box.querySelector(`[name=p_${name}]`).value.trim();
+      try { saved(await postJSON("/api/ollama/settings", body)); note("Параметры сохранены — действуют со следующего ответа.", true); refresh(true); }
+      catch (e) { note("Не получилось: " + e.message); }
+    });
+
+    // память
+    box.querySelector("[data-act=load]").addEventListener("click", async () => {
+      try { await postJSON("/api/ollama/load", {}); note("Загружаю модель в память…", true); } catch (e) { note(e.message); }
+    });
+    box.querySelector("[data-act=unload]").addEventListener("click", async () => {
+      try { await postJSON("/api/ollama/unload", {}); note("Модель выгружена: видеопамять свободна.", true); refresh(true); } catch (e) { note(e.message); }
+    });
+
+    const showState = (st) => {
+      const lines = [];
+      lines.push(`Ollama ${st.version}${st.version_ok ? "" : " — для моделей qwen3.5 нужна 0.30 или новее: обнови с ollama.com/download"}`);
+      for (const m of st.loaded || []) {
+        const where = m.gpu_percent >= 98 ? "целиком в видеокарте" : m.gpu_percent ? `${m.gpu_percent}% в видеокарте, остальное на процессоре` : "на процессоре";
+        lines.push(`в памяти: ${m.name} — ${GB(m.size)} ГБ, ${where}`);
+      }
+      if (!(st.loaded || []).length) lines.push("сейчас ни одна модель не загружена");
+      const hw = st.hardware || {};
+      for (const g of hw.gpus || []) lines.push(`${g.name}: свободно ${GB(g.free)} из ${GB(g.total)} ГБ видеопамяти`);
+      if (hw.ram) lines.push(`оперативная память: свободно ${GB(hw.ram.available)} из ${GB(hw.ram.total)} ГБ`);
+      box.querySelector(".ollama-status").textContent = lines.join(" · ");
+      const fits = st.fits || {};
+      const sm = smart.value;
+      box.querySelector(".fit").textContent = sm && fits[sm] ? `${sm}: ${fits[sm].message}` : "";
+      renderRecommend(st);
+    };
+
+    // рекомендуемые модели и скачивание (только по кнопке)
+    const renderRecommend = (st) => {
+      const rec = box.querySelector(".recommend");
+      rec.innerHTML = "";
+      if (!st || !st.recommended) return;
+      const head = document.createElement("div");
+      head.className = "small";
+      head.innerHTML = "<b>Для этого компьютера</b>";
+      rec.appendChild(head);
+      for (const r of st.recommended) {
+        const row = document.createElement("div");
+        row.className = "rec-row";
+        const info = document.createElement("div");
+        info.className = "small";
+        const title = document.createElement("b");
+        title.textContent = r.model;
+        const what = r.role === "main" ? " — основная: быстрая и лёгкая, для видеокарты от 6 ГБ"
+          : " — для SMART, необязательная: умнее, но медленнее; в видеокарту 8 ГБ целиком не помещается";
+        const fit = document.createElement("div");
+        fit.className = "muted";
+        fit.textContent = r.fit ? r.fit.message : "";
+        info.append(title, what, fit);
+        const act = document.createElement("div");
+        act.className = "rec-act";
+        if (r.installed) {
+          const done = document.createElement("span");
+          done.className = "small"; done.textContent = "✅ скачана";
+          const use = document.createElement("button");
+          use.type = "button"; use.className = "btn";
+          if (r.role === "main") {
+            use.textContent = p.model === r.model ? "подключена" : "Подключить";
+            use.disabled = p.model === r.model;
+            use.addEventListener("click", () => connect(r.model));
+          } else {
+            use.textContent = settings.smart_model === r.model ? "в SMART" : "Для SMART";
+            use.disabled = settings.smart_model === r.model || !p.key;
+            use.addEventListener("click", async () => {
+              try {
+                saved(await postJSON("/api/ollama/settings", { smart_model: r.model, mode: "smart" }));
+                smart.value = r.model;
+                for (const radio of box.querySelectorAll("[name=mode]")) radio.checked = radio.value === "smart";
+                toast(`SMART: ${r.model}`);
+                refresh(true);
+              }
+              catch (e) { note(e.message); }
+            });
+          }
+          act.append(done, use);
+        } else {
+          const dl = document.createElement("button");
+          dl.type = "button"; dl.className = "btn"; dl.textContent = "Скачать";
+          dl.disabled = !st.version_ok;
+          dl.title = st.version_ok ? "" : "Сначала обнови Ollama до 0.30 или новее";
+          dl.addEventListener("click", () => pull(r.model, r.size, act));
+          act.appendChild(dl);
+        }
+        row.append(info, act);
+        rec.appendChild(row);
+      }
+    };
+
+    const pull = async (model, size, place) => {
+      if (!confirm(`Скачать модель ${model}${size ? ` (≈${GB(size)} ГБ)` : ""}? Она займёт место на диске; скачивание может идти несколько минут.`)) return;
+      place.innerHTML = "";
+      const bar = document.createElement("progress");
+      bar.max = 1; bar.value = 0;
+      const label = document.createElement("span");
+      label.className = "small muted"; label.textContent = "начинаю…";
+      place.append(bar, label);
+      try {
+        const res = await fetch("/api/ollama/pull", { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model, url: url.value }) });
+        if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.detail || `ошибка ${res.status}`); }
+        let failed = "";
+        await readSSE(res, (ev) => {
+          if (ev.type === "progress") {
+            if (ev.total) { bar.max = ev.total; bar.value = ev.completed; label.textContent = `${GB(ev.completed)} из ${GB(ev.total)} ГБ`; }
+            else label.textContent = ev.status;
+          } else if (ev.type === "error") failed = ev.message;
+        });
+        if (failed) throw new Error(failed);
+        toast(`Модель ${model} скачана.`);
+        if (!p.model && model === p.recommended) await connect(model);
+        else refresh(false);
+      } catch (e) {
+        note("Не скачалась: " + e.message);
+        refresh(true);
+      }
+    };
+
+    const refresh = async (quiet) => {
       if (!quiet) note("Ищу Ollama…", true);
       try {
-        const r = await postJSON("/api/ollama/models", { url: url.value, key: key.value });
-        url.value = r.url;
-        fill(r.models);
-        if (r.models.length) note(`Ollama на связи. Моделей: ${r.models.length}.`, true);
-        else note("Ollama на связи, но моделей нет. Скачай модель командой «ollama pull qwen3» и нажми «Найти модели» ещё раз.");
+        const st = await postJSON("/api/ollama/state", { url: url.value, key: key.value });
+        url.value = st.url;
+        if (!st.ok) { if (!quiet || p.key) note(st.error); renderRecommend(null); return; }
+        fill(st.models);
+        showState(st);
+        if (!quiet) {
+          if (st.models.length) note(`Ollama ${st.version} на связи. Моделей: ${st.models.length}.`, true);
+          else note(`Ollama на связи, но моделей нет. Скачай рекомендуемую кнопкой «Скачать» выше.`);
+        }
       } catch (err) {
         if (!quiet || p.key) note(err.message);
       }
     };
-    box.querySelector("[data-act=find]").addEventListener("click", () => find(false));
+
+    const connect = async (model) => {
+      note("Подключаю…", true);
+      try {
+        const r = await postJSON("/api/ollama", { url: url.value, model, key: key.value });
+        els.brainSelect.value = r.brain;
+        applyProviders(r.providers);
+        toast(`Теперь отвечает твоя нейросеть: ${model} в Ollama.`);
+        postJSON("/api/ollama/load", {}).catch(() => {});
+      } catch (err) { note("Не получилось: " + err.message); }
+    };
+
+    box.querySelector("[data-act=find]").addEventListener("click", () => refresh(false));
     if (p.key) {
       const off = document.createElement("button");
       off.type = "button"; off.className = "del-key"; off.textContent = "отключить";
@@ -671,23 +985,18 @@
       });
       box.querySelector(".provider-head").appendChild(off);
     }
-    box.addEventListener("submit", async (e) => {
+    box.addEventListener("submit", (e) => {
       e.preventDefault();
       if (!select.value) { note("Сначала нажми «Найти модели» и выбери модель."); return; }
-      note("Подключаю…", true);
-      try {
-        const r = await postJSON("/api/ollama", { url: url.value, model: select.value, key: key.value });
-        els.brainSelect.value = r.brain;
-        applyProviders(r.providers);
-        toast(`Теперь отвечает твоя нейросеть: ${select.value} в Ollama.`);
-      } catch (err) { note("Не получилось: " + err.message); }
+      connect(select.value);
     });
     els.ollamaBox.appendChild(box);
-    find(true);
+    refresh(true);
   }
 
   function applyProviders(list) {
     renderOllama(list.find((p) => p.id === "ollama"));
+    showMode(list.find((p) => p.id === "ollama"));
     renderProviders(list.filter((p) => p.id !== "ollama"));
     updateBanner(list);
   }
@@ -696,6 +1005,8 @@
     const st = await api("/api/status");
     els.brainSelect.value = st.brain || "auto";
     applyProviders(st.providers || []);
+    els.appVersion.textContent = `Альтрон ${st.version || ""}`;
+    els.appFoot.hidden = !(st.app && st.app.can_quit);
     if (!els.settingsDialog.open) els.settingsDialog.showModal();
   }
 
@@ -714,13 +1025,17 @@
       els.assistantName.textContent = st.name || "Альтрон";
       if (st.voice) state.voice = { ...state.voice, ...st.voice };
       updateBanner(st.providers || []);
+      showMode((st.providers || []).find((p) => p.id === "ollama"));
+      if (st.ollama) onOllamaState({ ...st.ollama, state: st.ollama.state === "ready" ? "idle" : st.ollama.state });
     } catch {}
     els.speakToggle.setAttribute("aria-pressed", String(state.speakOn));
-    if (!SR) { els.micToggle.disabled = true; els.pushToTalk.disabled = true; els.micToggle.title = "Распознавание речи недоступно в этом браузере"; }
-    await openChat(state.chatId);
+    // В своём окне без распознавания речи кнопки микрофона не гасим: они предложат голосовой режим в браузере.
+    if (!SR && !state.desktop) { els.micToggle.disabled = true; els.pushToTalk.disabled = true; els.micToggle.title = "Распознавание речи недоступно в этом браузере"; }
+    try { await openChat(state.chatId); } catch {}
     listenEvents();
     refreshOrb();
     setInterval(refreshOrb, 1000);
+    document.body.dataset.ready = "1";  // проверка запуска Altron.exe ждёт эту отметку
   }
 
   els.composer.addEventListener("submit", (e) => { e.preventDefault(); const t = els.input.value; els.input.value = ""; autosize(); send(t); });
@@ -738,6 +1053,14 @@
   });
   els.orb.addEventListener("click", stopSpeaking);
   els.toggleSide.addEventListener("click", () => els.sidebar.classList.toggle("open"));
+  els.modeToggle.addEventListener("click", () => {
+    const smart = state.ollama && state.ollama.settings && state.ollama.settings.mode === "smart";
+    setMode(smart ? "fast" : "smart").catch((e) => toast("Не получилось: " + e.message));
+  });
+  els.quitApp.addEventListener("click", async () => {
+    if (!confirm("Выключить Альтрона? Напоминания и Telegram-бот перестанут работать до следующего запуска.")) return;
+    try { await postJSON("/api/app/quit", {}); toast("Выключаюсь…"); } catch (e) { toast("Не получилось: " + e.message); }
+  });
   els.openSettings.addEventListener("click", () => openSettings().catch((e) => toast("Не удалось открыть настройки: " + e.message)));
   els.brainSelect.addEventListener("change", async () => {
     try {

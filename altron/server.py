@@ -4,6 +4,7 @@ from __future__ import annotations
 import hmac
 import json
 import queue
+import threading
 from pathlib import Path
 from typing import Iterator
 from urllib.parse import urlparse
@@ -13,7 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import __version__
+from . import __version__, hardware, providers
 from .brain import Brain
 from .config import Config, delete_provider_key, save_provider_key
 from .events import EventBus
@@ -45,6 +46,26 @@ class OllamaIn(BaseModel):
     model: str = Field(default="", max_length=200)  # пусто — отключить Ollama
     key: str = Field(default="", max_length=500)    # нужен, только если сервер Ollama просит ключ
     use: bool = True                                 # сразу сделать Ollama главным мозгом
+
+
+Num = int | float | str | None
+
+
+class OllamaParamsIn(BaseModel):
+    """Параметры своей модели из окна. None — не менять; пустой top_p — значение модели."""
+    mode: str | None = Field(default=None, max_length=10)
+    smart_model: str | None = Field(default=None, max_length=200)
+    num_ctx: Num = None
+    num_predict: Num = None
+    num_predict_smart: Num = None
+    temperature: Num = None
+    top_p: Num = None
+    keep_alive: Num = None
+
+
+class PullIn(BaseModel):
+    model: str = Field(min_length=1, max_length=200)
+    url: str = Field(default="", max_length=300)
 
 
 class ProfileIn(BaseModel):
@@ -107,9 +128,19 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
                 "model": models[p], "key_page": KEY_PAGES[p]} for p, name in NAMES.items()]
         for p in out:
             if p["id"] == "ollama":
-                p["url"] = brain.ollama_url()
+                s = brain.ollama_settings()
+                p["url"] = s.url
                 p["local"] = True
+                p["mode"] = s.mode
+                p["smart_model"] = s.smart_model
+                p["settings"] = s.public()
+                p["recommended"] = providers.OLLAMA_RECOMMENDED
+                p["smart_recommended"] = providers.OLLAMA_SMART_RECOMMENDED
+                p["first"] = brain.candidates()[0][:1] == ["ollama"]  # отвечает именно она
         return out
+
+    def app_info() -> dict:
+        return {"window": bool(getattr(app.state, "on_show", None)), "can_quit": bool(getattr(app.state, "on_quit", None))}
 
     @app.get("/api/status")
     def status() -> dict:
@@ -124,6 +155,8 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
             "voice": cfg.get("voice", {}),
             "web_search": bool(cfg.get("web_search", True)),
             "workspace": str(cfg.workspace),
+            "ollama": brain.ollama_state,
+            "app": app_info(),
         }
 
     @app.post("/api/chat")
@@ -221,6 +254,122 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
             store.set_setting("brain", "auto")
         return {"ok": True, "brain": brain.choice(), "providers": providers_info()}
 
+    @app.post("/api/ollama/settings")
+    def ollama_params(body: OllamaParamsIn) -> dict:
+        try:
+            s = brain.set_ollama_params(**body.model_dump(exclude_none=True))
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        return {"ok": True, "settings": s.public(), "providers": providers_info()}
+
+    @app.post("/api/ollama/state")
+    def ollama_state(body: OllamaIn) -> dict:
+        """Всё о своей модели для окна настроек: версия Ollama, скачанные и загруженные модели,
+        видеокарта и память, поместятся ли основная, SMART и рекомендуемые модели."""
+        s = brain.ollama_settings()
+        try:
+            base = ollama_base(body.url or s.url)
+        except ProviderError as e:
+            raise HTTPException(400, e.message) from None
+        key = _ollama_key(body)
+        out: dict = {"url": base, "settings": s.public(), "state": brain.ollama_state, "hardware": hardware.summary(),
+                     "local": providers.is_local_url(base)}
+        try:
+            out["version"] = providers.ollama_version(url=base, key=key, request=brain._http)
+            out["models"] = providers.ollama_list(url=base, key=key, request=brain._http)
+            out["loaded"] = providers.ollama_ps(url=base, key=key, request=brain._http)
+        except ProviderError as e:
+            return {**out, "ok": False, "error": e.message}
+        out["version_ok"] = providers.version_tuple(out["version"]) >= providers.OLLAMA_RECOMMENDED_NEEDS
+        names = [m["name"] for m in out["models"]]
+        sizes = {m["name"]: m["size"] for m in out["models"]}
+        gpus, mem = hardware.gpus(), hardware.memory()
+
+        def fit(model: str) -> dict:
+            size = next((v for n, v in sizes.items() if providers.same_model(n, model)), None)
+            size = size or providers.RECOMMENDED_SIZES.get(model)
+            mine = next((m for m in out["loaded"] if providers.same_model(m["name"], model)), None)
+            if mine and mine["size"]:  # уже в памяти — как Ollama её разместила на самом деле
+                if mine["gpu_percent"] >= 98:
+                    return {"verdict": "gpu", "message": "уже загружена целиком в видеокарту"}
+                return {"verdict": "partial", "message": f"уже загружена, в видеокарте {mine['gpu_percent']}% — "
+                                                         "часть работает на процессоре, ответы медленнее"}
+            if not out["local"]:
+                return {"verdict": "unknown", "message": "Ollama на другом компьютере — его память отсюда не видно"}
+            reclaim = sum(m["size_vram"] for m in out["loaded"])  # другие модели Ollama уступит место
+            f = hardware.check_fit(size, s.num_ctx, gpu_list=gpus, mem=mem, reclaimable_vram=reclaim)
+            return {"verdict": f.verdict, "message": f.message}
+
+        out["recommended"] = [{"model": m, "role": role, "installed": providers.has_model(names, m), "fit": fit(m),
+                               "size": providers.RECOMMENDED_SIZES.get(m)}
+                              for m, role in ((providers.OLLAMA_RECOMMENDED, "main"),
+                                              (providers.OLLAMA_SMART_RECOMMENDED, "smart"))]
+        out["fits"] = {m: fit(m) for m in {s.model, s.smart_model} if m}
+        return {**out, "ok": True}
+
+    pull_lock = threading.Lock()
+
+    @app.post("/api/ollama/pull")
+    def ollama_pull(body: PullIn) -> StreamingResponse:
+        """Скачать модель — только по нажатию кнопки хозяином. Ход загрузки идёт потоком событий."""
+        try:
+            base = ollama_base(body.url or brain.ollama_url())
+        except ProviderError as e:
+            raise HTTPException(400, e.message) from None
+        if not pull_lock.acquire(blocking=False):
+            raise HTTPException(409, "Уже скачиваю другую модель — дождись конца.")
+
+        def stream() -> Iterator[str]:
+            try:
+                last = None
+                for chunk in providers.ollama_pull(url=base, model=body.model, key=cfg.provider_key("ollama"),
+                                                   stream=brain._stream):
+                    ev = {"type": "progress", "status": str(chunk.get("status") or ""),
+                          "total": int(chunk.get("total") or 0), "completed": int(chunk.get("completed") or 0)}
+                    if ev != last:
+                        last = ev
+                        yield _sse(ev)
+                brain.set_ollama(brain.ollama_url(), brain.ollama_model())  # сбросить запомненное о моделях
+                yield _sse({"type": "done", "model": body.model})
+            except ProviderError as e:
+                yield _sse({"type": "error", "message": e.message})
+            finally:
+                pull_lock.release()
+
+        return StreamingResponse(stream(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+    @app.post("/api/ollama/load")
+    def ollama_load() -> dict:
+        if not brain.ollama_model():
+            raise HTTPException(400, "Сначала подключи модель Ollama.")
+        threading.Thread(target=brain.ollama_prepare, kwargs={"force": True}, name="altron-ollama-load",
+                         daemon=True).start()
+        return {"ok": True}
+
+    @app.post("/api/ollama/unload")
+    def ollama_unload() -> dict:
+        brain.ollama_release(force=True)
+        return {"ok": True}
+
+    # ---------- своё окно ----------
+    @app.post("/api/app/show")
+    def app_show() -> dict:
+        """Второй запуск Altron.exe просит показать уже открытое окно, а не открывать второе."""
+        show = getattr(app.state, "on_show", None)
+        if not show:
+            return {"ok": False}
+        show()
+        return {"ok": True}
+
+    @app.post("/api/app/quit")
+    def app_quit() -> dict:
+        quit_ = getattr(app.state, "on_quit", None)
+        if not quit_:
+            raise HTTPException(409, "Этот Альтрон выключается из окна, где он запущен.")
+        threading.Timer(0.3, quit_).start()  # сначала ответ, потом выключение
+        return {"ok": True}
+
     @app.get("/api/profile")
     def profile_get() -> dict:
         return store.profile()
@@ -244,11 +393,15 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
         def stream() -> Iterator[str]:
             try:
                 yield "retry: 3000\n\n"
-                while True:
+                while not bus.closed:
                     try:
-                        yield _sse(q.get(timeout=15))
+                        ev = q.get(timeout=15)
                     except queue.Empty:
                         yield ": ping\n\n"
+                        continue
+                    if ev is None:  # Альтрон выключается
+                        return
+                    yield _sse(ev)
             finally:
                 bus.unsubscribe(q)
 

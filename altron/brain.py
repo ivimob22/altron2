@@ -18,6 +18,7 @@ import datetime as dt
 import json
 import logging
 import threading
+import time
 import traceback
 from collections import defaultdict
 from pathlib import Path
@@ -25,7 +26,7 @@ from typing import Any, Iterator
 
 import anthropic
 
-from . import providers
+from . import hardware, providers
 from .config import Config
 from .events import EventBus
 from .prompts import SUMMARY_PROMPT, SYSTEM_PROMPT, context_block
@@ -67,6 +68,10 @@ class Brain:
         self._stream = stream or providers.stream_ndjson  # потоковые ответы Ollama (в тестах — подмена)
         self._guard = threading.Lock()
         self._locks: dict[str, threading.Lock] = defaultdict(threading.Lock)
+        self._probe_cache: dict[tuple[str, str], tuple[float, dict]] = {}
+        self._fit_cache: dict[tuple[str, str, int], tuple[float, hardware.Fit]] = {}
+        # Что сейчас со своей моделью: idle, checking, loading, ready, missing, offline, error (для окна).
+        self.ollama_state: dict[str, str] = {"state": "idle", "message": ""}
 
     # ---------- подключение ----------
     @property
@@ -101,6 +106,159 @@ class Brain:
     def set_ollama(self, url: str, model: str) -> None:
         self.store.set_setting("ollama_url", providers.ollama_base(url))
         self.store.set_setting("ollama_model", model.strip())
+        self._probe_cache.clear()
+        self._fit_cache.clear()
+
+    def _raw_setting(self, key: str) -> Any:
+        """Как _setting, но без превращения в строку: 0 и 0.3 из config.yaml остаются числами."""
+        value = self.store.get_setting(key, _UNSET)
+        return self.cfg.get(key) if value == _UNSET else value
+
+    def ollama_settings(self) -> providers.OllamaSettings:
+        """Все настройки своей модели: окно настроек (база) важнее config.yaml, а он — значений по умолчанию."""
+        s = providers.OllamaSettings(url=self.ollama_url(), model=self.ollama_model())
+        for name in ("mode", "smart_model", *providers.OLLAMA_PARAMS, "keep_alive"):
+            raw = self._raw_setting(f"ollama_{name}")
+            if raw is None or (raw == "" and name not in ("smart_model", "top_p")):
+                continue
+            try:
+                setattr(s, name, providers.parse_ollama_param(name, raw))
+            except ValueError as e:
+                log.warning("настройка ollama_%s пропущена: %s", name, e)
+        s.warmup = bool(self.cfg.get("ollama_warmup", True))
+        s.unload_on_exit = bool(self.cfg.get("ollama_unload_on_exit", True))
+        return s
+
+    def set_ollama_params(self, **values: Any) -> providers.OllamaSettings:
+        """Сохранить параметры своей модели из окна. Сначала проверяются все, потом сохраняются: ошибка — ValueError."""
+        checked = {name: providers.parse_ollama_param(name, v) for name, v in values.items() if v is not None}
+        for name, v in checked.items():
+            self.store.set_setting(f"ollama_{name}", "" if v is None else str(v))
+        self._fit_cache.clear()
+        return self.ollama_settings()
+
+    def _ollama_key(self) -> str:
+        return self.cfg.provider_key("ollama")
+
+    def ollama_probe(self, url: str, model: str) -> dict:
+        """Версия Ollama и возможности модели (tools, thinking…). Запоминается на 5 минут; сбой — None."""
+        now = time.monotonic()
+        hit = self._probe_cache.get((url, model))
+        if hit and now < hit[0]:
+            return hit[1]
+        info: dict[str, Any] = {"version": None, "capabilities": None}
+        try:
+            info["version"] = providers.ollama_version(url=url, key=self._ollama_key(), request=self._http)
+            info["capabilities"] = providers.ollama_capabilities(url=url, model=model, key=self._ollama_key(),
+                                                                 request=self._http)
+        except providers.ProviderError:
+            pass
+        self._probe_cache[(url, model)] = (now + (300 if info["version"] else 20), info)
+        return info
+
+    def ollama_fit(self, s: providers.OllamaSettings, model: str) -> hardware.Fit:
+        """Поместится ли модель в видеокарту и память прямо сейчас (с учётом других моделей Ollama)."""
+        key = (s.url, model, s.num_ctx)
+        now = time.monotonic()
+        hit = self._fit_cache.get(key)
+        if hit and now < hit[0]:
+            return hit[1]
+        fit = self._measure_fit(s, model)
+        self._fit_cache[key] = (now + 30, fit)
+        return fit
+
+    def _measure_fit(self, s: providers.OllamaSettings, model: str) -> hardware.Fit:
+        okey = self._ollama_key()
+        try:
+            listing = providers.ollama_list(url=s.url, key=okey, request=self._http)
+        except providers.ProviderError as e:
+            return hardware.Fit("unknown", 0, None, None, e.message)
+        size = next((m["size"] for m in listing if providers.same_model(m["name"], model)), None)
+        if size is None:
+            return hardware.Fit("missing", 0, None, None, f"модель {model} не скачана")
+        try:
+            loaded = providers.ollama_ps(url=s.url, key=okey, request=self._http)
+        except providers.ProviderError:
+            loaded = []
+        mine = next((m for m in loaded if providers.same_model(m["name"], model)), None)
+        if mine and mine["size"]:  # уже в памяти — смотрим, как Ollama её на самом деле разместила
+            if mine["gpu_percent"] >= 98:
+                return hardware.Fit("gpu", mine["size"], None, None, "уже загружена целиком в видеокарту")
+            return hardware.Fit("partial", mine["size"], None, None,
+                                f"уже загружена, в видеокарте {mine['gpu_percent']}% — часть работает на процессоре, "
+                                "ответы медленнее")
+        reclaim = sum(m["size_vram"] for m in loaded if not providers.same_model(m["name"], model))
+        if not providers.is_local_url(s.url):  # Ollama на другом компьютере: его железо отсюда не видно
+            return hardware.Fit("unknown", 0, None, None, "Ollama на другом компьютере — память не проверить")
+        return hardware.check_fit(size, s.num_ctx, gpu_list=hardware.gpus(), mem=hardware.memory(),
+                                  reclaimable_vram=reclaim)
+
+    def _set_ollama_state(self, state: str, message: str = "") -> None:
+        self.ollama_state = {"state": state, "message": message}
+        if self.bus:
+            self.bus.publish({"type": "ollama", "state": state, "message": message})
+
+    def ollama_prepare(self, force: bool = False) -> None:
+        """При запуске: проверить, что Ollama работает и модель скачана, и заранее загрузить её в память.
+        Ничего не скачивает. Если отвечает другой мозг, видеопамять зря не занимает (force — всё равно загрузить)."""
+        s = self.ollama_settings()
+        ready, _ = self.candidates()
+        if not s.model or (not force and (not ready or ready[0] != "ollama")):
+            return
+        self._set_ollama_state("checking", "Проверяю Ollama…")
+        try:
+            names = providers.ollama_models(url=s.url, key=self._ollama_key(), request=self._http)
+        except providers.ProviderError as e:
+            self._set_ollama_state("offline", e.message)
+            return
+        if not providers.has_model(names, s.model):
+            self._set_ollama_state("missing", f"Модели {s.model} нет в Ollama. Скачай её в ⚙️ «Мозг и ключи» "
+                                              f"или командой: ollama pull {s.model}")
+            return
+        if not s.warmup and not force:
+            self._set_ollama_state("ready", f"{s.model} готова")
+            return
+        self._set_ollama_state("loading", f"Загружаю {s.model} в память…")
+        try:
+            providers.ollama_load(url=s.url, model=s.model, key=self._ollama_key(), keep_alive=s.keep_alive,
+                                  request=self._http)
+        except providers.ProviderError as e:
+            self._set_ollama_state("error", e.message)
+            return
+        note = ""
+        try:
+            mine = [m for m in providers.ollama_ps(url=s.url, key=self._ollama_key(), request=self._http)
+                    if providers.same_model(m["name"], s.model)]
+            if mine:
+                note = f" ({mine[0]['gpu_percent']}% в видеокарте)"
+        except providers.ProviderError:
+            pass
+        self._set_ollama_state("ready", f"{s.model} загружена в память{note}")
+
+    def ollama_release(self, timeout: float = 4.0, force: bool = False) -> None:
+        """При выходе выгрузить свои модели из памяти (только у своей, локальной Ollama; force — по кнопке)."""
+        s = self.ollama_settings()
+        if not (s.model and (s.unload_on_exit or force) and (providers.is_local_url(s.url) or force)):
+            return
+
+        def work() -> None:
+            try:
+                loaded = providers.ollama_ps(url=s.url, key=self._ollama_key(), request=self._http)
+            except providers.ProviderError:
+                return
+            for m in loaded:
+                if providers.same_model(m["name"], s.model) or providers.same_model(m["name"], s.smart_model):
+                    try:
+                        providers.ollama_unload(url=s.url, model=m["name"], key=self._ollama_key(), request=self._http)
+                    except providers.ProviderError:
+                        pass
+
+        t = threading.Thread(target=work, name="altron-ollama-unload", daemon=True)
+        t.start()
+        t.join(timeout)
+        self._fit_cache.clear()
+        if force:
+            self._set_ollama_state("idle", "Модель выгружена из памяти")
 
     # ---------- выбор мозга ----------
     def available(self, provider: str) -> bool:
@@ -265,10 +423,11 @@ class Brain:
     def _other_turn(self, brain: str, earlier: list[dict], message: str, tctx: ToolContext) -> Iterator[dict]:
         transcript: list[dict] = []
         recent = earlier[-TRANSCRIPT_MESSAGES:]
-        if brain == "ollama":
+        settings = self.ollama_settings() if brain == "ollama" else None
+        if settings:
             # У своей модели «память» короче: берём столько последних сообщений, сколько влезет
-            # (примерно половина num_ctx, остальное — подсказка, инструменты и ответ).
-            budget = int(self.cfg.get("ollama_num_ctx", 8192)) * 1.2
+            # в num_ctx вместе с подсказкой, инструментами и местом под ответ.
+            budget = settings.history_chars()
             while recent and sum(len(m.get("text") or "") for m in recent) > budget:
                 recent = recent[1:]
         for m in recent:
@@ -286,15 +445,46 @@ class Brain:
             transcript[-1]["text"] += "\n\n" + message
         else:
             transcript.append({"role": "user", "text": message})
-        if brain == "ollama":
-            yield from providers.ollama_turn(
-                url=self.ollama_url(), model=self.ollama_model(), key=self.cfg.provider_key("ollama"),
-                system=SYSTEM_PROMPT, transcript=transcript, tctx=tctx,
-                num_ctx=int(self.cfg.get("ollama_num_ctx", 8192)), stream=self._stream)
+        if settings:
+            yield from self._ollama_turn(settings, transcript, tctx)
             return
         turn = providers.gemini_turn if brain == "gemini" else providers.grok_turn
         yield from turn(key=self.cfg.provider_key(brain), model=str(self.cfg.get(f"{brain}_model")),
                         system=SYSTEM_PROMPT, transcript=transcript, tctx=tctx, request=self._http)
+
+    def _ollama_turn(self, s: providers.OllamaSettings, transcript: list[dict], tctx: ToolContext) -> Iterator[dict]:
+        """FAST — основная модель без размышлений. SMART — с размышлениями (если модель и Ollama умеют)
+        и моделью побольше, если она задана и помещается в память; иначе отвечает основная."""
+        models = [s.model]
+        if s.smart and s.smart_model and not providers.same_model(s.smart_model, s.model):
+            fit = self.ollama_fit(s, s.smart_model)
+            if fit.ok:
+                models.insert(0, s.smart_model)
+                if fit.verdict == "partial":
+                    yield {"type": "tool", "name": "notice", "label": f"{s.smart_model}: часть модели на процессоре — "
+                                                                       "ответ будет медленнее"}
+            else:
+                yield {"type": "tool", "name": "notice", "label": f"{s.smart_model}: {fit.message} — отвечает {s.model}"}
+        for i, model in enumerate(models):
+            info = self.ollama_probe(s.url, model)
+            think = providers.think_param(info["version"], info["capabilities"], want=s.smart)
+            produced = False
+            try:
+                for ev in providers.ollama_turn(
+                        url=s.url, model=model, key=self._ollama_key(), system=SYSTEM_PROMPT, transcript=transcript,
+                        tctx=tctx, num_ctx=s.num_ctx, options=s.options(), keep_alive=s.keep_alive, think=think,
+                        stream=self._stream):
+                    produced = produced or ev["type"] == "text" or (ev["type"] == "tool" and ev.get("name") != "notice")
+                    yield ev
+                return
+            except ProviderError as e:
+                nxt = models[i + 1] if i + 1 < len(models) else None
+                if nxt is None or produced or e.kind not in ("memory", "missing", "version", "timeout"):
+                    raise
+                self._fit_cache.clear()
+                reason = {"memory": "не хватило памяти", "missing": "не скачана",
+                          "version": "нужна новая Ollama", "timeout": "слишком долго"}[e.kind]
+                yield {"type": "tool", "name": "notice", "label": f"{model}: {reason} — отвечает {nxt}"}
 
     # ---------- Claude ----------
     def _claude_turn(self, cid: str, history: list[dict], tctx: ToolContext) -> Iterator[dict]:

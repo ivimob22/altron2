@@ -33,14 +33,16 @@
         </div>
       </div>
       <div class="top-actions">
+        <button class="pill mode-pill" id="modeToggle" type="button" hidden title="Режим своей модели: FAST — быстро, без размышлений; SMART — думает дольше, отвечает вдумчивее">⚡ FAST</button>
         <button class="pill" id="micToggle" type="button" aria-pressed="false" title="Слушать всё время и отзываться на имя">🎙<span class="mic-label"> Микрофон выкл</span></button>
         <button class="icon-btn" id="speakToggle" type="button" aria-pressed="true" title="Озвучивать ответы">🔊</button>
       </div>
     </header>
 
-    <div class="banner offline" id="offline" role="alert" hidden>⚠ Альтрон выключен: чёрное окно Altron закрыто.
+    <div class="banner offline" id="offline" role="alert" hidden>⚠ Альтрон выключен.
       Запусти <b>Altron.exe</b> снова — эта страница подключится сама.</div>
     <div class="banner" id="banner" hidden></div>
+    <div class="banner" id="voiceBanner" hidden></div>
 
     <section class="messages" id="messages" aria-live="polite">
       <div class="empty" id="empty">
@@ -101,6 +103,10 @@
   <h3>Ключи</h3>
   <div id="providerList" class="providers"></div>
   <p class="muted small">Ключи хранятся только на этом компьютере, в папке config рядом с Альтроном, и никуда не отправляются, кроме своего сервиса.</p>
+  <div class="dlg-foot" id="appFoot" hidden>
+    <span class="muted small" id="appVersion"></span>
+    <button class="btn ghost" id="quitApp" type="button">⏻ Выключить Альтрона</button>
+  </div>
 </dialog>
 
 <div class="toasts" id="toasts" aria-live="assertive"></div>

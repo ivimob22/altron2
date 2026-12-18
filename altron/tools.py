@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import apps as apps_mod
+from . import hardware
 from .config import Config
 from .events import EventBus
 from .storage import PROFILE_KEYS, Store, now_local
@@ -284,6 +285,9 @@ def _system_info(ctx: ToolContext) -> str:
         f"Диск: свободно {du.free / 2**30:.1f} ГБ из {du.total / 2**30:.1f} ГБ",
         f"Работает без перезагрузки: {(time.time() - psutil.boot_time()) / 3600:.1f} ч",
     ]
+    for g in hardware.gpus():
+        lines.append(f"Видеокарта: {g.name}, видеопамять занята {hardware.gb(g.used)} из {hardware.gb(g.total)} ГБ "
+                     f"(свободно {hardware.gb(g.free)} ГБ)")
     bat = psutil.sensors_battery() if hasattr(psutil, "sensors_battery") else None
     if bat:
         lines.append(f"Батарея: {bat.percent:.0f}%{' (заряжается)' if bat.power_plugged else ''}")
@@ -380,7 +384,7 @@ TOOLS: list[Tool] = [
          "Подходит для заметок, списков, черновиков, HTML-страниц.",
          _obj({"path": {"type": "string"}, "content": {"type": "string"}, "append": {"type": "boolean"}},
               ["path", "content"]), _write_file, "Пишу файл"),
-    Tool("system_info", "Состояние этого компьютера: система, процессор, память, диск, батарея.",
+    Tool("system_info", "Состояние этого компьютера: система, процессор, память, видеокарта, диск, батарея.",
          _obj({}), _system_info, "Смотрю компьютер"),
     Tool("open_url", "Открыть сайт или ссылку в браузере на компьютере хозяина. Если хозяин назвал сайт "
          "без адреса («открой ютуб»), подставь адрес сам: https://www.youtube.com. Для поиска — "

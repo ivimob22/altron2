@@ -37,11 +37,18 @@ def call(name, args):
             {"model": "altron", "message": {"role": "assistant", "content": ""}, "done": True}]
 
 
+# Так отвечает настоящая Ollama на вопросы о версии и о том, что умеет модель.
+OLLAMA_ROUTES = {"/api/version": {"version": "0.30.2"},
+                 "/api/show": {"capabilities": ["completion", "tools", "thinking"]}}
+
+
 @pytest.fixture
 def ollama_brain(cfg, store):
-    def make(responses, http=None):
+    def make(responses, http=None, routes=None):
         stream = FakeStream(responses)
-        brain = Brain(cfg, store, EventBus(), http=http or FakeHttp([]), stream=stream)
+        http = http or FakeHttp([])
+        http.routes = {**OLLAMA_ROUTES, **(routes or {}), **http.routes}
+        brain = Brain(cfg, store, EventBus(), http=http, stream=stream)
         brain.set_ollama("localhost:11434", "altron")
         return brain, stream
     return make
@@ -87,7 +94,10 @@ def test_ollama_streams_answer_and_uses_tools(ollama_brain, store):
     first, second = stream.calls
     assert first["url"] == "http://localhost:11434/api/chat" and first["headers"] == {}
     body = first["body"]
-    assert body["model"] == "altron" and body["stream"] is True and body["options"]["num_ctx"] == 8192
+    assert body["model"] == "altron" and body["stream"] is True
+    # FAST по умолчанию: настройки под RTX 4060, размышления выключены (модель и Ollama их понимают)
+    assert body["options"] == {"num_ctx": 4096, "num_predict": 400, "temperature": 0.3}
+    assert body["keep_alive"] == "10m" and body["think"] is False
     assert body["messages"][0]["role"] == "system" and "поиска в интернете" in body["messages"][0]["content"]
     assert body["messages"][1]["content"].startswith("<context>")
     assert {t["function"]["name"] for t in body["tools"]} >= {"remember", "open_url", "add_reminder"}
@@ -176,3 +186,190 @@ def test_window_connects_ollama(cfg, store):
     assert r.status_code == 400 and "Ollama не отвечает" in r.json()["detail"]
     r = client.post("/api/ollama/models", json={"url": "file:///etc"})
     assert r.status_code == 400
+
+
+# ---------- Altron 2.0: FAST/SMART, think, keep_alive, модель побольше, прогрев ----------
+from altron import hardware  # noqa: E402
+from altron.providers import OllamaSettings, keep_alive_value, parse_ollama_param, think_param  # noqa: E402
+
+GiB = 2**30
+
+
+def thinks(*pieces):
+    """Модель сначала размышляет (message.thinking), потом отвечает."""
+    out = [{"message": {"role": "assistant", "content": "", "thinking": p}, "done": False} for p in pieces]
+    return out
+
+
+def test_settings_have_defaults_for_rtx_4060_and_window_wins(cfg, store):
+    brain = Brain(cfg, store, EventBus(), http=FakeHttp([]), stream=FakeStream([]))
+    s = brain.ollama_settings()
+    assert (s.mode, s.num_ctx, s.num_predict, s.temperature, s.keep_alive, s.top_p) == ("fast", 4096, 400, 0.3, "10m", None)
+    assert s.options() == {"num_ctx": 4096, "num_predict": 400, "temperature": 0.3}
+    cfg.data["ollama_temperature"] = 0           # ноль из config.yaml — тоже значение, а не «пусто»
+    cfg.data["ollama_num_ctx"] = "много"         # ошибка в config.yaml не ломает Альтрона
+    assert brain.ollama_settings().temperature == 0 and brain.ollama_settings().num_ctx == 4096
+    s = brain.set_ollama_params(mode="smart", num_ctx="8192", temperature="0,5", top_p="0.9", keep_alive="1h")
+    assert (s.mode, s.num_ctx, s.temperature, s.top_p, s.keep_alive) == ("smart", 8192, 0.5, 0.9, "1h")
+    assert s.options() == {"num_ctx": 8192, "num_predict": 2048, "temperature": 0.5, "top_p": 0.9}
+    assert brain.set_ollama_params(top_p="").top_p is None
+    with pytest.raises(ValueError):
+        brain.set_ollama_params(num_ctx="100", mode="fast")    # всё или ничего
+    assert brain.ollama_settings().num_ctx == 8192 and brain.ollama_settings().mode == "smart"
+
+
+@pytest.mark.parametrize("name,value", [("num_ctx", "4096.5"), ("num_predict", 0), ("temperature", 3), ("mode", "turbo"),
+                                        ("keep_alive", "10 минут"), ("smart_model", "rm -rf /"), ("num_ctx", True)])
+def test_bad_params_are_rejected(name, value):
+    with pytest.raises(ValueError):
+        parse_ollama_param(name, value)
+
+
+def test_keep_alive_and_think_rules():
+    assert keep_alive_value("10m") == "10m" and keep_alive_value(" 1H30M ") == "1h30m"
+    assert keep_alive_value("-1") == -1 and keep_alive_value(0) == 0
+    caps = {"completion", "tools", "thinking"}
+    assert think_param("0.30.2", caps, want=True) is True
+    assert think_param("0.30.2", caps, want=False) is False
+    assert think_param("0.8.0", caps, want=True) is None              # старая Ollama не знает think
+    assert think_param("0.30.2", {"completion", "tools"}, True) is None  # модель не умеет размышлять
+    assert think_param("0.30.2", None, True) is None                  # Ollama не сказала, что умеет модель
+    assert think_param(None, caps, True) is None
+    # чем больше контекст и короче ответ, тем больше прошлого разговора видит модель
+    assert OllamaSettings(num_ctx=8192).history_chars() > OllamaSettings().history_chars() >= 1200
+
+
+def test_smart_mode_thinks_and_shows_it(ollama_brain, store):
+    brain, stream = ollama_brain([thinks("Сначала", " посчитаю") + say("Ответ: 42.")])
+    store.set_setting("ollama_mode", "smart")
+    evs = list(brain.run(None, "Сколько будет 6×7?", "web"))
+    assert texts(evs) == "Ответ: 42."
+    assert [e["label"] for e in evs if e["type"] == "tool"] == ["Размышляю"]
+    body = stream.calls[0]["body"]
+    assert body["think"] is True and body["options"]["num_predict"] == 2048
+    assert evs[-1]["brain"] == "ollama"          # пометка «Размышляю» — не повод звать другой мозг
+
+
+def test_think_is_not_sent_to_old_ollama_or_models_without_it(ollama_brain):
+    brain, stream = ollama_brain([say("Привет.")], routes={"/api/version": {"version": "0.6.2"}})
+    assert texts(brain.run(None, "Привет", "web")) == "Привет."
+    assert "think" not in stream.calls[0]["body"]
+    brain, stream = ollama_brain([say("Привет.")], routes={"/api/show": {"capabilities": ["completion", "tools"]}})
+    list(brain.run(None, "Привет", "web"))
+    assert "think" not in stream.calls[0]["body"]
+    brain, stream = ollama_brain([say("Привет.")], routes={"/api/version": urllib.error.URLError("нет")})
+    list(brain.run(None, "Привет", "web"))
+    assert "think" not in stream.calls[0]["body"]
+
+
+def test_model_refusing_think_is_asked_again_without_it(ollama_brain):
+    brain, stream = ollama_brain([HttpError(400, '{"error":"\\"altron\\" does not support thinking"}'), say("Ок.")])
+    evs = list(brain.run(None, "Привет", "web"))
+    assert texts(evs) == "Ок." and not [e for e in evs if e["type"] in ("error", "tool")]
+    assert stream.calls[0]["body"]["think"] is False and "think" not in stream.calls[1]["body"]
+
+
+def test_answer_cut_by_num_predict_is_explained(ollama_brain):
+    brain, _ = ollama_brain([[{"message": {"content": "Длинный ответ"}, "done": False},
+                              {"message": {"content": ""}, "done": True, "done_reason": "length"}]])
+    evs = list(brain.run(None, "Расскажи всё", "web"))
+    assert texts(evs) == "Длинный ответ"
+    assert any("num_predict" in e["label"] for e in evs if e["type"] == "tool")
+
+
+TAGS = {"models": [{"name": "altron:latest", "size": int(3.1 * GiB)},
+                   {"name": "qwen3.5:9b-q4_K_M", "size": int(6.1 * GiB)}]}
+RTX_4060 = [hardware.Gpu("NVIDIA GeForce RTX 4060", 8188 * 2**20, 900 * 2**20, 7288 * 2**20)]
+
+
+def smart_setup(store, monkeypatch, gpus):
+    store.set_setting("ollama_mode", "smart")
+    store.set_setting("ollama_smart_model", "qwen3.5:9b-q4_K_M")
+    monkeypatch.setattr(hardware, "gpus", lambda: gpus)
+    monkeypatch.setattr(hardware, "memory", lambda: hardware.Memory(16 * GiB, 9 * GiB))
+
+
+def test_smart_model_on_rtx_4060_runs_partly_on_cpu(ollama_brain, store, monkeypatch):
+    smart_setup(store, monkeypatch, RTX_4060)
+    brain, stream = ollama_brain([say("Подробный ответ.")], routes={"/api/tags": TAGS, "/api/ps": {"models": []}})
+    evs = list(brain.run(None, "Объясни теорию относительности", "web"))
+    assert stream.calls[0]["body"]["model"] == "qwen3.5:9b-q4_K_M"
+    labels = [e["label"] for e in evs if e["type"] == "tool"]
+    assert labels == ["qwen3.5:9b-q4_K_M: часть модели на процессоре — ответ будет медленнее"]
+
+
+def test_smart_model_that_does_not_fit_is_skipped(ollama_brain, store, monkeypatch):
+    smart_setup(store, monkeypatch, [])
+    monkeypatch.setattr(hardware, "memory", lambda: hardware.Memory(16 * GiB, 5 * GiB))
+    brain, stream = ollama_brain([say("Отвечаю 4B.")], routes={"/api/tags": TAGS, "/api/ps": {"models": []}})
+    evs = list(brain.run(None, "Сложный вопрос", "web"))
+    assert stream.calls[0]["body"]["model"] == "altron" and texts(evs) == "Отвечаю 4B."
+    assert "не хватает памяти" in [e["label"] for e in evs if e["type"] == "tool"][0]
+
+
+def test_smart_model_out_of_memory_falls_back_to_main_model(ollama_brain, store, monkeypatch):
+    smart_setup(store, monkeypatch, RTX_4060)
+    oom = HttpError(500, '{"error":"model requires more system memory (9.1 GiB) than is available (6.2 GiB)"}')
+    brain, stream = ollama_brain([oom, say("Отвечает основная.")], routes={"/api/tags": TAGS, "/api/ps": {"models": []}})
+    evs = list(brain.run(None, "Сложный вопрос", "web"))
+    assert [c["body"]["model"] for c in stream.calls] == ["qwen3.5:9b-q4_K_M", "altron"]
+    assert texts(evs) == "Отвечает основная." and not [e for e in evs if e["type"] == "error"]
+    assert "qwen3.5:9b-q4_K_M: не хватило памяти — отвечает altron" in [e["label"] for e in evs if e["type"] == "tool"]
+
+
+def test_out_of_memory_and_old_ollama_are_explained(ollama_brain):
+    brain, _ = ollama_brain([HttpError(500, '{"error":"cudaMalloc failed: out of memory"}')])
+    err = [e["message"] for e in brain.run(None, "Привет", "web") if e["type"] == "error"][0]
+    assert "не хватило памяти" in err and "num_ctx" in err
+    brain, _ = ollama_brain([HttpError(412, '{"error":"this model requires a newer version of Ollama"}')])
+    err = [e["message"] for e in brain.run(None, "Привет", "web") if e["type"] == "error"][0]
+    assert "новая Ollama" in err and "ollama.com/download" in err
+
+
+def test_prepare_checks_model_and_loads_it_without_downloading(cfg, store):
+    bus = EventBus()
+    q = bus.subscribe()
+    http = FakeHttp([{"models": [{"name": "altron:latest", "size": 1}]}, {"done": True, "done_reason": "load"},
+                     {"models": [{"name": "altron:latest", "size": 100, "size_vram": 100}]}])
+    brain = Brain(cfg, store, bus, http=http, stream=FakeStream([]))
+    brain.set_ollama("127.0.0.1:11434", "altron")
+    store.set_setting("brain", "ollama")
+    brain.ollama_prepare()
+    assert [c["url"].rsplit("/", 1)[1] for c in http.calls] == ["tags", "generate", "ps"]
+    assert http.calls[1]["body"] == {"model": "altron", "keep_alive": "10m", "stream": False}
+    assert brain.ollama_state == {"state": "ready", "message": "altron загружена в память (100% в видеокарте)"}
+    assert [q.get_nowait()["state"] for _ in range(3)] == ["checking", "loading", "ready"]
+
+    http.responses.append({"models": [{"name": "qwen3:4b", "size": 1}]})   # модели нет — не качаем сами
+    brain.ollama_prepare()
+    assert brain.ollama_state["state"] == "missing" and "ollama pull altron" in brain.ollama_state["message"]
+    assert http.calls[-1]["url"].endswith("/api/tags")
+
+    store.set_setting("brain", "auto")
+    (cfg.config_dir / "gemini.key").write_text(GEMINI_KEY, encoding="utf-8")
+    calls = len(http.calls)
+    brain.ollama_prepare()                       # отвечает другой мозг — видеопамять не занимаем
+    assert len(http.calls) == calls
+
+
+def test_release_unloads_only_own_models(cfg, store):
+    http = FakeHttp([{"models": [{"name": "altron:latest", "size": 5}, {"name": "llava:7b", "size": 5}]},
+                     {"done": True, "done_reason": "unload"}])
+    brain = Brain(cfg, store, EventBus(), http=http, stream=FakeStream([]))
+    brain.set_ollama("127.0.0.1:11434", "altron")
+    brain.ollama_release()
+    assert [c["body"] for c in http.calls[1:]] == [{"model": "altron:latest", "keep_alive": 0, "stream": False}]
+
+
+def test_pull_streams_progress_and_checks_name(cfg, store):
+    from altron.providers import ollama_pull
+    stream = FakeStream([[{"status": "pulling manifest"}, {"status": "downloading", "total": 10, "completed": 5},
+                          {"status": "success"}]])
+    out = list(ollama_pull(url="127.0.0.1:11434", model="qwen3.5:4b-q4_K_M", stream=stream))
+    assert out[-1] == {"status": "success"} and stream.calls[0]["body"] == {"model": "qwen3.5:4b-q4_K_M", "stream": True}
+    with pytest.raises(ProviderError):
+        list(ollama_pull(url="127.0.0.1:11434", model="qwen; rm -rf /", stream=stream))
+    stream = FakeStream([[{"status": "pulling manifest"}, {"error": "pull model manifest: file does not exist"}]])
+    with pytest.raises(ProviderError) as e:
+        list(ollama_pull(url="127.0.0.1:11434", model="nosuch:1b", stream=stream))
+    assert "ollama.com/search" in e.value.message

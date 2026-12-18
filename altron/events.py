@@ -11,6 +11,7 @@ class EventBus:
         self._lock = threading.Lock()
         self._queues: list[queue.Queue] = []
         self._handlers: list[Callable[[dict], Any]] = []
+        self.closed = False
 
     def subscribe(self) -> queue.Queue:
         q: queue.Queue = queue.Queue(maxsize=200)
@@ -22,6 +23,17 @@ class EventBus:
         with self._lock:
             if q in self._queues:
                 self._queues.remove(q)
+
+    def close(self) -> None:
+        """Альтрон выключается: открытые потоки событий получают None и сразу завершаются."""
+        with self._lock:
+            self.closed = True
+            queues = list(self._queues)
+        for q in queues:
+            try:
+                q.put_nowait(None)
+            except queue.Full:
+                pass
 
     def on(self, handler: Callable[[dict], Any]) -> None:
         """Обработчик, который вызывается на каждое событие (например, отправка в Telegram)."""
