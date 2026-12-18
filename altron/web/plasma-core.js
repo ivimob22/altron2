@@ -257,25 +257,28 @@ void main() {
     float rp = uM.x * 1.5;
     I += uC.z * exp(-(r - rp) * (r - rp) / 0.002) * (1.0 - uM.x) * (0.4 + nf) * 0.9;
   }
+  float lines = 0.0;                                     // горизонтальные линии: им можно до краёв холста
   if (uC.y > 0.01) {                                     // горизонтальная вспышка по экватору
     float th = max(1.4 / unit, 0.006);
     float fl = exp(-abs(p.y) / th) * exp(-abs(p.x) * 0.75) * smoothstep(0.55, 1.0, abs(p.x));
-    I += uC.y * (0.3 + energy) * fl * 1.5;
+    lines += uC.y * (0.3 + energy) * fl * 1.5;
   }
   if (glitch > 0.01) {                                   // тонкие горизонтальные полосы сбоя
     float edge = step(fract(frag.y / bh), 1.2 / bh);
-    I += glitch * shifted * edge * smoothstep(2.0, 0.9, abs(p.x)) * 0.6 * tex1(vec2(row + 5.0, uM.y));
+    lines += glitch * shifted * edge * smoothstep(2.0, 0.9, abs(p.x)) * 0.6 * tex1(vec2(row + 5.0, uM.y));
   }
 
   // мягкий ореол
   float H = uU.y * (0.5 * exp(-max(r - 1.0, 0.0) * 2.8) * smoothstep(0.2, 1.0, r)
                     + 0.1 * (1.0 - smoothstep(0.0, 1.0, r))) * (0.6 + 0.6 * energy);
 
-  // у краёв холста всё гаснет — без обрезанных краёв
+  // Без обрезанных краёв: круглое (плазма, клочья, ореол) гаснет по кругу, вписанному в холст, —
+  // иначе ореол на квадратном холсте выглядит квадратом; горизонтальные линии — у краёв холста.
   vec2 e = min(gl_FragCoord.xy, uRes - gl_FragCoord.xy) / (0.5 * min(uRes.x, uRes.y));
-  float fade = smoothstep(0.0, 0.22, min(e.x, e.y)) * uM.z;
-  I *= fade;
-  H *= fade;
+  float rc = length(gl_FragCoord.xy - 0.5 * uRes) / (0.5 * min(uRes.x, uRes.y));
+  float disk = 1.0 - smoothstep(0.7, 1.0, rc);
+  I = (I * disk + lines * smoothstep(0.0, 0.22, min(e.x, e.y))) * uM.z;
+  H *= disk * uM.z;
 
   vec3 col = vec3(1.0, 0.04, 0.065) * I
            + vec3(0.85, 0.5, 0.45) * max(I - 0.8, 0.0) * max(I - 0.8, 0.0) * 0.6
@@ -637,14 +640,17 @@ void main() {
           I += wr * wr * wr * fall * clump * dens * (0.5 + 0.7 * turb);
         }
         if (pulse > 0.01) { const d = r - ph.pulse * 1.5; I += pulse * Math.exp(-d * d / 0.002) * (1 - ph.pulse) * (0.4 + nf) * 0.9; }
+        let lines = 0;
         if (flare > 0.01) {
           const th = Math.max(1.4 / unit, 0.006);
-          I += flare * (0.3 + energy) * Math.exp(-Math.abs(py) / th) * Math.exp(-Math.abs(p0x) * 0.75) * smooth(0.55, 1, Math.abs(p0x)) * 1.5;
+          lines = flare * (0.3 + energy) * Math.exp(-Math.abs(py) / th) * Math.exp(-Math.abs(p0x) * 0.75) * smooth(0.55, 1, Math.abs(p0x)) * 1.5;
         }
         let H = glow * (0.5 * Math.exp(-Math.max(r - 1, 0) * 2.8) * smooth(0.2, 1, r) + 0.1 * (1 - smooth(0, 1, r))) * (0.6 + 0.6 * energy);
         const ex = Math.min(x + 0.5, bw - x - 0.5) / (0.5 * minSide);
-        const fade = smooth(0, 0.22, Math.min(ex, ey)) * core.flicker;
-        I *= fade; H *= fade;
+        const rcan = Math.hypot(x + 0.5 - bw / 2, y + 0.5 - bh / 2) / (0.5 * minSide);
+        const disk = 1 - smooth(0.7, 1, rcan);
+        I = (I * disk + lines * smooth(0, 0.22, Math.min(ex, ey))) * core.flicker;
+        H *= disk * core.flicker;
         const hot = Math.max(I - 0.8, 0) ** 2 * 0.6;
         const cr = 1 - Math.exp(-(I + 0.85 * hot + 0.6 * H) * 1.4);
         const cg = 1 - Math.exp(-(0.04 * I + 0.5 * hot) * 1.4);

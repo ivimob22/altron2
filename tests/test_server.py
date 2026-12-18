@@ -56,6 +56,17 @@ def test_plasma_core_knows_every_window_state():
     assert "window.AltronCore = api" in core            # окно Альтрона зовёт ядро прежним именем
 
 
+def test_window_uses_plasma_core(app_client):
+    """Окно Альтрона рисует плазменное ядро и ведёт в лабораторию; старого ядра нет."""
+    client, _ = app_client
+    page = client.get("/").text
+    assert '<script src="/static/plasma-core.js">' in page
+    assert 'src="/static/core.js"' not in page and not (WEB / "core.js").exists()
+    assert page.index("plasma-core.js") < page.index("app.js")   # app.js берёт window.AltronCore при загрузке
+    assert 'id="openLab" href="/lab"' in page
+    assert page.count('class="orb') >= 3
+
+
 def test_chat_stream(app_client, store):
     client, fake = app_client
     r = client.post("/api/chat", json={"text": "Сделай что-нибудь", "voice": True})

@@ -1782,6 +1782,12 @@
   });
   for (const b of document.querySelectorAll(".rail-btn")) b.addEventListener("click", () => openSection(b.dataset.section));
   els.orb.addEventListener("click", stopSpeaking);
+  // Лаборатория ядра: в браузере — в новой вкладке, в своём окне — на месте (там есть «← Альтрон»).
+  $("openLab").addEventListener("click", (e) => {
+    if (state.desktop) return;
+    e.preventDefault();
+    window.open("/lab", "_blank", "noopener");
+  });
   els.toggleSide.addEventListener("click", () => els.sidebar.classList.toggle("open"));
   els.modeToggle.addEventListener("click", () => {
     const smart = state.ollama && state.ollama.settings && state.ollama.settings.mode === "smart";
