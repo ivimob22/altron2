@@ -29,8 +29,10 @@ def say(*pieces, done=True):
 
 
 def call(name, args):
-    return [{"model": "altron", "message": {"role": "assistant", "content": "",
-                                           "tool_calls": [{"function": {"name": name, "arguments": args}}]},
+    # Так присылает настоящая Ollama 0.40: id вызова, аргументы объектом (или строкой — тоже поймём).
+    return [{"model": "altron", "message": {"role": "assistant", "content": "", "thinking": "думаю",
+                                           "tool_calls": [{"id": "call_7brlkwot", "function": {
+                                               "index": 0, "name": name, "arguments": args}}]},
              "done": False},
             {"model": "altron", "message": {"role": "assistant", "content": ""}, "done": True}]
 
@@ -92,6 +94,7 @@ def test_ollama_streams_answer_and_uses_tools(ollama_brain, store):
     assistant, tool = second["body"]["messages"][-2:]
     assert assistant["tool_calls"][0]["function"]["name"] == "remember"
     assert tool["role"] == "tool" and tool["tool_name"] == "remember" and "Запомнил" in tool["content"]
+    assert tool["tool_call_id"] == "call_7brlkwot"
 
     # разговор продолжается: модель видит прошлые сообщения, а Claude потом увидит ответ Ollama
     chat = store.get_chat(evs[0]["id"])

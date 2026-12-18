@@ -468,5 +468,8 @@ def ollama_turn(*, url: str, model: str, key: str, system: str, transcript: list
             else:
                 yield _tool_event(name)
                 out, is_err = run_tool(tctx, name, args)
-            messages.append({"role": "tool", "tool_name": name, "content": ("Ошибка: " + out) if is_err else out})
+            reply = {"role": "tool", "tool_name": name, "content": ("Ошибка: " + out) if is_err else out}
+            if call.get("id"):
+                reply["tool_call_id"] = call["id"]
+            messages.append(reply)
     raise ProviderError("Слишком много шагов подряд — остановился. Уточни, что сделать дальше.")
