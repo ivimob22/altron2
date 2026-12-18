@@ -1,19 +1,26 @@
 /* «Лицо» Альтрона: живое ядро на canvas.
  *
  * Слои снизу вверх: ореол, кольца-шкалы, сфера из частиц, два спутника на орбитах и горячее ядро.
- * Состояние (idle, listening, thinking, speaking) меняет цвет, скорость и «энергию»;
+ * Состояние меняет цвет, скорость и «энергию»: idle — ожидание, listening — слушает, processing — обработка
+ * (распознаёт фразу, отправляет просьбу), thinking — модель думает, executing — выполняет команду,
+ * speaking — говорит, error — ошибка.
  * kick() — короткий всплеск: слово в озвучке, услышанная фраза, новый кусок ответа.
- * Один цикл анимации на все ядра страницы; невидимые не рисуются, вкладка в фоне не тратит силы.
+ * Один цикл анимации на все ядра страницы, не чаще ~30 кадров в секунду; невидимые ядра не рисуются,
+ * а когда окно свёрнуто или вкладка в фоне, цикл останавливается совсем.
  */
 (() => {
   "use strict";
 
   const PALETTE = {
-    idle:      { a: [255, 77, 90],  b: [255, 150, 70],  deep: [70, 10, 24],  base: 0.18, spin: 1.0 },
-    listening: { a: [64, 200, 255], b: [130, 140, 255], deep: [8, 30, 64],   base: 0.38, spin: 1.4 },
-    thinking:  { a: [255, 176, 64], b: [255, 96, 60],   deep: [70, 30, 6],   base: 0.45, spin: 3.6 },
-    speaking:  { a: [255, 64, 110], b: [255, 205, 150], deep: [72, 8, 30],   base: 0.55, spin: 1.7 },
+    idle:       { a: [40, 150, 255],  b: [70, 230, 255],  deep: [4, 18, 52],   base: 0.18, spin: 1.0 },
+    listening:  { a: [0, 230, 255],   b: [120, 255, 230], deep: [0, 40, 60],   base: 0.40, spin: 1.4 },
+    processing: { a: [60, 140, 255],  b: [150, 200, 255], deep: [8, 20, 70],   base: 0.32, spin: 2.6 },
+    thinking:   { a: [120, 110, 255], b: [70, 210, 255],  deep: [20, 12, 70],  base: 0.45, spin: 3.6 },
+    executing:  { a: [0, 255, 190],   b: [60, 200, 255],  deep: [0, 50, 44],   base: 0.55, spin: 2.2 },
+    speaking:   { a: [30, 200, 255],  b: [200, 250, 255], deep: [4, 34, 70],   base: 0.55, spin: 1.7 },
+    error:      { a: [255, 70, 90],   b: [255, 150, 120], deep: [70, 8, 20],   base: 0.30, spin: 0.6 },
   };
+  const FRAME_MS = 1000 / 30;                 // ~30 FPS: глазу достаточно, процессору и видеокарте легче
   const TAU = Math.PI * 2;
   const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const cores = [];
@@ -81,6 +88,9 @@
       if (shared.state === "idle") target += Math.sin(t * 1.6) * 0.06;                       // дыхание
       if (shared.state === "speaking") target += Math.abs(Math.sin(t * 9.3) * Math.sin(t * 3.1 + 1)) * 0.35;
       if (shared.state === "thinking") target += Math.sin(t * 5) * 0.05;
+      if (shared.state === "processing") target += (Math.sin(t * 7) > 0.6 ? 0.12 : 0);      // короткие вспышки
+      if (shared.state === "executing") target += Math.abs(Math.sin(t * 4)) * 0.15;
+      if (shared.state === "error") target += Math.sin(t * 2.4) * 0.08;
       this.energy += (clamp(target, 0, 1.4) - this.energy) * (1 - Math.exp(-dt * 10));
       for (let i = 0; i < this.bars.length; i++) {
         const want = shared.state === "listening" || shared.state === "speaking"
@@ -207,8 +217,13 @@
   }
 
   let last = performance.now();
+  let raf = 0;
   function frame(now) {
-    const dt = Math.min(0.05, (now - last) / 1000);
+    raf = 0;
+    if (document.hidden) return;              // окно свёрнуто или вкладка в фоне: цикл стоит до visibilitychange
+    raf = requestAnimationFrame(frame);
+    if (now - last < FRAME_MS - 2) return;    // экран 60–144 Гц — рисуем только каждый второй-пятый кадр
+    const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
     shared.impulse *= Math.exp(-dt * 3.5);
     for (const core of cores) {
@@ -217,7 +232,11 @@
       core.step(dt);
       core.draw();
     }
-    if (!reduced) requestAnimationFrame(frame);
+  }
+  function start() {
+    if (reduced || raf || document.hidden) return;
+    last = performance.now();
+    raf = requestAnimationFrame(frame);
   }
 
   function redrawStill() {                    // без анимации: один кадр на каждое изменение
@@ -233,10 +252,13 @@
   window.AltronCore = {
     attach(host) { const core = new Core(host); cores.push(core); redrawStill(); return core; },
     setState(state) { if (PALETTE[state] && state !== shared.state) { shared.state = state; redrawStill(); } },
+    get state() { return shared.state; },
+    states: Object.keys(PALETTE),
     kick(amount = 0.4) { shared.impulse = Math.min(1, shared.impulse + amount); },
     refresh: redrawStill,
   };
 
   window.addEventListener("resize", redrawStill);
-  if (!reduced) requestAnimationFrame(frame);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) start(); });
+  start();
 })();

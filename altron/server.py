@@ -202,6 +202,7 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
             "credentials": any(brain.available(p) for p in NAMES),
             "brain": brain.choice(),
             "providers": providers_info(),
+            "active": (brain.candidates()[0] or [None])[0],   # кто ответит на следующее сообщение
             "profile": store.profile(),
             "voice": cfg.get("voice", {}),
             "web_search": bool(cfg.get("web_search", True)),
@@ -570,6 +571,17 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
     def window_control_set(body: dict) -> dict:
         store.set_setting("window_control", "1" if body.get("enabled") else "0")
         return window_control_get()
+
+    @app.get("/api/about")
+    def about() -> dict:
+        """Раздел «Об Альтроне»: версия и где лежат настройки, память и рабочая папка."""
+        import platform  # noqa: PLC0415
+        return {"name": cfg.get("assistant_name", "Альтрон"), "version": __version__,
+                "python": platform.python_version(), "os": f"{platform.system()} {platform.release()}",
+                "frozen": bool(getattr(sys, "frozen", False)), "home": str(cfg.home),
+                "config_dir": str(cfg.config_dir), "data_dir": str(cfg.data_dir), "database": store.path,
+                "schema_version": store.version, "workspace": str(cfg.workspace),
+                "window": app_info()["window"], "tray": app_info()["tray"]}
 
     @app.get("/api/tools")
     def tools_list() -> dict:

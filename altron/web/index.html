@@ -3,24 +3,33 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0b0f17">
+<meta name="theme-color" content="#030812">
 <title>Альтрон</title>
 <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-<div class="app">
-  <aside class="sidebar" id="sidebar">
+<div class="app" id="app">
+  <nav class="rail" aria-label="Разделы">
+    <button class="rail-btn active" type="button" data-section="home" title="Главная"><span aria-hidden="true">◉</span><small>Главная</small></button>
+    <button class="rail-btn" type="button" data-section="history" title="История разговоров"><span aria-hidden="true">☰</span><small>История</small></button>
+    <button class="rail-btn" type="button" data-section="memory" id="openMemory" title="Память и напоминания"><span aria-hidden="true">✦</span><small>Память</small></button>
+    <button class="rail-btn" type="button" data-section="tools" title="Инструменты"><span aria-hidden="true">⚒</span><small>Инструменты</small></button>
+    <button class="rail-btn" type="button" data-section="ai" id="openSettings" title="Настройки ИИ: мозг, ключи, своя модель"><span aria-hidden="true">⌬</span><small>ИИ</small></button>
+    <button class="rail-btn" type="button" data-section="voice" title="Голосовые настройки"><span aria-hidden="true">♪</span><small>Голос</small></button>
+    <button class="rail-btn" type="button" data-section="monitor" title="Мониторинг ПК"><span aria-hidden="true">▤</span><small>Монитор</small></button>
+    <button class="rail-btn" type="button" data-section="app" title="Настройки программы"><span aria-hidden="true">⚙</span><small>Программа</small></button>
+    <button class="rail-btn" type="button" data-section="about" title="Об Альтроне"><span aria-hidden="true">ⓘ</span><small>Об Альтроне</small></button>
+  </nav>
+
+  <aside class="sidebar" id="sidebar" aria-label="История разговоров">
     <div class="side-head">
+      <div class="side-title">История</div>
       <button class="btn primary wide" id="newChat" type="button">＋ Новый разговор</button>
     </div>
     <input class="chat-search" id="chatSearch" type="search" placeholder="Поиск по разговорам…" aria-label="Поиск по разговорам">
     <nav class="chat-list" id="chatList" aria-label="Разговоры"></nav>
-    <div class="side-foot">
-      <button class="btn ghost wide" id="openSettings" type="button">⚙️ Мозг и ключи</button>
-      <button class="btn ghost wide" id="openMemory" type="button">🧠 Память и напоминания</button>
-    </div>
   </aside>
 
   <main class="main">
@@ -32,6 +41,11 @@
           <div class="name" id="assistantName">Альтрон</div>
           <div class="state" id="stateText">готов</div>
         </div>
+      </div>
+      <div class="status-bar" aria-label="Состояние">
+        <span class="chip" id="brainChip" title="Кто отвечает">ИИ: …</span>
+        <span class="chip" id="ollamaChip" hidden title="Своя модель в Ollama">Ollama</span>
+        <span class="chip link" id="linkChip" data-on="0" title="Связь окна с Альтроном">связь…</span>
       </div>
       <div class="top-actions">
         <button class="pill mode-pill" id="modeToggle" type="button" hidden title="Режим своей модели: FAST — быстро, без размышлений; SMART — думает дольше, отвечает вдумчивее">⚡ FAST</button>
@@ -45,10 +59,11 @@
     <div class="banner" id="banner" hidden></div>
     <div class="banner" id="voiceBanner" hidden></div>
 
+    <div class="orb stage" id="stageOrb" data-state="idle" aria-hidden="true" hidden></div>
     <section class="messages" id="messages" aria-live="polite">
       <div class="empty" id="empty">
         <div class="orb big" data-state="idle" aria-hidden="true"></div>
-        <h1>Привет! Я <span class="glow">Альтрон</span>.</h1>
+        <h1>Привет! Я <span class="glow" id="emptyName">Альтрон</span>.</h1>
         <p>Пиши или включи микрофон и скажи: <b>«Альтрон, какая завтра погода?»</b></p>
         <div class="hints">
           <button type="button" class="hint">Давай познакомимся</button>
@@ -63,6 +78,7 @@
     <form class="composer" id="composer" autocomplete="off">
       <button class="icon-btn" id="pushToTalk" type="button" title="Сказать одну фразу (без имени)" aria-label="Сказать голосом">🎤</button>
       <textarea id="input" rows="1" placeholder="Напиши Альтрону…" aria-label="Сообщение"></textarea>
+      <button class="btn stop" id="stopBtn" type="button" hidden title="Остановить ответ и озвучку (Esc)" aria-label="Остановить">■</button>
       <button class="btn primary" id="send" type="submit" aria-label="Отправить">➤</button>
     </form>
     <div class="interim" id="interim" aria-live="polite"></div>
@@ -90,7 +106,7 @@
 
 <dialog id="settingsDialog">
   <form method="dialog" class="dlg-head">
-    <h2>Мозг и ключи</h2>
+    <h2>Настройки ИИ</h2>
     <button class="icon-btn" aria-label="Закрыть">✕</button>
   </form>
   <h3>Кто отвечает</h3>
@@ -104,7 +120,8 @@
     </select>
   </label>
   <p class="muted small">Если выбранный не сможет ответить (кончились деньги, лимит, нет связи), сразу ответит следующий, у кого есть ключ.
-    Поиск в интернете есть только у Claude; открывать сайты и программы умеют все (у Ollama — если модель умеет инструменты).</p>
+    Поиск в интернете у Claude свой, у остальных — по ключу Brave Search или Tavily (ниже); открывать сайты и программы
+    умеют все (у Ollama — если модель умеет инструменты).</p>
   <h3>Своя нейросеть</h3>
   <div id="ollamaBox" class="providers"></div>
   <h3>Ключи</h3>
@@ -114,13 +131,58 @@
   <p class="muted small">У Claude поиск свой. Gemini, Grok и своей модели Альтрон может искать через Brave Search или Tavily —
     по вашему ключу; в сервис уходит только поисковый запрос. Без ключа Альтрон честно скажет, что проверить в интернете не может.</p>
   <p class="muted small">Ключи хранятся только на этом компьютере, в папке config рядом с Альтроном, и никуда не отправляются, кроме своего сервиса.</p>
-  <h3>Голос</h3>
+</dialog>
+
+
+<dialog id="voiceDialog">
+  <form method="dialog" class="dlg-head">
+    <h2>Голос</h2>
+    <button class="icon-btn" aria-label="Закрыть">✕</button>
+  </form>
+  <p class="muted small">Распознавание и озвучка. Локальные движки (faster-whisper, sherpa-onnx, Piper) и их модели
+    ставятся отдельно и только с вашего согласия; с ними звук не уходит с компьютера.
+    Микрофон включается только кнопкой 🎙 или 🎤, пока он слушает — значок горит.</p>
   <div id="voiceBox" class="voice-box"><p class="muted small">Загружаю…</p></div>
+</dialog>
+
+<dialog id="toolsDialog">
+  <form method="dialog" class="dlg-head">
+    <h2>Инструменты</h2>
+    <button class="icon-btn" aria-label="Закрыть">✕</button>
+  </form>
+  <p class="muted small">Что Альтрон умеет делать сам. Произвольные команды и код он не выполняет; программы — только
+    из списка установленных, файлы — только в рабочей папке.</p>
   <section id="winctlBox" hidden>
     <h3>Управление окнами Windows</h3>
     <label class="check"><input type="checkbox" id="winctlToggle"> Разрешить Альтрону переключать, сворачивать и закрывать окна и открывать «Параметры»</label>
     <p class="muted small">Закрыть окно или нажать кнопку в программе Альтрон может только после вашего «Разрешить» в этом окне.</p>
   </section>
+  <div id="toolList" class="tool-groups"><p class="muted small">Загружаю…</p></div>
+  <h3>Последние запуски</h3>
+  <div id="toolStats" class="muted small"></div>
+</dialog>
+
+<dialog id="monitorDialog" class="wide-dlg">
+  <form method="dialog" class="dlg-head">
+    <h2>Мониторинг ПК</h2>
+    <button class="icon-btn" aria-label="Закрыть">✕</button>
+  </form>
+  <div id="monWarn" class="mon-warn"></div>
+  <div class="mon-grid" id="monGrid"><p class="muted small">Загружаю…</p></div>
+  <h3>Своя модель</h3>
+  <div id="monModel" class="mon-model"></div>
+  <h3>Инструменты</h3>
+  <div id="monTools" class="muted small"></div>
+  <h3>Советы для этого компьютера</h3>
+  <div id="monAdvice" class="recommend"></div>
+  <p class="muted small">Совет ничего не меняет сам: настройку применяет только кнопка. Модели здесь не скачиваются.</p>
+</dialog>
+
+<dialog id="appDialog">
+  <form method="dialog" class="dlg-head">
+    <h2>Настройки программы</h2>
+    <button class="icon-btn" aria-label="Закрыть">✕</button>
+  </form>
   <section id="windowBox" hidden>
     <h3>Окно и трей</h3>
     <label class="check"><input type="checkbox" id="closeToTray"> Крестик прячет окно в трей (Альтрон продолжает работать)</label>
@@ -132,10 +194,35 @@
     </div>
     <p class="muted small" id="windowNote"></p>
   </section>
+  <section>
+    <h3>Окно</h3>
+    <label class="check"><input type="checkbox" id="speakToggleBox"> Озвучивать ответы на голосовые просьбы</label>
+    <div class="hotkey-row">
+      <span>Масштаб</span>
+      <button class="btn" type="button" id="zoomOut" aria-label="Мельче">−</button>
+      <span id="zoomValue">100%</span>
+      <button class="btn" type="button" id="zoomIn" aria-label="Крупнее">＋</button>
+      <button class="btn ghost" type="button" id="zoomReset">Сбросить</button>
+    </div>
+  </section>
+  <p class="muted small" id="appNoWindow" hidden>Это обычный браузер: трей, автозапуск и клавиша вызова есть в окне Альтрона
+    (Altron.exe на Windows).</p>
   <div class="dlg-foot" id="appFoot" hidden>
     <span class="muted small" id="appVersion"></span>
     <button class="btn ghost" id="quitApp" type="button">⏻ Выключить Альтрона</button>
   </div>
+</dialog>
+
+<dialog id="aboutDialog">
+  <form method="dialog" class="dlg-head">
+    <h2>Об Альтроне</h2>
+    <button class="icon-btn" aria-label="Закрыть">✕</button>
+  </form>
+  <div class="about-hero"><div class="orb about-orb" data-state="idle" aria-hidden="true"></div>
+    <div><div class="about-name" id="aboutName">Альтрон</div><div class="muted" id="aboutVersion"></div></div></div>
+  <dl class="about-list" id="aboutList"></dl>
+  <p class="muted small">Голосовой помощник для компьютера. Ключи хранятся только в папке config, память — в базе SQLite
+    в папке data; перед изменением схемы базы делается копия в data/backups.</p>
 </dialog>
 
 <div class="confirms" id="confirms" aria-live="assertive"></div>

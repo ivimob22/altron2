@@ -17,6 +17,12 @@
     hotkeyInput: $("hotkeyInput"), hotkeySave: $("hotkeySave"), windowNote: $("windowNote"), voiceBox: $("voiceBox"),
     winctlBox: $("winctlBox"), factSearch: $("factSearch"), factAdd: $("factAdd"), memBackup: $("memBackup"),
     chatSearch: $("chatSearch"), searchBox: $("searchBox"), winctlToggle: $("winctlToggle"), confirms: $("confirms"),
+    stopBtn: $("stopBtn"), brainChip: $("brainChip"), ollamaChip: $("ollamaChip"), linkChip: $("linkChip"),
+    voiceDialog: $("voiceDialog"), toolsDialog: $("toolsDialog"), monitorDialog: $("monitorDialog"),
+    appDialog: $("appDialog"), aboutDialog: $("aboutDialog"), toolList: $("toolList"), toolStats: $("toolStats"),
+    monGrid: $("monGrid"), monWarn: $("monWarn"), monModel: $("monModel"), monTools: $("monTools"), monAdvice: $("monAdvice"),
+    speakToggleBox: $("speakToggleBox"), zoomValue: $("zoomValue"), appNoWindow: $("appNoWindow"),
+    aboutList: $("aboutList"), aboutName: $("aboutName"), aboutVersion: $("aboutVersion"), emptyName: $("emptyName"),
   };
   const BRAIN_NAMES = { claude: "Claude", gemini: "Gemini", grok: "Grok", ollama: "Ollama" };
   const core = window.AltronCore || { attach() {}, setState() {}, kick() {} };
@@ -38,6 +44,13 @@
     desktop: !!window.pywebview,
     modelLoading: "",
     ollama: null,
+    // Что сейчас делает ядро, пока идёт ответ: processing — отправка и подготовка, thinking — модель думает
+    // и пишет, executing — выполняет команду (инструмент). errorUntil — сколько ещё показывать ошибку.
+    phase: "processing",
+    errorUntil: 0,
+    transcribing: false,
+    activeBrain: null,
+    brainName: "",
   };
 
   // ---------- своё окно (Windows: WebView2) ----------
@@ -61,17 +74,21 @@
   function applyZoom(z) {
     document.documentElement.style.zoom = z === 1 ? "" : String(z);
     localStorage.setItem("altron.zoom", String(z));
+    if (els.zoomValue) els.zoomValue.textContent = Math.round(z * 100) + "%";
     if (core.refresh) core.refresh();
+  }
+  function stepZoom(dir) {
+    const cur = parseFloat(localStorage.getItem("altron.zoom")) || 1;
+    let i = ZOOMS.findIndex((z) => z >= cur - 0.001);
+    if (i < 0) i = ZOOMS.indexOf(1);
+    applyZoom(dir === 0 ? 1 : ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, i + dir))]);
   }
   if (state.desktop) applyZoom(parseFloat(localStorage.getItem("altron.zoom")) || 1);
   document.addEventListener("keydown", (e) => {
     if (!state.desktop || !(e.ctrlKey || e.metaKey)) return;
-    const cur = parseFloat(localStorage.getItem("altron.zoom")) || 1;
-    let i = ZOOMS.findIndex((z) => z >= cur - 0.001);
-    if (i < 0) i = ZOOMS.indexOf(1);
-    if (e.key === "+" || e.key === "=") applyZoom(ZOOMS[Math.min(i + 1, ZOOMS.length - 1)]);
-    else if (e.key === "-" || e.key === "_") applyZoom(ZOOMS[Math.max(i - 1, 0)]);
-    else if (e.key === "0") applyZoom(1);
+    if (e.key === "+" || e.key === "=") stepZoom(1);
+    else if (e.key === "-" || e.key === "_") stepZoom(-1);
+    else if (e.key === "0") stepZoom(0);
     else return;
     e.preventDefault();
   });
@@ -162,7 +179,7 @@
   }
 
   function addMessage(role, text, opts = {}) {
-    els.empty.hidden = true;
+    els.empty.hidden = true; $("stageOrb").hidden = false;
     const wrap = document.createElement("div");
     wrap.className = `msg ${role}`;
     const tools = document.createElement("div");
@@ -203,23 +220,30 @@
 
   function clearMessages() {
     for (const n of [...els.messages.children]) if (n !== els.empty) n.remove();
-    els.empty.hidden = false;
+    els.empty.hidden = false; $("stageOrb").hidden = true;
     if (core.refresh) core.refresh();
   }
 
+  const STATE_TEXT = { listening: "слушаю", processing: "обрабатываю…", thinking: "думаю…",
+                       executing: "выполняю команду…", speaking: "говорю", error: "ошибка" };
   function setOrb(s) {
     for (const o of document.querySelectorAll(".orb")) o.dataset.state = s;
+    document.documentElement.dataset.state = s;
     core.setState(s);
     const idle = state.modelLoading ? "загружаю модель…" : state.micOn ? "жду слова «Альтрон»" : "готов";
-    els.stateText.textContent = { idle, listening: "слушаю", thinking: "думаю…", speaking: "говорю" }[s] || s;
+    els.stateText.textContent = s === "idle" ? idle : STATE_TEXT[s] || s;
+    els.stopBtn.hidden = !(state.busy || state.speaking);
   }
 
   function refreshOrb() {
     if (state.speaking) setOrb("speaking");
-    else if (state.busy) setOrb("thinking");
-    else if (Date.now() < state.followUntil) setOrb("listening");
+    else if (state.busy) setOrb(state.phase);
+    else if (state.transcribing) setOrb("processing");
+    else if (Date.now() < state.errorUntil) setOrb("error");
+    else if (Date.now() < state.followUntil || ptt || (local.once && local.stream)) setOrb("listening");
     else setOrb("idle");
   }
+  function showError() { state.errorUntil = Date.now() + 4000; refreshOrb(); }
 
   // ---------- разговоры ----------
   async function loadChats() {
@@ -267,6 +291,7 @@
     text = text.trim();
     if (!text || state.busy) return;
     state.busy = true;
+    state.phase = "processing";
     els.send.disabled = true;
     refreshOrb();
     addMessage("user", text, { ts: new Date().toISOString(), channel: viaVoice ? "voice" : "web" });
@@ -287,7 +312,9 @@
       await readSSE(res, (ev) => {
           if (ev.type === "chat") {
             if (state.chatId !== ev.id) { state.chatId = ev.id; localStorage.setItem("altron.chat", ev.id); }
+            state.phase = "thinking"; refreshOrb();
           } else if (ev.type === "text") {
+            if (state.phase !== "thinking") { state.phase = "thinking"; refreshOrb(); }
             if (liveChip) { liveChip.classList.remove("live"); liveChip = null; }
             full += ev.text;
             core.kick(0.06);
@@ -296,13 +323,18 @@
             scrollDown();
           } else if (ev.type === "tool") {
             if (liveChip) liveChip.classList.remove("live");
-            liveChip = chip(ev.label, true);
+            const action = !["notice", "brain", "switch", "stopped", "compact"].includes(ev.name);
+            liveChip = chip(ev.label, action);
             ans.tools.appendChild(liveChip);
+            if (!action) liveChip = null;
+            state.phase = action ? "executing" : "thinking"; refreshOrb();
             core.kick(0.35);
             scrollDown();
           } else if (ev.type === "done") {
             brain = ev.brain || "";
+            if (brain) setBrainChip(brain);
           } else if (ev.type === "error") {
+            showError();
             ans.wrap.insertBefore(errorBox(ev.message), ans.meta);
             if (speaker && !full) speaker.push("Не получилось. " + ev.message);
           }
@@ -311,6 +343,7 @@
       ans.wrap.insertBefore(errorBox("Альтрон не отвечает: похоже, он выключен. " +
         "Запусти Altron.exe снова и повтори сообщение."), ans.meta);
       els.offline.hidden = false;
+      showError();
     } finally {
       if (liveChip) liveChip.classList.remove("live");
       ans.bubble.classList.remove("cursor");
@@ -578,6 +611,7 @@
     local.talking = false; local.chunks = [];
     if (voiced < 250) { els.interim.textContent = ""; return; }   // щелчок или шум — не фраза
     local.sending = true;
+    state.transcribing = true; refreshOrb();
     els.interim.textContent = "🎙 распознаю…";
     try {
       const res = await fetch("/api/voice/transcribe", { method: "POST", headers: { "Content-Type": "audio/wav" }, body: encodeWav(chunks, rate) });
@@ -590,7 +624,7 @@
       els.interim.textContent = "";
       toast("Не распознал: " + e.message);
       if (res409(e)) { setMic(false); stopLocalListening(); }
-    } finally { local.sending = false; refreshOrb(); }
+    } finally { local.sending = false; state.transcribing = false; refreshOrb(); }
   }
   const res409 = (e) => /не скачана|не установлен|не выбран|не запустился|Не понял/.test(e.message);
 
@@ -737,11 +771,12 @@
     const es = new EventSource("/api/events");
     // Постоянное соединение с Альтроном: оборвалось — значит, он выключен; браузер сам переподключится.
     let wasOffline = false;
-    es.onerror = () => { if (es.readyState !== EventSource.OPEN) { els.offline.hidden = false; wasOffline = true; } };
+    es.onerror = () => { if (es.readyState !== EventSource.OPEN) { els.offline.hidden = false; wasOffline = true; setLink(false); } };
     es.onopen = () => {
       els.offline.hidden = true;
+      setLink(true);
       api("/api/confirm").then((list) => list.forEach((c) => showConfirm({ ...c, timeout: 60 }))).catch(() => {});
-      if (wasOffline) { wasOffline = false; api("/api/status").then((st) => updateBanner(st.providers || [])).catch(() => {}); }
+      if (wasOffline) { wasOffline = false; api("/api/status").then((st) => { updateBanner(st.providers || []); applyStatus(st); }).catch(() => {}); }
     };
     es.onmessage = (m) => {
       let ev;
@@ -767,7 +802,7 @@
       stopSpeaking();
       if (state.micOn) setMic(false);
       toast("Голос приостановлен: микрофон выключен, ответ вслух остановлен.");
-    } else if (action === "settings") openSettings().catch(() => {});
+    } else if (action === "settings") openSection("ai");
   }
 
   // ---------- «Разрешить?» для опасных действий ----------
@@ -954,7 +989,39 @@
     state.modelLoading = ev.state === "checking" || ev.state === "loading" ? (ev.message || "загружаю модель…") : "";
     if (ev.state === "ready" && was) toast(ev.message || "Модель готова.");
     else if (["missing", "offline", "error"].includes(ev.state) && ev.message) toast(ev.message);
+    setOllamaChip(ev.state, ev.message);
     refreshOrb();
+  }
+
+  // ---------- строка состояния: кто отвечает, Ollama, связь ----------
+  const OLLAMA_CHIP = { idle: ["Ollama: подключена", "idle"], checking: ["Ollama: проверяю…", "busy"], loading: ["Ollama: загружаю модель…", "busy"],
+                        ready: ["Ollama: готова", "on"], unloaded: ["Ollama: модель выгружена", "idle"], missing: ["Ollama: нет модели", "bad"],
+                        offline: ["Ollama: не запущена", "bad"], error: ["Ollama: ошибка", "bad"] };
+  function setOllamaChip(st, message) {
+    const [text, cls] = OLLAMA_CHIP[st] || [`Ollama: ${st}`, "idle"];
+    els.ollamaChip.textContent = text;
+    els.ollamaChip.dataset.kind = cls;
+    els.ollamaChip.title = message || "Своя модель в Ollama";
+  }
+  function setBrainChip(id) {
+    state.activeBrain = id || null;
+    const p = state.providers && state.providers.find((x) => x.id === id);
+    const model = p && p.model ? ` · ${p.model}` : "";
+    els.brainChip.textContent = id ? `ИИ: ${BRAIN_NAMES[id] || id}${model}` : "ИИ: не подключён";
+    els.brainChip.dataset.kind = id ? "on" : "bad";
+    els.ollamaChip.hidden = !(state.providers || []).some((x) => x.id === "ollama" && x.key);
+  }
+  function setLink(on) {
+    els.linkChip.dataset.on = on ? "1" : "0";
+    els.linkChip.textContent = on ? "на связи" : "нет связи";
+  }
+  function applyStatus(st) {
+    state.providers = st.providers || [];
+    setBrainChip(st.active || null);
+    const name = st.name || "Альтрон";
+    els.assistantName.textContent = name;
+    if (els.emptyName) els.emptyName.textContent = name;
+    if (st.ollama) setOllamaChip(st.ollama.state, st.ollama.message);
   }
 
   // ---------- режим своей модели: FAST / SMART ----------
@@ -990,7 +1057,7 @@
     fillList(els.reminderList, reminders, (r) => `${r.due.replace("T", " ").slice(0, 16)}${r.repeat !== "none" ? " 🔁" : ""} — ${r.text}`,
       (r) => api(`/api/reminders/${r.id}`, { method: "DELETE" }), "Напоминаний нет.");
     renderFacts(facts);
-    if (!els.memoryDialog.open) els.memoryDialog.showModal();
+    showDialog(els.memoryDialog);
   }
 
   // Факты: ★ важное, правка по щелчку, удаление.
@@ -1453,16 +1520,210 @@
     const st = await api("/api/status");
     els.brainSelect.value = st.brain || "auto";
     applyProviders(st.providers || []);
+    applyStatus(st);
+    api("/api/websearch").then(renderSearch).catch(() => {});
+    showDialog(els.settingsDialog);
+  }
+
+  // ---------- разделы ----------
+  const DIALOGS = () => [els.memoryDialog, els.settingsDialog, els.voiceDialog, els.toolsDialog, els.monitorDialog,
+                         els.appDialog, els.aboutDialog];
+  // Разделы — панели рядом с полосой разделов (не модальные): между ними можно переключаться сразу.
+  function showDialog(dlg) {
+    for (const d of DIALOGS()) if (d !== dlg && d.open) d.close();
+    dlg.classList.add("panel");
+    if (!dlg.open) dlg.show();
+    dlg.scrollTop = 0;
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || e.defaultPrevented) return;
+    const open = DIALOGS().find((d) => d.open);
+    if (open) { e.preventDefault(); open.close(); }
+  });
+  function markSection(name) {
+    for (const b of document.querySelectorAll(".rail-btn")) b.classList.toggle("active", b.dataset.section === name);
+  }
+  const SECTIONS = {
+    home: async () => { for (const d of DIALOGS()) if (d.open) d.close(); els.sidebar.classList.remove("open"); els.input.focus(); },
+    history: async () => {
+      for (const d of DIALOGS()) if (d.open) d.close();
+      if (window.matchMedia("(max-width: 760px)").matches) els.sidebar.classList.add("open");
+      else document.documentElement.classList.toggle("side-collapsed");
+      if (!document.documentElement.classList.contains("side-collapsed")) els.chatSearch.focus();
+      localStorage.setItem("altron.side", document.documentElement.classList.contains("side-collapsed") ? "hidden" : "shown");
+    },
+    memory: () => openMemory(),
+    tools: () => openTools(),
+    ai: () => openSettings(),
+    voice: () => openVoice(),
+    monitor: () => openMonitor(),
+    app: () => openAppSettings(),
+    about: () => openAbout(),
+  };
+  async function openSection(name) {
+    const fn = SECTIONS[name];
+    if (!fn) return;
+    markSection(name === "history" ? "home" : name);
+    try { await fn(); } catch (e) { toast("Не удалось открыть раздел: " + e.message); markSection("home"); }
+  }
+  for (const d of DIALOGS()) d.addEventListener("close", () => { if (!DIALOGS().some((x) => x.open)) { markSection("home"); stopMonitor(); } });
+
+  async function openVoice() {
+    showDialog(els.voiceDialog);
+    await loadVoice().catch((e) => { els.voiceBox.textContent = "Не удалось загрузить настройки голоса: " + e.message; });
+  }
+
+  async function openAppSettings() {
+    const st = await api("/api/status");
     els.appVersion.textContent = `Альтрон ${st.version || ""}`;
     els.appFoot.hidden = !(st.app && st.app.can_quit);
-    loadWindowSettings(st.app).catch(() => { els.windowBox.hidden = true; });
-    api("/api/window-control").then((w) => {
-      els.winctlBox.hidden = !w.supported || !w.allowed_by_config;
-      els.winctlToggle.checked = w.enabled;
-    }).catch(() => { els.winctlBox.hidden = true; });
-    api("/api/websearch").then(renderSearch).catch(() => {});
-    loadVoice().catch((e) => { els.voiceBox.textContent = "Не удалось загрузить настройки голоса: " + e.message; });
-    if (!els.settingsDialog.open) els.settingsDialog.showModal();
+    els.appNoWindow.hidden = !!(st.app && st.app.window);
+    els.speakToggleBox.checked = state.speakOn;
+    for (const id of ["zoomOut", "zoomIn", "zoomReset"]) $(id).parentElement.hidden = !state.desktop;
+    els.zoomValue.textContent = Math.round((parseFloat(localStorage.getItem("altron.zoom")) || 1) * 100) + "%";
+    showDialog(els.appDialog);
+    await loadWindowSettings(st.app).catch(() => { els.windowBox.hidden = true; });
+  }
+
+  async function openTools() {
+    showDialog(els.toolsDialog);
+    const info = await api("/api/tools");
+    const w = info.window_control;
+    els.winctlBox.hidden = !w.supported || !w.allowed_by_config;
+    els.winctlToggle.checked = w.enabled;
+    els.toolList.innerHTML = "";
+    for (const g of info.groups) {
+      const items = info.tools.filter((t) => t.group === g);
+      if (!items.length) continue;
+      const box = document.createElement("section"); box.className = "tool-group";
+      const h = document.createElement("h3"); h.textContent = g; box.appendChild(h);
+      for (const t of items) {
+        const row = document.createElement("div"); row.className = "tool-row" + (t.enabled ? "" : " off");
+        const name = document.createElement("b"); name.textContent = t.label;
+        const code = document.createElement("code"); code.textContent = t.name; name.appendChild(code);
+        const tag = document.createElement("span"); tag.className = "tool-tag";
+        tag.textContent = t.enabled ? (t.confirm ? "с подтверждением" : "включён") : "выключен";
+        const desc = document.createElement("div"); desc.className = "muted small";
+        desc.textContent = t.enabled ? t.description : `${t.description} — ${t.off_reason}.`;
+        row.title = t.name;
+        row.append(name, tag, desc);
+        box.appendChild(row);
+      }
+      els.toolList.appendChild(box);
+    }
+    els.toolStats.textContent = info.stats.length
+      ? info.stats.map((t) => `${t.name}: ${t.count}×, в среднем ${fmtMs(t.avg_ms)}`).join(" · ")
+      : "С запуска Альтрона инструменты ещё не запускались.";
+  }
+
+  async function openAbout() {
+    const a = await api("/api/about");
+    els.aboutName.textContent = a.name;
+    els.aboutVersion.textContent = `версия ${a.version}${a.frozen ? " · Altron.exe" : ""}`;
+    const rows = [["Python", a.python], ["Система", a.os], ["Папка Альтрона", a.home], ["Настройки и ключи", a.config_dir],
+                  ["Память (база)", `${a.database} · схема ${a.schema_version}`], ["Рабочая папка", a.workspace],
+                  ["Окно", a.window ? "своё окно" : "браузер"], ["Трей", a.tray ? "есть" : "нет"]];
+    els.aboutList.innerHTML = "";
+    for (const [k, v] of rows) {
+      const dt = document.createElement("dt"); dt.textContent = k;
+      const dd = document.createElement("dd"); dd.textContent = v;
+      els.aboutList.append(dt, dd);
+    }
+    showDialog(els.aboutDialog);
+  }
+
+  // ---------- мониторинг ПК ----------
+  let monTimer = null;
+  const fmtMs = (ms) => ms == null ? "—" : ms >= 1000 ? (ms / 1000).toFixed(1) + " с" : Math.round(ms) + " мс";
+  function meter(label, pct, text) {
+    const el = document.createElement("div"); el.className = "meter";
+    const p = Math.max(0, Math.min(100, pct || 0));
+    el.innerHTML = `<div class="meter-head"><span></span><b></b></div><div class="bar"><i></i></div>`;
+    el.querySelector("span").textContent = label;
+    el.querySelector("b").textContent = text;
+    el.querySelector("i").style.width = p + "%";
+    el.dataset.level = p > 90 ? "hot" : p > 70 ? "warm" : "ok";
+    return el;
+  }
+  function stopMonitor() { if (monTimer) { clearTimeout(monTimer); monTimer = null; } }
+  async function refreshMonitor() {
+    monTimer = null;
+    if (!els.monitorDialog.open) return;
+    try {
+      const m = await api("/api/monitor");
+      els.monGrid.innerHTML = "";
+      if (m.cpu) els.monGrid.appendChild(meter("Процессор", m.cpu.percent, `${Math.round(m.cpu.percent)}% · ${m.cpu.threads} потоков`));
+      if (m.ram) els.monGrid.appendChild(meter("Оперативная память", m.ram.percent, `${GB(m.ram.used)} из ${GB(m.ram.total)} ГБ`));
+      for (const g of m.gpus || []) {
+        els.monGrid.appendChild(meter(`Видеопамять · ${g.name}`, g.total ? (g.used / g.total) * 100 : 0, `${GB(g.used)} из ${GB(g.total)} ГБ`));
+        if (g.util != null) els.monGrid.appendChild(meter("Загрузка видеокарты", g.util, `${Math.round(g.util)}%`));
+      }
+      if (!m.cpu && !m.ram) els.monGrid.innerHTML = "<p class='muted small'>Нет пакета psutil — процессор и память не видны.</p>";
+      else if (!(m.gpus || []).length) els.monGrid.insertAdjacentHTML("beforeend", "<p class='muted small'>Видеокарта NVIDIA не найдена (нет nvidia-smi).</p>");
+      if (m.altron_ram) els.monGrid.insertAdjacentHTML("beforeend", `<p class='muted small'>Сам Альтрон занимает ${Math.round(m.altron_ram / 2 ** 20)} МБ памяти.</p>`);
+      els.monWarn.innerHTML = "";
+      for (const w of m.warnings || []) { const d = document.createElement("div"); d.className = "warn-line"; d.textContent = "⚠ " + w; els.monWarn.appendChild(d); }
+      const loaded = (m.ollama || []).map((x) => `${x.name}: ${GB(x.size_vram || 0)} ГБ в видеокарте (${x.gpu_percent ?? 100}%)`);
+      const mt = m.metrics || {};
+      const last = mt.last;
+      const lines = [
+        m.model ? `Модель: ${m.model}${m.smart_model ? ` · SMART: ${m.smart_model}` : ""} · режим ${(m.mode || "fast").toUpperCase()} · num_ctx ${m.num_ctx}` : "Своя модель не подключена.",
+        loaded.length ? `В памяти: ${loaded.join("; ")}` : "В памяти сейчас ни одной модели.",
+        last ? `Последний ответ: первый токен через ${fmtMs(last.ttft_ms)}, ${last.tokens_per_s ?? "—"} ток/с, подсказка ${last.prompt_tokens ?? "—"} ток.` : "",
+        mt.avg_tokens_per_s ? `В среднем: ${mt.avg_tokens_per_s} ток/с, первый токен через ${fmtMs(mt.avg_ttft_ms)}` : "",
+        (mt.loads || []).length ? `Загрузка модели: ${mt.loads.map((l) => fmtMs(l.load_ms)).join(", ")}` : "",
+      ].filter(Boolean);
+      els.monModel.innerHTML = "";
+      for (const l of lines) { const d = document.createElement("div"); d.textContent = l; els.monModel.appendChild(d); }
+      els.monTools.textContent = (mt.tools || []).length
+        ? mt.tools.map((t) => `${t.name}: ${t.count}×, ${fmtMs(t.avg_ms)} (макс. ${fmtMs(t.max_ms)})`).join(" · ")
+        : "Инструменты ещё не запускались.";
+    } catch (e) { els.monGrid.textContent = "Нет данных: " + e.message; }
+    if (els.monitorDialog.open && !document.hidden) monTimer = setTimeout(refreshMonitor, 2500);
+  }
+  async function loadAdvice() {
+    const a = await api("/api/monitor/advice");
+    const r = a.recommended || {};
+    els.monAdvice.innerHTML = "";
+    const why = document.createElement("div"); why.className = "muted small"; why.textContent = r.why || ""; els.monAdvice.appendChild(why);
+    const NAMES = { model: "Основная модель", smart_model: "Модель для SMART", num_ctx: "Окно контекста (num_ctx)",
+                    keep_alive: "Держать в памяти", num_predict: "Длина ответа (num_predict)", temperature: "Температура" };
+    const keys = Object.keys(a.differs || {});
+    if (!keys.length) { why.textContent += (why.textContent ? ". " : "") + "Текущие настройки совпадают с советом."; return; }
+    for (const k of keys) {
+      const row = document.createElement("div"); row.className = "rec-row";
+      const t = document.createElement("div");
+      t.textContent = `${NAMES[k] || k}: сейчас ${a.current[k] === "" ? "—" : a.current[k]}, совет — ${a.differs[k]}`;
+      const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.textContent = "Применить";
+      b.addEventListener("click", async () => {
+        b.disabled = true;
+        try {
+          const r2 = await postJSON("/api/ollama/settings", { [k]: a.differs[k] });
+          const p = (r2.providers || []).find((x) => x.id === "ollama");
+          if (p) showMode(p);
+          toast("Сохранено. Модели не скачиваются: если её нет в Ollama, скачайте в «Настройки ИИ».");
+          loadAdvice().catch(() => {});
+        } catch (e) { b.disabled = false; toast("Не получилось: " + e.message); }
+      });
+      row.append(t, b);
+      els.monAdvice.appendChild(row);
+    }
+  }
+  async function openMonitor() {
+    showDialog(els.monitorDialog);
+    stopMonitor();
+    await refreshMonitor();
+    loadAdvice().catch((e) => { els.monAdvice.textContent = "Советы недоступны: " + e.message; });
+  }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && els.monitorDialog.open && !monTimer) refreshMonitor(); });
+
+  // ---------- «Стоп» ----------
+  async function stopAnswer() {
+    stopSpeaking();
+    state.pendingFollow = false;
+    if (state.busy && state.chatId) {
+      try { await postJSON("/api/chat/stop", { chat_id: state.chatId }); } catch (e) { toast("Не получилось остановить: " + e.message); }
+    }
   }
 
   function updateBanner(providers) {
@@ -1470,14 +1731,14 @@
     els.banner.hidden = false;
     els.banner.innerHTML = `<div class="key-form"><div>Чтобы Альтрон заработал, нужен хотя бы один мозг: ключ Claude, Gemini или Grok
       или своя нейросеть в Ollama — бесплатно, прямо на этом компьютере.</div><div><button class="btn primary" type="button" id="bannerSettings">⚙️ Подключить мозг</button></div></div>`;
-    $("bannerSettings").addEventListener("click", () => openSettings().catch((e) => toast("Не удалось открыть настройки: " + e.message)));
+    $("bannerSettings").addEventListener("click", () => openSection("ai"));
   }
 
   // ---------- запуск ----------
   async function init() {
     try {
       const st = await api("/api/status");
-      els.assistantName.textContent = st.name || "Альтрон";
+      applyStatus(st);
       if (st.voice) state.voice = { ...state.voice, ...st.voice };
       if (st.voice_engines) { state.engines = { ...state.engines, ...st.voice_engines }; pickVoice(); }
       updateBanner(st.providers || []);
@@ -1485,6 +1746,7 @@
       if (st.ollama) onOllamaState({ ...st.ollama, state: st.ollama.state === "ready" ? "idle" : st.ollama.state });
     } catch {}
     els.speakToggle.setAttribute("aria-pressed", String(state.speakOn));
+    if (localStorage.getItem("altron.side") === "hidden") document.documentElement.classList.add("side-collapsed");
     // В своём окне без распознавания речи кнопки микрофона не гасим: они предложат голосовой режим в браузере.
     if (!SR && !state.desktop && !usesLocalStt()) { els.micToggle.disabled = true; els.pushToTalk.disabled = true; els.micToggle.title = "Распознавание речи недоступно в этом браузере"; }
     try { await openChat(state.chatId); } catch {}
@@ -1501,12 +1763,23 @@
   els.newChat.addEventListener("click", () => { openChat(null); els.sidebar.classList.remove("open"); els.input.focus(); });
   els.micToggle.addEventListener("click", () => setMic(!state.micOn));
   els.pushToTalk.addEventListener("click", pushToTalk);
-  els.speakToggle.addEventListener("click", () => {
-    state.speakOn = !state.speakOn;
+  function setSpeak(on) {
+    state.speakOn = on;
     localStorage.setItem("altron.speak", state.speakOn ? "on" : "off");
     els.speakToggle.setAttribute("aria-pressed", String(state.speakOn));
+    els.speakToggleBox.checked = state.speakOn;
     if (!state.speakOn) stopSpeaking();
+  }
+  els.speakToggle.addEventListener("click", () => setSpeak(!state.speakOn));
+  els.speakToggleBox.addEventListener("change", () => setSpeak(els.speakToggleBox.checked));
+  $("zoomOut").addEventListener("click", () => stepZoom(-1));
+  $("zoomIn").addEventListener("click", () => stepZoom(1));
+  $("zoomReset").addEventListener("click", () => stepZoom(0));
+  els.stopBtn.addEventListener("click", stopAnswer);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !e.defaultPrevented && (state.busy || state.speaking) && !DIALOGS().some((d) => d.open)) { e.preventDefault(); stopAnswer(); }
   });
+  for (const b of document.querySelectorAll(".rail-btn")) b.addEventListener("click", () => openSection(b.dataset.section));
   els.orb.addEventListener("click", stopSpeaking);
   els.toggleSide.addEventListener("click", () => els.sidebar.classList.toggle("open"));
   els.modeToggle.addEventListener("click", () => {
@@ -1525,7 +1798,6 @@
   els.closeToTray.addEventListener("change", () => saveWindowSettings({ close_to_tray: els.closeToTray.checked }));
   els.autostartBox.addEventListener("change", () => saveWindowSettings({ autostart: els.autostartBox.checked }));
   els.hotkeySave.addEventListener("click", () => saveWindowSettings({ hotkey: els.hotkeyInput.value }));
-  els.openSettings.addEventListener("click", () => openSettings().catch((e) => toast("Не удалось открыть настройки: " + e.message)));
   els.brainSelect.addEventListener("change", async () => {
     try {
       await api("/api/settings", { method: "POST", body: JSON.stringify({ brain: els.brainSelect.value }) });
@@ -1535,7 +1807,6 @@
       }
     } catch (e) { toast("Не получилось: " + e.message); }
   });
-  els.openMemory.addEventListener("click", () => openMemory().catch((e) => toast("Не удалось открыть память: " + e.message)));
   for (const h of document.querySelectorAll(".hint")) h.addEventListener("click", () => send(h.textContent));
 
   init();
