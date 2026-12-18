@@ -105,6 +105,11 @@
   <p class="muted small">Ключи хранятся только на этом компьютере, в папке config рядом с Альтроном, и никуда не отправляются, кроме своего сервиса.</p>
   <h3>Голос</h3>
   <div id="voiceBox" class="voice-box"><p class="muted small">Загружаю…</p></div>
+  <section id="winctlBox" hidden>
+    <h3>Управление окнами Windows</h3>
+    <label class="check"><input type="checkbox" id="winctlToggle"> Разрешить Альтрону переключать, сворачивать и закрывать окна и открывать «Параметры»</label>
+    <p class="muted small">Закрыть окно или нажать кнопку в программе Альтрон может только после вашего «Разрешить» в этом окне.</p>
+  </section>
   <section id="windowBox" hidden>
     <h3>Окно и трей</h3>
     <label class="check"><input type="checkbox" id="closeToTray"> Крестик прячет окно в трей (Альтрон продолжает работать)</label>
@@ -122,6 +127,7 @@
   </div>
 </dialog>
 
+<div class="confirms" id="confirms" aria-live="assertive"></div>
 <div class="toasts" id="toasts" aria-live="assertive"></div>
 <script src="/static/core.js"></script>
 <script src="/static/app.js"></script>

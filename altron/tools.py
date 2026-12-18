@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import apps as apps_mod
-from . import hardware
+from . import hardware, winctl
 from .config import Config
 from .events import EventBus
 from .storage import PROFILE_KEYS, Store, now_local
@@ -47,6 +47,9 @@ class ToolContext:
     list_apps: Callable[[], list] = lambda: apps_mod.installed_apps()      # программы на компьютере
     launch_app: Callable[[Any], Any] = lambda app: apps_mod.launch(app)
     open_path: Callable[[Path], Any] = lambda path: apps_mod.open_path(path)  # файл или папка программой по умолчанию
+    windows: Callable[[], Any] = lambda: winctl.Win32Backend()                # окна Windows
+    # Спросить хозяина в окне Альтрона (опасные действия): (разрешил ли, почему нет). None — спросить негде.
+    confirm: Callable[[str], tuple[bool, str]] | None = None
 
 
 @dataclass
@@ -343,6 +346,93 @@ def _open_file(ctx: ToolContext, path: str = ".") -> str:
     return f"Открыл {'рабочую папку' if shown == '.' else shown}"
 
 
+# ---------- окна Windows ----------
+def _windows(ctx: ToolContext) -> Any:
+    if not ctx.cfg.get("allow_window_control", True) or ctx.store.get_setting("window_control", "1") == "0":
+        raise ToolError("управление окнами выключено в настройках (⚙️ «Окно и трей» или allow_window_control)")
+    try:
+        return ctx.windows()
+    except winctl.WinError as e:
+        raise ToolError(str(e)) from None
+
+
+def _ask(ctx: ToolContext, text: str) -> None:
+    """Опасное действие — только с разрешения хозяина в окне Альтрона."""
+    if ctx.confirm is None:
+        raise ToolError("это действие нужно подтвердить в окне Альтрона на компьютере, а отсюда спросить нельзя")
+    ok, why = ctx.confirm(text)
+    if not ok:
+        raise ToolError(f"не выполнено: {why}")
+
+
+def _pick_window(backend: Any, query: str) -> winctl.Window:
+    try:
+        return winctl.find_window(backend.windows(), query)
+    except winctl.WinError as e:
+        raise ToolError(str(e)) from None
+
+
+def _list_windows(ctx: ToolContext, query: str = "") -> str:
+    found = _windows(ctx).windows()
+    if query:
+        low = query.lower()
+        found = [w for w in found if low in w.title.lower() or low in w.process.lower()]
+    if not found:
+        return "Открытых окон не нашёл." if not query else f"Нет окон с «{query}»."
+    more = f"\n… и ещё {len(found) - winctl.MAX_WINDOWS}" if len(found) > winctl.MAX_WINDOWS else ""
+    return "\n".join(w.line() for w in found[:winctl.MAX_WINDOWS]) + more
+
+
+def _active_window(ctx: ToolContext) -> str:
+    active = next((w for w in _windows(ctx).windows() if w.active), None)
+    return active.line() if active else "Активного окна нет (рабочий стол)."
+
+
+def _window_action(ctx: ToolContext, window: str, action: str) -> str:
+    backend = _windows(ctx)
+    w = _pick_window(backend, window)
+    if action in winctl.DANGEROUS:
+        _ask(ctx, f"Закрыть окно «{w.title}»{f' ({w.process})' if w.process else ''}? "
+                  "Если там есть несохранённое, программа обычно спросит сама.")
+    try:
+        backend.act(w.handle, action)
+    except winctl.WinError as e:
+        raise ToolError(str(e)) from None
+    done = {"focus": "Переключился на", "minimize": "Свернул", "maximize": "Развернул", "restore": "Восстановил",
+            "close": "Попросил закрыться"}[action]
+    return f"{done} «{w.title}»"
+
+
+def _open_windows_settings(ctx: ToolContext, page: str) -> str:
+    backend = _windows(ctx)
+    title, uri = winctl.SETTINGS_PAGES[page]
+    backend.open_uri(uri)
+    return f"Открыл «Параметры» → {title}"
+
+
+def _window_controls(ctx: ToolContext, window: str) -> str:
+    backend = _windows(ctx)
+    w = _pick_window(backend, window)
+    try:
+        items = backend.controls(w.handle)
+    except winctl.WinError as e:
+        raise ToolError(str(e)) from None
+    if not items:
+        return f"В окне «{w.title}» не нашёл кнопок с названиями."
+    return f"Окно «{w.title}»:\n" + "\n".join(f"- {name} ({kind})" for name, kind in items)
+
+
+def _click_control(ctx: ToolContext, window: str, control: str) -> str:
+    backend = _windows(ctx)
+    w = _pick_window(backend, window)
+    _ask(ctx, f"Нажать «{control}» в окне «{w.title}»{f' ({w.process})' if w.process else ''}?")
+    try:
+        backend.click(w.handle, control)
+    except winctl.WinError as e:
+        raise ToolError(str(e)) from None
+    return f"Нажал «{control}» в окне «{w.title}»"
+
+
 # ---------- реестр ----------
 TOOLS: list[Tool] = [
     Tool("remember", "Запомнить надолго факт о хозяине или его делах (предпочтения, люди, планы, договорённости). "
@@ -399,6 +489,31 @@ TOOLS: list[Tool] = [
     Tool("open_file", "Открыть файл или папку из рабочей папки Альтрона программой по умолчанию "
          "(без path — саму рабочую папку).",
          _obj({"path": {"type": "string"}}), _open_file, "Открываю файл"),
+    Tool("list_windows", "Окна, открытые сейчас на компьютере хозяина (Windows): номер, заголовок, программа. "
+         "query — часть заголовка или имени программы.",
+         _obj({"query": {"type": "string", "description": "Часть заголовка, например «Chrome»"}}),
+         _list_windows, "Смотрю окна"),
+    Tool("active_window", "Какое окно сейчас активно на компьютере хозяина (Windows).", _obj({}),
+         _active_window, "Смотрю активное окно"),
+    Tool("window_action", "Переключиться на окно (focus), свернуть, развернуть, восстановить или закрыть его. "
+         "window — номер из list_windows (например «#1234») или часть заголовка. Закрыть можно только "
+         "с разрешения хозяина: он подтвердит в окне Альтрона.",
+         _obj({"window": {"type": "string", "description": "Номер окна (#1234) или часть заголовка"},
+               "action": {"type": "string", "enum": list(winctl.ACTIONS), "description": "Что сделать"}},
+              ["window", "action"]), _window_action, "Управляю окном"),
+    Tool("open_windows_settings", "Открыть страницу «Параметров Windows»: экран, звук, Bluetooth, сеть, Wi-Fi, "
+         "уведомления, питание, память, приложения, доступ к микрофону и камере, обновления и другие.",
+         _obj({"page": {"type": "string", "enum": list(winctl.SETTINGS_PAGES), "description": "Какая страница"}},
+              ["page"]), _open_windows_settings, "Открываю параметры"),
+    Tool("window_controls", "Кнопки и пункты меню в окне программы (через UI Automation) — чтобы потом нажать "
+         "нужную через click_control.",
+         _obj({"window": {"type": "string", "description": "Номер окна (#1234) или часть заголовка"}}, ["window"]),
+         _window_controls, "Смотрю кнопки"),
+    Tool("click_control", "Нажать кнопку или пункт меню в окне программы по названию (из window_controls). "
+         "Каждое нажатие хозяин подтверждает в окне Альтрона.",
+         _obj({"window": {"type": "string", "description": "Номер окна (#1234) или часть заголовка"},
+               "control": {"type": "string", "description": "Название кнопки, как в window_controls"}},
+              ["window", "control"]), _click_control, "Нажимаю кнопку"),
 ]
 
 BY_NAME = {t.name: t for t in TOOLS}

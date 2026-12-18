@@ -15,6 +15,7 @@
     modeToggle: $("modeToggle"), voiceBanner: $("voiceBanner"), appFoot: $("appFoot"), appVersion: $("appVersion"),
     quitApp: $("quitApp"), windowBox: $("windowBox"), closeToTray: $("closeToTray"), autostartBox: $("autostartBox"),
     hotkeyInput: $("hotkeyInput"), hotkeySave: $("hotkeySave"), windowNote: $("windowNote"), voiceBox: $("voiceBox"),
+    winctlBox: $("winctlBox"), winctlToggle: $("winctlToggle"), confirms: $("confirms"),
   };
   const BRAIN_NAMES = { claude: "Claude", gemini: "Gemini", grok: "Grok", ollama: "Ollama" };
   const core = window.AltronCore || { attach() {}, setState() {}, kick() {} };
@@ -738,6 +739,7 @@
     es.onerror = () => { if (es.readyState !== EventSource.OPEN) { els.offline.hidden = false; wasOffline = true; } };
     es.onopen = () => {
       els.offline.hidden = true;
+      api("/api/confirm").then((list) => list.forEach((c) => showConfirm({ ...c, timeout: 60 }))).catch(() => {});
       if (wasOffline) { wasOffline = false; api("/api/status").then((st) => updateBanner(st.providers || [])).catch(() => {}); }
     };
     es.onmessage = (m) => {
@@ -745,6 +747,8 @@
       try { ev = JSON.parse(m.data); } catch { return; }
       if (ev.type === "ollama") { onOllamaState(ev); return; }
       if (ev.type === "ui") { onTrayAction(ev.action); return; }
+      if (ev.type === "confirm") { showConfirm(ev); return; }
+      if (ev.type === "confirm_done") { const c = document.getElementById("confirm-" + ev.id); if (c) c.remove(); return; }
       if (ev.type !== "reminder") return;
       toast(ev.message);
       say("Напоминаю: " + ev.text);
@@ -763,6 +767,33 @@
       if (state.micOn) setMic(false);
       toast("Голос приостановлен: микрофон выключен, ответ вслух остановлен.");
     } else if (action === "settings") openSettings().catch(() => {});
+  }
+
+  // ---------- «Разрешить?» для опасных действий ----------
+  // Альтрон ждёт ответа человека; модель сама себе разрешить не может.
+  function showConfirm(ev) {
+    if (document.getElementById("confirm-" + ev.id)) return;
+    const box = document.createElement("div");
+    box.className = "confirm"; box.id = "confirm-" + ev.id; box.setAttribute("role", "alertdialog");
+    const text = document.createElement("div"); text.className = "confirm-text"; text.textContent = "⚠️ " + ev.text;
+    const left = document.createElement("div"); left.className = "muted small";
+    const row = document.createElement("div"); row.className = "key-row";
+    const answer = async (ok) => {
+      box.remove();
+      try { await postJSON("/api/confirm", { id: ev.id, ok }); } catch (e) { toast("Не дошло: " + e.message); }
+    };
+    const yes = document.createElement("button"); yes.type = "button"; yes.className = "btn primary"; yes.textContent = "Разрешить";
+    const no = document.createElement("button"); no.type = "button"; no.className = "btn ghost"; no.textContent = "Отказать";
+    yes.addEventListener("click", () => answer(true));
+    no.addEventListener("click", () => answer(false));
+    row.append(yes, no);
+    box.append(text, left, row);
+    els.confirms.append(box);
+    let rest = ev.timeout || 90;
+    const tick = () => { left.textContent = `Без ответа через ${rest} с — не выполню.`; if (rest-- <= 0 || !box.isConnected) { clearInterval(timer); box.remove(); } };
+    const timer = setInterval(tick, 1000); tick();
+    no.focus();
+    say("Нужно ваше разрешение.");
   }
 
   // ---------- окно и трей ----------
@@ -1305,6 +1336,10 @@
     els.appVersion.textContent = `Альтрон ${st.version || ""}`;
     els.appFoot.hidden = !(st.app && st.app.can_quit);
     loadWindowSettings(st.app).catch(() => { els.windowBox.hidden = true; });
+    api("/api/window-control").then((w) => {
+      els.winctlBox.hidden = !w.supported || !w.allowed_by_config;
+      els.winctlToggle.checked = w.enabled;
+    }).catch(() => { els.winctlBox.hidden = true; });
     loadVoice().catch((e) => { els.voiceBox.textContent = "Не удалось загрузить настройки голоса: " + e.message; });
     if (!els.settingsDialog.open) els.settingsDialog.showModal();
   }
@@ -1360,6 +1395,11 @@
   els.quitApp.addEventListener("click", async () => {
     if (!confirm("Выключить Альтрона? Напоминания и Telegram-бот перестанут работать до следующего запуска.")) return;
     try { await postJSON("/api/app/quit", {}); toast("Выключаюсь…"); } catch (e) { toast("Не получилось: " + e.message); }
+  });
+  els.winctlToggle.addEventListener("change", async () => {
+    try { await postJSON("/api/window-control", { enabled: els.winctlToggle.checked });
+      toast(els.winctlToggle.checked ? "Альтрон может управлять окнами." : "Управление окнами выключено."); }
+    catch (e) { toast("Не получилось: " + e.message); }
   });
   els.closeToTray.addEventListener("change", () => saveWindowSettings({ close_to_tray: els.closeToTray.checked }));
   els.autostartBox.addEventListener("change", () => saveWindowSettings({ autostart: els.autostartBox.checked }));

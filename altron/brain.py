@@ -28,6 +28,7 @@ import anthropic
 
 from . import hardware, monitor, providers
 from .config import Config
+from .confirm import Confirmations
 from .events import EventBus
 from .prompts import SUMMARY_PROMPT, SYSTEM_PROMPT, context_block
 from .providers import NAMES, ProviderError
@@ -74,6 +75,7 @@ class Brain:
         self._fit_cache: dict[tuple[str, str, int], tuple[float, hardware.Fit]] = {}
         # Что сейчас со своей моделью: idle, checking, loading, ready, missing, offline, error (для окна).
         self.ollama_state: dict[str, str] = {"state": "idle", "message": ""}
+        self.confirmations = Confirmations(bus)  # «Разрешить?» в окне Альтрона для опасных действий
 
     # ---------- подключение ----------
     @property
@@ -369,8 +371,10 @@ class Brain:
         display.append({"role": "user", "text": text, "ts": _now_iso(), "channel": channel.split(":")[0]})
         self.store.save_chat(cid, api_messages=history, display=display, title=title)
 
-        tctx = ToolContext(cfg=self.cfg, store=self.store, bus=self.bus,
-                           source="web" if channel in ("web", "voice") else channel)
+        local = channel in ("web", "voice")
+        tctx = ToolContext(cfg=self.cfg, store=self.store, bus=self.bus, source="web" if local else channel,
+                           # опасные действия подтверждаются в окне Альтрона; из Telegram и терминала — нет
+                           confirm=self.confirmations.ask if local else None)
         answer_parts: list[str] = []
         used: list[str] = []
         failures: list[str] = []

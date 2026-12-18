@@ -54,6 +54,8 @@ jobs:
           --add-data "altron/web:altron/web"
           --collect-submodules uvicorn
           --hidden-import pystray._win32
+          --collect-submodules pywinauto
+          --collect-submodules comtypes
           packaging/altron_app.py
 
       - name: Проверить, что Altron.exe запускается и отвечает

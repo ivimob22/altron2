@@ -4,6 +4,7 @@ from __future__ import annotations
 import hmac
 import json
 import queue
+import sys
 import threading
 from pathlib import Path
 from typing import Iterator
@@ -43,6 +44,11 @@ class AppSettingsIn(BaseModel):
 
 class MicIn(BaseModel):
     on: bool
+
+
+class ConfirmIn(BaseModel):
+    id: str = Field(min_length=1, max_length=40)
+    ok: bool
 
 
 class SpeakIn(BaseModel):
@@ -474,6 +480,28 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
         if on_mic:
             on_mic(body.on)
         return {"ok": True}
+
+    @app.post("/api/confirm")
+    def confirm_answer(body: ConfirmIn) -> dict:
+        """Ответ хозяина на «Разрешить?» (закрыть окно, нажать кнопку в программе)."""
+        if not brain.confirmations.answer(body.id, body.ok):
+            raise HTTPException(404, "Этот вопрос уже не актуален.")
+        return {"ok": True}
+
+    @app.get("/api/confirm")
+    def confirm_pending() -> list[dict]:
+        return brain.confirmations.pending()
+
+    @app.get("/api/window-control")
+    def window_control_get() -> dict:
+        return {"enabled": store.get_setting("window_control", "1") == "1",
+                "allowed_by_config": bool(cfg.get("allow_window_control", True)),
+                "supported": sys.platform == "win32"}
+
+    @app.post("/api/window-control")
+    def window_control_set(body: dict) -> dict:
+        store.set_setting("window_control", "1" if body.get("enabled") else "0")
+        return window_control_get()
 
     # ---------- голос на этом компьютере ----------
     @app.get("/api/voice")

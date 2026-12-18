@@ -52,6 +52,7 @@ DEFAULTS: dict[str, Any] = {
     "allow_open_url": True,
     # Запускать программы, установленные на этом компьютере (только из списка программ системы).
     "allow_open_apps": True,
+    "allow_window_control": True,
     # Папка, с которой Альтрону разрешено работать (читать и писать файлы).
     "workspace": "~/Altron-files",
     "server": {"host": "127.0.0.1", "port": 7777, "token": ""},

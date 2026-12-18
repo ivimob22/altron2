@@ -189,3 +189,11 @@ dialog h3 { font-size: 14px; color: var(--muted); text-transform: uppercase; let
 .voice-box .warn { color: #ffcf5c; }
 .voice-box .btn { justify-self: start; }
 @media (max-width: 560px) { .voice-row { grid-template-columns: 1fr; } .voice-row small { grid-column: 1; } }
+
+/* «Разрешить?» */
+.confirms { position: fixed; top: 1rem; left: 50%; transform: translateX(-50%); z-index: 60; display: grid; gap: .5rem;
+  width: min(34rem, calc(100vw - 2rem)); }
+.confirm { background: #0b1a33; border: 1px solid #ffb547; border-radius: 12px; padding: .9rem 1rem;
+  box-shadow: 0 0 24px rgba(255, 181, 71, .25); display: grid; gap: .5rem; }
+.confirm-text { font-weight: 600; }
+#winctlBox .check { display: flex; gap: .5rem; align-items: flex-start; margin: .35rem 0; cursor: pointer; }
