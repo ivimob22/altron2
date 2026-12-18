@@ -27,7 +27,7 @@ jobs:
           cache: pip
           cache-dependency-path: requirements*.txt
       - run: python -m pip install -r requirements-dev.txt
-      - run: python -m pytest -q
+      - run: python -m pytest -q -rs
 
   # Сборка не ждёт тестов на других системах: очередь на macOS бывает долгой.
   windows-exe:
@@ -42,7 +42,7 @@ jobs:
           cache-dependency-path: requirements*.txt
       - run: python -m pip install -r requirements-dev.txt pyinstaller
       - name: Тесты на Windows
-        run: python -m pytest -q
+        run: python -m pytest -q -rs
 
       - name: Собрать Altron.exe
         # --windowed: своё окно без чёрной консоли; --splash: картинка, пока exe распаковывается
