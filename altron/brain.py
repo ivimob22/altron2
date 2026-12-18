@@ -26,7 +26,7 @@ from typing import Any, Iterator
 
 import anthropic
 
-from . import hardware, providers
+from . import hardware, monitor, providers
 from .config import Config
 from .events import EventBus
 from .prompts import SUMMARY_PROMPT, SYSTEM_PROMPT, context_block
@@ -43,6 +43,8 @@ MAX_JSON_RETRIES = 2      # повторов, если ввод инструме
 COMPACT_AT_CHARS = 350_000  # примерно 100 тыс. токенов истории — пора сжимать
 MEMORIES_IN_CONTEXT = 5
 TRANSCRIPT_MESSAGES = 40   # сколько последних сообщений видят Gemini и Grok
+KEEP_WHOLE = 4             # последние сообщения своей модели передаются целиком
+OLD_MESSAGE_CHARS = 600    # более ранние длинные ответы сокращаются до этого размера
 _UNSET = "\x00"
 
 
@@ -221,7 +223,7 @@ class Brain:
         self._set_ollama_state("loading", f"Загружаю {s.model} в память…")
         try:
             providers.ollama_load(url=s.url, model=s.model, key=self._ollama_key(), keep_alive=s.keep_alive,
-                                  request=self._http)
+                                  options={"num_ctx": s.num_ctx}, request=self._http)
         except providers.ProviderError as e:
             self._set_ollama_state("error", e.message)
             return
@@ -420,6 +422,18 @@ class Brain:
         yield {"type": "done", "text": answer, **({"brain": answered_by} if answered_by else {})}
 
     # ---------- Gemini, Grok и Ollama ----------
+    def _ollama_budget(self, s: providers.OllamaSettings) -> int:
+        """Сколько символов истории передать своей модели. Если прошлый ответ показал, что подсказка
+        почти заняла весь num_ctx (Ollama тогда молча обрезает начало), история урезается сильнее."""
+        budget = s.history_chars()
+        last = monitor.METRICS.last_generation(s.model)
+        if last and last.prompt_tokens and last.num_ctx == s.num_ctx:
+            predict = s.options()["num_predict"]
+            limit = s.num_ctx - (s.num_ctx // 4 if predict < 0 else predict)
+            if last.prompt_tokens > 0.85 * limit:
+                budget = max(1200, int(budget * 0.85 * limit / last.prompt_tokens))
+        return budget
+
     def _other_turn(self, brain: str, earlier: list[dict], message: str, tctx: ToolContext) -> Iterator[dict]:
         transcript: list[dict] = []
         recent = earlier[-TRANSCRIPT_MESSAGES:]
@@ -427,9 +441,7 @@ class Brain:
         if settings:
             # У своей модели «память» короче: берём столько последних сообщений, сколько влезет
             # в num_ctx вместе с подсказкой, инструментами и местом под ответ.
-            budget = settings.history_chars()
-            while recent and sum(len(m.get("text") or "") for m in recent) > budget:
-                recent = recent[1:]
+            recent = trim_history(recent, self._ollama_budget(settings))
         for m in recent:
             role = "user" if m.get("role") == "user" else "assistant"
             text = (m.get("text") or "").strip()
@@ -612,3 +624,28 @@ def describe_due(rem: dict) -> str:
     except (KeyError, ValueError):
         when = ""
     return f"⏰ Напоминание{(' (' + when + ')') if when else ''}: {rem['text']}"
+
+
+def trim_history(messages: list[dict], budget: int, *, keep_whole: int = KEEP_WHOLE,
+                 old_chars: int = OLD_MESSAGE_CHARS) -> list[dict]:
+    """История для своей модели: без сообщений-ошибок и пустых, старые длинные ответы сокращены,
+    последние keep_whole — целиком (но не больше половины budget). Набирается с конца, пока влезает в budget; сообщение, которое
+    уже не влезает целиком, сокращается (так недавний длинный ответ не пропадает совсем).
+    Долговременная память (факты, профиль) сюда не входит: она приходит блоком <context> в новом сообщении."""
+    useful = [m for m in messages if (m.get("text") or "").strip() and not (m.get("error") and m.get("role") != "user")]
+    out: list[dict] = []
+    used = 0
+    one = max(old_chars, budget // 2)  # одно сообщение не больше половины: рядом должен остаться и вопрос к нему
+    for i in range(len(useful) - 1, -1, -1):
+        text = useful[i]["text"].strip()
+        limit = old_chars if i < len(useful) - keep_whole else one
+        if len(text) > limit:
+            text = text[:limit].rstrip() + " […]"
+        room = budget - used
+        if len(text) > room:
+            if room >= 300:
+                out.insert(0, {**useful[i], "text": text[:room - 4].rstrip() + " […]"})
+            break
+        out.insert(0, {**useful[i], "text": text})
+        used += len(text)
+    return out

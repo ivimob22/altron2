@@ -167,3 +167,32 @@ def test_services_start_once_and_stop_cleanly(cfg, store, make_client):
     assert brain.bus.closed
     assert any(c["body"] and c["body"].get("keep_alive") == 0 for c in http.calls)  # модель выгружена
     services.stop()  # повторная остановка безопасна
+
+
+def test_monitor_shows_pc_model_and_speed(make_client):
+    from altron import monitor
+    client, _, _, _ = make_client()
+    monitor.METRICS.add_generation(monitor.Generation("qwen3.5:4b-q4_K_M", 0, load_ms=0, ttft_ms=420,
+                                                      prompt_tokens=1800, tokens=200, tokens_per_s=48.5))
+    monitor.METRICS.add_tool("system_info", 35.0, True)
+    m = client.get("/api/monitor").json()
+    assert m["gpus"][0]["name"] == "NVIDIA GeForce RTX 4060" and m["ram"]["total"] > 0
+    assert m["ollama"][0]["gpu_percent"] == 100 and m["model"] == "qwen3.5:4b-q4_K_M"
+    assert m["metrics"]["last"]["tokens_per_s"] == 48.5 and m["metrics"]["tools"][0]["name"] == "system_info"
+    assert m["warnings"] == []
+
+
+def test_monitor_without_ollama_still_works(make_client):
+    client, _, _, _ = make_client(routes={"/api/ps": urllib.error.URLError("refused"),
+                                          "/api/tags": urllib.error.URLError("refused")})
+    m = client.get("/api/monitor").json()
+    assert m["ollama"] == [] and m["gpus"]
+
+
+def test_advice_only_suggests(make_client, store):
+    client, brain, _, _ = make_client()
+    brain.set_ollama_params(num_ctx=8192)
+    a = client.get("/api/monitor/advice").json()
+    assert a["recommended"]["model"] == providers.OLLAMA_RECOMMENDED and a["recommended"]["num_ctx"] == 4096
+    assert a["differs"]["num_ctx"] == 4096
+    assert brain.ollama_settings().num_ctx == 8192       # совет ничего не меняет сам

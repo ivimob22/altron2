@@ -9,6 +9,7 @@ import pytest
 from anthropic import DefaultHttpxClient
 
 from altron import config as config_mod
+from altron import monitor
 from altron.brain import Brain
 from altron.events import EventBus
 from altron.storage import Store
@@ -24,6 +25,13 @@ def no_real_keys(tmp_path: Path, monkeypatch):
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
+
+
+@pytest.fixture(autouse=True)
+def fresh_metrics(monkeypatch):
+    """Журнал скорости и снимок компьютера общие на процесс — каждому тесту свои."""
+    monkeypatch.setattr(monitor, "METRICS", monitor.Metrics())
+    monkeypatch.setattr(monitor, "_snap", (0.0, {}))
 
 
 class FakeHttp:

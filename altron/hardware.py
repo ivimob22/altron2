@@ -1,6 +1,7 @@
 """Железо этого компьютера: видеокарта (VRAM), оперативная память и влезет ли в них модель.
 
-Видеокарту NVIDIA меряем через nvidia-smi (он ставится вместе с драйвером). Других видеокарт
+Видеокарту NVIDIA меряем через NVML (пакет nvidia-ml-py, если установлен: без отдельного процесса)
+или через nvidia-smi (он ставится вместе с драйвером). Других видеокарт
 Альтрон не измеряет: тогда считает только по оперативной памяти и честно говорит, что про
 видеопамять ничего не знает.
 """
@@ -30,6 +31,7 @@ class Gpu:
     total: int  # байты
     used: int
     free: int
+    util: int | None = None  # загрузка видеокарты, %
 
 
 @dataclass(frozen=True)
@@ -70,19 +72,57 @@ def _nvidia_smi() -> str | None:
     return None
 
 
+def _num(x: str) -> float | None:
+    try:
+        return float(x)
+    except ValueError:
+        return None
+
+
 def parse_nvidia_smi(text: str) -> list[Gpu]:
-    """Строки «NVIDIA GeForce RTX 4060, 8188, 1032, 6950» (МиБ) → список видеокарт."""
+    """Строки «NVIDIA GeForce RTX 4060, 8188, 1032, 6950[, 37]» (МиБ[, загрузка %]) → список видеокарт."""
     out = []
     for line in text.strip().splitlines():
         parts = [p.strip() for p in line.split(",")]
-        if len(parts) < 4:
+        na = bool(parts) and "N/A" in parts[-1].upper()   # загрузку драйвер может не сообщать: «[N/A]»
+        if na:
+            parts = parts[:-1]
+        nums = 0
+        while nums < min(4, len(parts) - 1) and _num(parts[-1 - nums]) is not None:
+            nums += 1
+        if nums < 3:
             continue
-        try:
-            total, used, free = (int(float(x)) * MiB for x in parts[-3:])
-        except ValueError:
-            continue
-        out.append(Gpu(", ".join(parts[:-3]), total, used, free))
+        vals = [_num(x) for x in parts[len(parts) - nums:]]
+        util = int(vals.pop()) if nums == 4 and not na else None
+        if nums == 4 and na:  # имя кончалось числом — вернуть его в имя
+            nums, vals = 3, vals[1:]
+        total, used, free = (int(v) * MiB for v in vals)
+        out.append(Gpu(", ".join(parts[:len(parts) - nums]), total, used, free, util))
     return out
+
+
+def _nvml_gpus() -> list[Gpu] | None:
+    """Через NVML (nvidia-ml-py): быстро и без отдельного процесса. None — NVML нет."""
+    try:
+        import pynvml  # noqa: PLC0415
+    except ImportError:
+        return None
+    try:
+        pynvml.nvmlInit()
+        out = []
+        for i in range(pynvml.nvmlDeviceGetCount()):
+            h = pynvml.nvmlDeviceGetHandleByIndex(i)
+            name = pynvml.nvmlDeviceGetName(h)
+            mem = pynvml.nvmlDeviceGetMemoryInfo(h)
+            try:
+                util = int(pynvml.nvmlDeviceGetUtilizationRates(h).gpu)
+            except Exception:  # noqa: BLE001
+                util = None
+            out.append(Gpu(name.decode() if isinstance(name, bytes) else str(name),
+                           int(mem.total), int(mem.used), int(mem.free), util))
+        return out
+    except Exception:  # noqa: BLE001 — нет драйвера или видеокарта не NVIDIA
+        return None
 
 
 _gpu_cache: tuple[float, list[Gpu]] = (0.0, [])
@@ -96,10 +136,13 @@ def gpus(max_age: float = 3.0, run: Callable = subprocess.run) -> list[Gpu]:
         if time.monotonic() - _gpu_cache[0] < max_age:
             return _gpu_cache[1]
         found: list[Gpu] = []
-        exe = _nvidia_smi()
-        if exe:
+        nvml = _nvml_gpus() if run is subprocess.run else None
+        exe = None if nvml is not None else _nvidia_smi()
+        if nvml is not None:
+            found = nvml
+        elif exe:
             try:
-                res = run([exe, "--query-gpu=name,memory.total,memory.used,memory.free",
+                res = run([exe, "--query-gpu=name,memory.total,memory.used,memory.free,utilization.gpu",
                            "--format=csv,noheader,nounits"], capture_output=True, timeout=5, check=False,
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 if res.returncode == 0:
@@ -163,6 +206,6 @@ def summary() -> dict:
     """Короткая сводка для окна настроек и doctor."""
     mem = memory()
     return {
-        "gpus": [{"name": g.name, "total": g.total, "used": g.used, "free": g.free} for g in gpus()],
+        "gpus": [{"name": g.name, "total": g.total, "used": g.used, "free": g.free, "util": g.util} for g in gpus()],
         "ram": {"total": mem.total, "available": mem.available} if mem else None,
     }

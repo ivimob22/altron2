@@ -336,7 +336,9 @@ def test_prepare_checks_model_and_loads_it_without_downloading(cfg, store):
     store.set_setting("brain", "ollama")
     brain.ollama_prepare()
     assert [c["url"].rsplit("/", 1)[1] for c in http.calls] == ["tags", "generate", "ps"]
-    assert http.calls[1]["body"] == {"model": "altron", "keep_alive": "10m", "stream": False}
+    # num_ctx тот же, что в разговоре: иначе Ollama перезагрузит модель на первом вопросе
+    assert http.calls[1]["body"] == {"model": "altron", "keep_alive": "10m", "stream": False,
+                                     "options": {"num_ctx": 4096}}
     assert brain.ollama_state == {"state": "ready", "message": "altron загружена в память (100% в видеокарте)"}
     assert [q.get_nowait()["state"] for _ in range(3)] == ["checking", "loading", "ready"]
 

@@ -13,6 +13,9 @@ RAM = Memory(16 * GiB, 9 * GiB)
 def test_nvidia_smi_output_is_parsed():
     gpus = parse_nvidia_smi("NVIDIA GeForce RTX 4060, 8188, 1032, 6950\nмусор\n")
     assert gpus == [Gpu("NVIDIA GeForce RTX 4060", 8188 * MiB, 1032 * MiB, 6950 * MiB)]
+    # с загрузкой видеокарты (utilization.gpu) и «[N/A]», как пишут некоторые драйверы
+    assert parse_nvidia_smi("RTX 4060, 8188, 1032, 6950, 37")[0].util == 37
+    assert parse_nvidia_smi("RTX 4060, 8188, 1032, 6950, [N/A]")[0].util is None
 
 
 def test_gpus_without_nvidia_smi_is_empty(monkeypatch):

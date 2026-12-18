@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import __version__, hardware, providers
+from . import __version__, hardware, monitor, providers
 from .brain import Brain
 from .config import Config, delete_provider_key, save_provider_key
 from .events import EventBus
@@ -306,6 +306,38 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
                                               (providers.OLLAMA_SMART_RECOMMENDED, "smart"))]
         out["fits"] = {m: fit(m) for m in {s.model, s.smart_model} if m}
         return {**out, "ok": True}
+
+    def _loaded_models() -> list[dict]:
+        s = brain.ollama_settings()
+        if not s.model and not s.smart_model:
+            return []
+        return providers.ollama_ps(url=s.url, key=brain._ollama_key(), request=brain._http)
+
+    @app.get("/api/monitor")
+    def monitor_state() -> dict:
+        """Мониторинг ПК: процессор, память, видеокарта, своя модель, скорость ответов, время инструментов.
+        Снимок кэшируется на 2 секунды — открытое окно мониторинга почти не нагружает компьютер."""
+        snap = monitor.snapshot(ollama=_loaded_models)
+        s = brain.ollama_settings()
+        warns = monitor.warnings(snap)
+        if s.model and providers.is_local_url(s.url) and not snap.get("ollama"):
+            fit = brain.ollama_fit(s, s.model)
+            if fit.verdict in ("partial", "no"):
+                warns.append(f"{s.model}: {fit.message}. Можно выбрать модель полегче в «Мониторинг ПК» → советы.")
+        return {**snap, "metrics": monitor.METRICS.summary(), "warnings": warns,
+                "model": s.model, "smart_model": s.smart_model, "mode": s.mode, "num_ctx": s.num_ctx,
+                "ollama_state": brain.ollama_state}
+
+    @app.get("/api/monitor/advice")
+    def monitor_advice() -> dict:
+        """Советы по настройкам своей модели для этого компьютера. Ничего не меняет:
+        применить их можно только кнопкой (через /api/ollama/settings)."""
+        s = brain.ollama_settings()
+        rec = monitor.recommend(hardware.gpus(), hardware.memory())
+        current = {"model": s.model, "smart_model": s.smart_model, "num_ctx": s.num_ctx, "keep_alive": s.keep_alive,
+                   "num_predict": s.num_predict, "temperature": s.temperature}
+        diff = {k: v for k, v in rec.items() if k in current and v != current[k] and v != ""}
+        return {"recommended": rec, "current": current, "differs": diff, "hardware": hardware.summary()}
 
     pull_lock = threading.Lock()
 

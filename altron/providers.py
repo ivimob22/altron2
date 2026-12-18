@@ -14,12 +14,14 @@ from __future__ import annotations
 import json
 import re
 import socket
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass
 from typing import Any, Callable, Iterator
 
+from . import monitor
 from .tools import BY_NAME, TOOLS, ToolContext, run_tool
 
 NAMES = {"claude": "Claude", "gemini": "Gemini", "grok": "Grok", "ollama": "Ollama"}
@@ -559,11 +561,23 @@ def ollama_ps(*, url: str, key: str = "", request: Request = request_json) -> li
 
 
 def ollama_load(*, url: str, model: str, key: str = "", keep_alive: int | str = "10m",
-                request: Request = request_json) -> None:
-    """Загрузить модель в память заранее, чтобы первый ответ не ждал загрузки."""
+                options: dict | None = None, request: Request = request_json) -> float | None:
+    """Загрузить модель в память заранее, чтобы первый ответ не ждал загрузки. Возвращает время загрузки (мс).
+
+    options должны совпадать с теми, что пойдут в разговор (прежде всего num_ctx): иначе Ollama
+    перезагрузит модель на первом же вопросе с другим размером контекста."""
     base = ollama_base(url)
-    _ollama_get(base, "/api/generate", key, request, {"model": model, "keep_alive": keep_alive, "stream": False},
-                "POST", model)
+    body: dict[str, Any] = {"model": model, "keep_alive": keep_alive, "stream": False}
+    if options:
+        body["options"] = options
+    started = time.monotonic()
+    data = _ollama_get(base, "/api/generate", key, request, body, "POST", model)
+    load_ms = monitor.ns_to_ms(data.get("load_duration")) if isinstance(data, dict) else None
+    if load_ms is None:
+        load_ms = round((time.monotonic() - started) * 1000, 1)
+    monitor.METRICS.add_generation(monitor.Generation(model=model, at=time.time(), load_ms=load_ms,
+                                                      num_ctx=(options or {}).get("num_ctx")))
+    return load_ms
 
 
 def ollama_unload(*, url: str, model: str, key: str = "", request: Request = request_json) -> None:
@@ -676,6 +690,7 @@ def ollama_turn(*, url: str, model: str, key: str, system: str, transcript: list
         thinking: list[str] = []
         calls: list[dict] = []
         done_reason = ""
+        started, first_token = time.monotonic(), None
         try:
             for chunk in stream(f"{base}/api/chat", headers, body):
                 if not isinstance(chunk, dict):
@@ -683,6 +698,8 @@ def ollama_turn(*, url: str, model: str, key: str, system: str, transcript: list
                 if chunk.get("error"):
                     raise HttpError(500, json.dumps({"error": chunk["error"]}, ensure_ascii=False))
                 msg = chunk.get("message") or {}
+                if first_token is None and (msg.get("thinking") or msg.get("content") or msg.get("tool_calls")):
+                    first_token = time.monotonic()
                 if msg.get("thinking"):
                     if use_think and not thinking and not text_parts:
                         yield {"type": "tool", "name": "notice", "label": "Размышляю"}
@@ -694,6 +711,8 @@ def ollama_turn(*, url: str, model: str, key: str, system: str, transcript: list
                 calls += [c for c in (msg.get("tool_calls") or []) if isinstance(c, dict)]
                 if chunk.get("done"):
                     done_reason = str(chunk.get("done_reason") or "")
+                    monitor.METRICS.add_generation(monitor.generation_from_chunk(
+                        model, chunk, started=started, first_token=first_token, num_ctx=int(num_ctx)))
         except HttpError as e:
             nothing_yet = not text_parts
             if use_think is not None and e.status == 400 and "does not support thinking" in e.body and nothing_yet:

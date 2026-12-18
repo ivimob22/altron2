@@ -423,9 +423,14 @@ def run_tool(ctx: ToolContext, name: str, args: Any) -> tuple[str, bool]:
     problem = validate(tool.schema, args)
     if problem:
         return f"INVALID_INPUT: {problem}. Получено: {json.dumps(args, ensure_ascii=False)[:500]}", True
+    started = time.monotonic()
+    result: tuple[str, bool]
     try:
-        return tool.run(ctx, **args), False
+        result = tool.run(ctx, **args), False
     except ToolError as e:
-        return str(e), True
+        result = str(e), True
     except Exception as e:  # noqa: BLE001 — любая поломка инструмента уходит модели как ошибка, а не роняет разговор
-        return f"Сбой инструмента {name}: {type(e).__name__}: {e}", True
+        result = f"Сбой инструмента {name}: {type(e).__name__}: {e}", True
+    from . import monitor  # noqa: PLC0415 — monitor зависит от hardware, а не от tools: без круга импортов
+    monitor.METRICS.add_tool(name, (time.monotonic() - started) * 1000, not result[1])
+    return result
