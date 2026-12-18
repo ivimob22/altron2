@@ -14,7 +14,7 @@
     brainSelect: $("brainSelect"), providerList: $("providerList"), offline: $("offline"), ollamaBox: $("ollamaBox"),
     modeToggle: $("modeToggle"), voiceBanner: $("voiceBanner"), appFoot: $("appFoot"), appVersion: $("appVersion"),
     quitApp: $("quitApp"), windowBox: $("windowBox"), closeToTray: $("closeToTray"), autostartBox: $("autostartBox"),
-    hotkeyInput: $("hotkeyInput"), hotkeySave: $("hotkeySave"), windowNote: $("windowNote"),
+    hotkeyInput: $("hotkeyInput"), hotkeySave: $("hotkeySave"), windowNote: $("windowNote"), voiceBox: $("voiceBox"),
   };
   const BRAIN_NAMES = { claude: "Claude", gemini: "Gemini", grok: "Grok", ollama: "Ollama" };
   const core = window.AltronCore || { attach() {}, setState() {}, kick() {} };
@@ -29,6 +29,9 @@
     followUntil: 0,
     pendingFollow: false,
     voice: { wake_words: ["альтрон"], follow_up_seconds: 8, lang: "ru-RU" },
+    // Голос на этом компьютере: движки распознавания и озвучки (⚙️ «Голос»)
+    engines: { stt_engine: "browser", tts_engine: "browser", piper_voice: "", browser_voice: "", rate: 1, volume: 1,
+               stream_sentences: true, vad_silence_ms: 900, vad_threshold: 0.015 },
     // Своё окно Альтрона (pywebview) — не браузер: ссылки, масштаб и голос там работают чуть иначе.
     desktop: !!window.pywebview,
     modelLoading: "",
@@ -270,7 +273,7 @@
     let full = "";
     let brain = "";
     let liveChip = null;
-    const speaker = viaVoice && state.speakOn ? new SentenceSpeaker() : null;
+    const speaker = viaVoice && state.speakOn ? new SentenceSpeaker(state.engines.stream_sentences !== false) : null;
 
     try {
       const res = await fetch("/api/chat", {
@@ -316,7 +319,8 @@
       els.send.disabled = false;
       if (viaVoice) {
         // Можно продолжить без имени — но только когда Альтрон договорит.
-        if (state.speaking || ("speechSynthesis" in window && (speechSynthesis.speaking || speechSynthesis.pending))) state.pendingFollow = true;
+        if (state.speaking || piper.playing || piper.queue.length ||
+            ("speechSynthesis" in window && (speechSynthesis.speaking || speechSynthesis.pending))) state.pendingFollow = true;
         else openFollowUp();
       }
       refreshOrb();
@@ -329,8 +333,10 @@
   function pickVoice() {
     if (!("speechSynthesis" in window)) return;
     const lang = (state.voice.lang || "ru-RU").slice(0, 2);
-    const voices = speechSynthesis.getVoices().filter((v) => v.lang && v.lang.toLowerCase().startsWith(lang));
-    ruVoice = voices.find((v) => /google|milena|yuri|svetlana|dmitry|natural/i.test(v.name)) || voices[0] || null;
+    const all = speechSynthesis.getVoices();
+    const named = state.engines.browser_voice && all.find((v) => v.name === state.engines.browser_voice);
+    const voices = all.filter((v) => v.lang && v.lang.toLowerCase().startsWith(lang));
+    ruVoice = named || voices.find((v) => /google|milena|yuri|svetlana|dmitry|natural/i.test(v.name)) || voices[0] || null;
   }
   if ("speechSynthesis" in window) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
 
@@ -344,31 +350,81 @@
       .trim();
   }
 
-  function say(text) {
-    if (!state.speakOn || !("speechSynthesis" in window)) return;
-    const clean = speakable(text);
-    if (!clean) return;
+  // Начало и конец речи — общие для озвучки браузера и Piper: пока Альтрон говорит, микрофон
+  // на паузе, чтобы он не слушал сам себя.
+  function speechStarted() { state.speaking = true; pauseListening(); refreshOrb(); }
+  function speechMaybeEnded() {
+    const browserBusy = "speechSynthesis" in window && (speechSynthesis.speaking || speechSynthesis.pending);
+    if (browserBusy || piper.playing || piper.queue.length) return;
+    state.speaking = false;
+    if (state.pendingFollow) { state.pendingFollow = false; openFollowUp(); }
+    resumeListening();
+    refreshOrb();
+  }
+
+  function sayBrowser(clean) {
+    if (!("speechSynthesis" in window)) return;
     const u = new SpeechSynthesisUtterance(clean);
     u.lang = state.voice.lang || "ru-RU";
     if (ruVoice) u.voice = ruVoice;
-    u.rate = 1.05;
+    u.rate = 1.05 * (state.engines.rate || 1);
+    u.volume = state.engines.volume ?? 1;
     u.onboundary = () => core.kick(0.4);       // каждое слово — вспышка ядра
-    u.onstart = () => { state.speaking = true; pauseListening(); refreshOrb(); };
-    u.onend = u.onerror = () => {
-      if (!speechSynthesis.speaking && !speechSynthesis.pending) {
-        state.speaking = false;
-        if (state.pendingFollow) { state.pendingFollow = false; openFollowUp(); }
-        resumeListening();
-        refreshOrb();
-      }
-    };
+    u.onstart = speechStarted;
+    u.onend = u.onerror = speechMaybeEnded;
     speechSynthesis.speak(u);
+  }
+
+  // Piper: фразы озвучиваются на этом компьютере по очереди; следующая готовится, пока играет текущая.
+  const piper = { queue: [], playing: null, warned: false, gen: 0 };
+  function sayPiper(clean) {
+    const gen = piper.gen;
+    const job = { text: clean, audio: fetch("/api/voice/speak", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: clean }),
+    }).then(async (r) => { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.status); return r.blob(); }) };
+    piper.queue.push(job);
+    if (!piper.playing && piper.queue.length === 1) playPiper(gen);
+  }
+  async function playPiper(gen) {
+    const job = piper.queue[0];
+    if (!job || gen !== piper.gen) return;
+    speechStarted();
+    let blob = null;
+    try { blob = await job.audio; } catch (e) {
+      if (!piper.warned) { piper.warned = true; toast("Piper не озвучил (" + e.message + ") — говорю голосом браузера."); }
+    }
+    if (gen !== piper.gen) return;
+    piper.queue.shift();
+    if (!blob) { sayBrowser(job.text); if (piper.queue.length) playPiper(gen); else speechMaybeEnded(); return; }
+    const url = URL.createObjectURL(blob);
+    const audio = new Audio(url);
+    audio.volume = state.engines.volume ?? 1;
+    piper.playing = audio;
+    const kick = setInterval(() => core.kick(0.25), 250);
+    const next = () => {
+      clearInterval(kick); URL.revokeObjectURL(url);
+      if (piper.playing === audio) piper.playing = null;
+      if (gen !== piper.gen) return;
+      if (piper.queue.length) playPiper(gen); else speechMaybeEnded();
+    };
+    audio.onended = audio.onerror = next;
+    audio.play().catch(next);
+  }
+
+  function say(text) {
+    if (!state.speakOn) return;
+    const clean = speakable(text);
+    if (!clean) return;
+    if (state.engines.tts_engine === "piper" && state.engines.piper_voice) sayPiper(clean);
+    else sayBrowser(clean);
   }
 
   function openFollowUp() { state.followUntil = Date.now() + state.voice.follow_up_seconds * 1000; }
 
   function stopSpeaking() {
     if ("speechSynthesis" in window) speechSynthesis.cancel();
+    piper.gen += 1; piper.queue = [];
+    if (piper.playing) { try { piper.playing.pause(); } catch {} piper.playing = null; }
     state.speaking = false;
     resumeListening();
     refreshOrb();
@@ -376,9 +432,10 @@
 
   // Говорит ответ по предложениям, пока он ещё печатается.
   class SentenceSpeaker {
-    constructor() { this.buf = ""; this.inCode = false; }
+    constructor(stream = true) { this.buf = ""; this.inCode = false; this.stream = stream; }
     push(chunk) {
       this.buf += chunk;
+      if (!this.stream) return;                 // «говорить по предложениям» выключено — весь ответ в конце
       for (;;) {
         const m = this.buf.match(/^([\s\S]*?[.!?…:;\n])(\s+)/);
         if (!m) break;
@@ -451,7 +508,8 @@
     if (!state.desktop) return false;
     els.voiceBanner.innerHTML = "";
     const text = document.createElement("div");
-    text.textContent = `🎙 ${reason} Говорить голосом можно в браузере Edge или Chrome — там тот же Альтрон, с той же памятью и разговорами.`;
+    text.textContent = `🎙 ${reason} Говорить голосом можно в браузере Edge или Chrome — там тот же Альтрон, с той же памятью и разговорами. ` +
+      "Или включите распознавание на этом компьютере (Whisper или sherpa-onnx) в ⚙️ «Голос» — оно работает и в окне.";
     const row = document.createElement("div");
     row.className = "key-row";
     const open = document.createElement("button");
@@ -466,10 +524,102 @@
     return true;
   }
 
+  // ---------- распознавание на этом компьютере (Whisper, sherpa-onnx) ----------
+  // Микрофон пишется здесь же, конец фразы — по тишине; запись уходит только во внутренний сервер
+  // Альтрона (/api/voice/transcribe) и нигде не сохраняется. Пока Альтрон говорит, запись на паузе.
+  const local = { stream: null, ctx: null, src: null, node: null, chunks: [], pre: [], talking: false,
+                  silence: 0, voiced: 0, total: 0, paused: false, once: false, sending: false };
+  const usesLocalStt = () => state.engines.stt_engine && state.engines.stt_engine !== "browser";
+
+  async function startLocalListening(once = false) {
+    if (local.stream) { local.once = local.once && once; return true; }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { toast("Это окно не даёт доступ к микрофону."); return false; }
+    try {
+      local.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+    } catch (e) {
+      toast("Нет доступа к микрофону: " + (e.message || e.name) + ". Разрешите его, когда окно спросит.");
+      return false;
+    }
+    local.once = once;
+    local.ctx = new (window.AudioContext || window.webkitAudioContext)();
+    local.src = local.ctx.createMediaStreamSource(local.stream);
+    local.node = local.ctx.createScriptProcessor(4096, 1, 1);
+    local.node.onaudioprocess = (e) => onLocalAudio(e.inputBuffer.getChannelData(0));
+    local.src.connect(local.node);
+    local.node.connect(local.ctx.destination);   // без этого обработчик не вызывается; на выходе тишина
+    return true;
+  }
+
+  function onLocalAudio(data) {
+    if (local.paused || state.speaking || local.sending) return;
+    const ms = data.length / local.ctx.sampleRate * 1000;
+    let sum = 0;
+    for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
+    const loud = Math.sqrt(sum / data.length) > (state.engines.vad_threshold || 0.015);
+    const copy = new Float32Array(data);
+    if (!local.talking) {
+      local.pre.push(copy);                      // чуть звука до начала речи, чтобы не съесть первый слог
+      if (local.pre.length > 2) local.pre.shift();
+      if (!loud) return;
+      local.talking = true; local.chunks = local.pre.slice(); local.pre = [];
+      local.silence = 0; local.voiced = 0; local.total = 0;
+    }
+    local.chunks.push(copy);
+    local.total += ms;
+    if (loud) { local.voiced += ms; local.silence = 0; core.kick(0.15); els.interim.textContent = "🎙 …"; }
+    else local.silence += ms;
+    if (local.silence >= (state.engines.vad_silence_ms || 900) || local.total > 55000) finishPhrase();
+  }
+
+  async function finishPhrase() {
+    const chunks = local.chunks, rate = local.ctx.sampleRate, voiced = local.voiced;
+    local.talking = false; local.chunks = [];
+    if (voiced < 250) { els.interim.textContent = ""; return; }   // щелчок или шум — не фраза
+    local.sending = true;
+    els.interim.textContent = "🎙 распознаю…";
+    try {
+      const res = await fetch("/api/voice/transcribe", { method: "POST", headers: { "Content-Type": "audio/wav" }, body: encodeWav(chunks, rate) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `ошибка ${res.status}`);
+      els.interim.textContent = "";
+      if (local.once) { stopLocalListening(); els.pushToTalk.classList.remove("recording"); if (data.text) send(data.text, true); }
+      else if (data.text) onHeard(data.text);
+    } catch (e) {
+      els.interim.textContent = "";
+      toast("Не распознал: " + e.message);
+      if (res409(e)) { setMic(false); stopLocalListening(); }
+    } finally { local.sending = false; refreshOrb(); }
+  }
+  const res409 = (e) => /не скачана|не установлен|не выбран|не запустился|Не понял/.test(e.message);
+
+  function encodeWav(chunks, rate) {
+    const n = chunks.reduce((a, c) => a + c.length, 0);
+    const buf = new ArrayBuffer(44 + n * 2);
+    const v = new DataView(buf);
+    const str = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+    str(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); str(8, "WAVE"); str(12, "fmt ");
+    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true);
+    v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, n * 2, true);
+    let o = 44;
+    for (const c of chunks) for (let i = 0; i < c.length; i++, o += 2) v.setInt16(o, Math.max(-1, Math.min(1, c[i])) * 32767, true);
+    return new Blob([buf], { type: "audio/wav" });
+  }
+
+  function stopLocalListening() {
+    try { local.node && local.node.disconnect(); local.src && local.src.disconnect(); } catch {}
+    if (local.stream) for (const t of local.stream.getTracks()) t.stop();   // индикатор микрофона в системе гаснет
+    if (local.ctx) local.ctx.close().catch(() => {});
+    Object.assign(local, { stream: null, ctx: null, src: null, node: null, chunks: [], pre: [], talking: false, paused: false, once: false });
+  }
+
   const NO_SR = "Этот браузер не умеет распознавать речь. Откройте Альтрона в Chrome, Edge или Safari.";
   const SR_BROKEN = ["network", "service-not-allowed", "not-allowed", "language-not-supported", "audio-capture"];
 
   function startListening() {
+    if (usesLocalStt()) {
+      startLocalListening().then((ok) => { if (!ok && state.micOn) setMic(false); });
+      return true;
+    }
     if (!SR) { if (!voiceFallback("В этом окне нет распознавания речи.")) toast(NO_SR); return false; }
     rec = new SR();
     rec.lang = state.voice.lang || "ru-RU";
@@ -504,8 +654,14 @@
     return true;
   }
 
-  function pauseListening() { if (rec && state.micOn) { recPaused = true; try { rec.abort(); } catch {} } }
-  function resumeListening() { if (rec && state.micOn && recPaused) { recPaused = false; try { rec.start(); } catch {} } }
+  function pauseListening() {
+    local.paused = true;
+    if (rec && state.micOn) { recPaused = true; try { rec.abort(); } catch {} }
+  }
+  function resumeListening() {
+    local.paused = false;
+    if (rec && state.micOn && recPaused) { recPaused = false; try { rec.start(); } catch {} }
+  }
 
   function setMicLabel(on) {
     els.micToggle.querySelector(".mic-label").textContent = on ? " Микрофон вкл" : " Микрофон выкл";
@@ -524,9 +680,9 @@
     if (on) {
       if (!startListening()) { state.micOn = false; els.micToggle.setAttribute("aria-pressed", "false"); setMicLabel(false); }
       askNotifications();
-    } else if (rec) {
-      const r = rec; rec = null; recPaused = false;
-      try { r.abort(); } catch {}
+    } else {
+      if (rec) { const r = rec; rec = null; recPaused = false; try { r.abort(); } catch {} }
+      if (local.stream && !local.once) stopLocalListening();
       els.interim.textContent = "";
     }
     reportMic();
@@ -534,6 +690,14 @@
   }
 
   function pushToTalk() {
+    if (usesLocalStt()) {
+      if (local.once) { if (local.talking) finishPhrase(); else { stopLocalListening(); els.pushToTalk.classList.remove("recording"); } return; }
+      stopSpeaking();
+      if (state.micOn) { toast("Микрофон и так слушает — просто говорите."); return; }
+      els.pushToTalk.classList.add("recording");
+      startLocalListening(true).then((ok) => { if (!ok) els.pushToTalk.classList.remove("recording"); });
+      return;
+    }
     if (!SR) { if (!voiceFallback("В этом окне нет распознавания речи.")) toast(NO_SR); return; }
     if (ptt) { try { ptt.stop(); } catch {} return; }
     stopSpeaking();
@@ -627,6 +791,92 @@
   async function saveWindowSettings(body) {
     try { renderWindowSettings(await postJSON("/api/app/settings", body)); toast("Сохранено."); }
     catch (e) { toast("Не получилось: " + e.message); loadWindowSettings({ window: true }).catch(() => {}); }
+  }
+
+  // ---------- ⚙️ Голос ----------
+  const WHISPER_MB = { tiny: 75, base: 145, small: 485, medium: 1530, "large-v3": 3100, "large-v3-turbo": 1620 };
+  async function loadVoice() { renderVoice(await api("/api/voice")); }
+
+  function renderVoice(info) {
+    const s = info.settings, av = info.available, box = els.voiceBox;
+    state.engines = { ...state.engines, ...s };
+    box.innerHTML = "";
+    const row = (label, control, hint) => {
+      const l = document.createElement("label"); l.className = "voice-row";
+      const t = document.createElement("span"); t.textContent = label; l.append(t, control);
+      if (hint) { const h = document.createElement("small"); h.className = "muted"; h.textContent = hint; l.append(h); }
+      box.append(l); return control;
+    };
+    const select = (name, options, value) => {
+      const el = document.createElement("select"); el.dataset.name = name;
+      for (const [v, text, disabled] of options) { const o = new Option(text, v); o.disabled = !!disabled; el.add(o); }
+      el.value = value; return el;
+    };
+    const note = (text, cls = "muted small") => { const p = document.createElement("p"); p.className = cls; p.textContent = text; box.append(p); return p; };
+
+    row("Распознавание речи", select("stt_engine", [
+      ["browser", "Браузер (Web Speech)"],
+      ["whisper", "Whisper на этом компьютере" + (av.whisper.installed ? "" : " — не установлен"), !av.whisper.installed],
+      ["sherpa", "sherpa-onnx на этом компьютере" + (av.sherpa.installed ? "" : " — не установлен"), !av.sherpa.installed],
+    ], s.stt_engine));
+    if (s.stt_engine === "whisper") {
+      row("Модель Whisper", select("whisper_model", Object.keys(WHISPER_MB).map((m) =>
+        [m, `${m} (${WHISPER_MB[m] >= 1000 ? (WHISPER_MB[m] / 1000).toFixed(1).replace(".", ",") + " ГБ" : WHISPER_MB[m] + " МБ"})` +
+            (av.whisper.downloaded.includes(m) ? " ✓" : "")]), s.whisper_model));
+      row("Где запускать", select("whisper_device", [["auto", "Сам решит"], ["cpu", "Процессор (int8)"], ["cuda", "Видеокарта (float16)"]], s.whisper_device),
+          info.whisper_advice.why);
+      if (info.whisper_advice.warning) note("⚠️ " + info.whisper_advice.warning, "warn small");
+      if (!av.whisper.downloaded.includes(s.whisper_model)) {
+        const b = document.createElement("button"); b.type = "button"; b.className = "btn";
+        b.textContent = `⬇ Скачать модель ${s.whisper_model} (${WHISPER_MB[s.whisper_model]} МБ)`;
+        b.addEventListener("click", async () => {
+          if (!confirm(`Скачать модель Whisper «${s.whisper_model}» (≈${WHISPER_MB[s.whisper_model]} МБ) с huggingface.co?`)) return;
+          b.disabled = true; b.textContent = "Скачиваю… (может занять несколько минут)";
+          try { await postJSON("/api/voice/whisper/download", { model: s.whisper_model }); toast("Модель скачана."); loadVoice(); }
+          catch (e) { toast("Не скачалась: " + e.message); b.disabled = false; b.textContent = "⬇ Повторить скачивание"; }
+        });
+        box.append(b);
+      }
+    }
+    if (s.stt_engine === "sherpa") {
+      const models = av.sherpa.models;
+      row("Модель sherpa-onnx", select("sherpa_model", [["", models.length ? "— выберите —" : "— нет моделей —"], ...models.map((m) => [m, m])], s.sherpa_model));
+      note(`Модели sherpa-onnx (папка с encoder, decoder, joiner и tokens.txt) положите в ${av.sherpa.folder}.`);
+    }
+    if (!av.whisper.installed && !av.sherpa.installed) note(`Локальное распознавание — по желанию: ${av.whisper.install} или ${av.sherpa.install}.`);
+
+    row("Озвучка", select("tts_engine", [["browser", "Голос браузера"],
+      ["piper", "Piper на этом компьютере" + (av.piper.installed ? "" : " — не установлен"), !av.piper.installed]], s.tts_engine));
+    if (s.tts_engine === "piper") {
+      const voices = av.piper.voices;
+      row("Голос Piper", select("piper_voice", [["", voices.length ? "— выберите —" : "— нет голосов —"], ...voices.map((v) => [v, v.replace(/\.onnx$/, "")])], s.piper_voice));
+      note(`Голоса Piper (.onnx вместе с .onnx.json) положите в ${av.piper.folder}.`);
+    } else if ("speechSynthesis" in window) {
+      const vs = speechSynthesis.getVoices();
+      row("Голос браузера", select("browser_voice", [["", "Лучший русский"], ...vs.map((v) => [v.name, `${v.name} (${v.lang})`])], s.browser_voice));
+    }
+    const range = (name, min, max, step, value) => {
+      const el = document.createElement("input"); el.type = "range"; el.min = min; el.max = max; el.step = step; el.value = value; el.dataset.name = name; return el;
+    };
+    row("Скорость речи", range("rate", 0.5, 2, 0.05, s.rate), `${s.rate}×`);
+    row("Громкость", range("volume", 0, 1, 0.05, s.volume), `${Math.round(s.volume * 100)}%`);
+    if (s.stt_engine !== "browser") row("Пауза — конец фразы, мс", range("vad_silence_ms", 300, 3000, 100, s.vad_silence_ms), `${s.vad_silence_ms} мс`);
+    const stream = document.createElement("input"); stream.type = "checkbox"; stream.checked = s.stream_sentences; stream.dataset.name = "stream_sentences";
+    row("Говорить по предложениям, пока ответ печатается", stream);
+
+    const test = document.createElement("button"); test.type = "button"; test.className = "btn"; test.textContent = "🔊 Проверить голос";
+    test.addEventListener("click", () => { const was = state.speakOn; state.speakOn = true; say("Привет! Я Альтрон. Так звучит мой голос."); state.speakOn = was; });
+    box.append(test);
+    note("🔒 " + info.privacy);
+
+    for (const el of box.querySelectorAll("[data-name]")) {
+      el.addEventListener("change", async () => {
+        const value = el.type === "checkbox" ? el.checked : el.value;
+        try { await postJSON("/api/voice/settings", { [el.dataset.name]: value }); await loadVoice(); pickVoice(); }
+        catch (e) { toast("Не сохранилось: " + e.message); loadVoice().catch(() => {}); }
+        if (el.dataset.name === "stt_engine" && state.micOn) { setMic(false); toast("Распознавание переключено — включите микрофон снова."); }
+      });
+    }
   }
 
   // Своя модель: проверка, загрузка в память, готовность — в строке состояния и всплывающих сообщениях.
@@ -1055,6 +1305,7 @@
     els.appVersion.textContent = `Альтрон ${st.version || ""}`;
     els.appFoot.hidden = !(st.app && st.app.can_quit);
     loadWindowSettings(st.app).catch(() => { els.windowBox.hidden = true; });
+    loadVoice().catch((e) => { els.voiceBox.textContent = "Не удалось загрузить настройки голоса: " + e.message; });
     if (!els.settingsDialog.open) els.settingsDialog.showModal();
   }
 
@@ -1072,13 +1323,14 @@
       const st = await api("/api/status");
       els.assistantName.textContent = st.name || "Альтрон";
       if (st.voice) state.voice = { ...state.voice, ...st.voice };
+      if (st.voice_engines) { state.engines = { ...state.engines, ...st.voice_engines }; pickVoice(); }
       updateBanner(st.providers || []);
       showMode((st.providers || []).find((p) => p.id === "ollama"));
       if (st.ollama) onOllamaState({ ...st.ollama, state: st.ollama.state === "ready" ? "idle" : st.ollama.state });
     } catch {}
     els.speakToggle.setAttribute("aria-pressed", String(state.speakOn));
     // В своём окне без распознавания речи кнопки микрофона не гасим: они предложат голосовой режим в браузере.
-    if (!SR && !state.desktop) { els.micToggle.disabled = true; els.pushToTalk.disabled = true; els.micToggle.title = "Распознавание речи недоступно в этом браузере"; }
+    if (!SR && !state.desktop && !usesLocalStt()) { els.micToggle.disabled = true; els.pushToTalk.disabled = true; els.micToggle.title = "Распознавание речи недоступно в этом браузере"; }
     try { await openChat(state.chatId); } catch {}
     listenEvents();
     refreshOrb();

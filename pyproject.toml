@@ -15,7 +15,9 @@ dependencies = ["anthropic>=2.22,<3", "fastapi>=0.115", "uvicorn>=0.30", "PyYAML
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "httpx>=0.27"]
-window = ["pywebview>=5.3", "pystray>=0.19", "Pillow>=10"]  # своё окно на macOS и Linux (нужен ещё GTK или Qt)
+window = ["pywebview>=5.3", "pystray>=0.19", "Pillow>=10"]
+# Голос на этом компьютере (по желанию; модели скачиваются отдельно и только с согласия)
+voice = ["faster-whisper>=1.1", "sherpa-onnx>=1.10", "piper-tts>=1.3"]  # своё окно на macOS и Linux (нужен ещё GTK или Qt)
 
 [project.scripts]
 altron = "altron.__main__:main"

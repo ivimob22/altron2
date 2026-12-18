@@ -180,3 +180,12 @@ dialog h3 { font-size: 14px; color: var(--muted); text-transform: uppercase; let
 #windowBox .check input { margin-top: .2rem; }
 .hotkey-row { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; margin: .5rem 0; }
 .hotkey-row input { width: 11rem; }
+
+/* голос */
+.voice-box { display: grid; gap: .5rem; margin-bottom: .5rem; }
+.voice-row { display: grid; grid-template-columns: minmax(10rem, 14rem) 1fr; gap: .25rem .75rem; align-items: center; }
+.voice-row small { grid-column: 2; }
+.voice-row input[type="range"] { width: 100%; }
+.voice-box .warn { color: #ffcf5c; }
+.voice-box .btn { justify-self: start; }
+@media (max-width: 560px) { .voice-row { grid-template-columns: 1fr; } .voice-row small { grid-column: 1; } }

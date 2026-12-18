@@ -10,12 +10,14 @@ from typing import Iterator
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import __version__, autostart, hardware, monitor, providers
 from . import tray as tray_mod
+from . import voice as voice_mod
 from .brain import Brain
 from .config import Config, delete_provider_key, save_provider_key
 from .events import EventBus
@@ -41,6 +43,14 @@ class AppSettingsIn(BaseModel):
 
 class MicIn(BaseModel):
     on: bool
+
+
+class SpeakIn(BaseModel):
+    text: str = Field(min_length=1, max_length=3000)
+
+
+class ModelIn(BaseModel):
+    model: str = Field(min_length=1, max_length=40)
 
 
 class KeyIn(BaseModel):
@@ -99,6 +109,8 @@ def _hostname(host_header: str) -> str:
 
 def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAPI:
     app = FastAPI(title="Altron", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
+    voice = voice_mod.Voice(cfg, store)
+    app.state.voice = voice
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
@@ -170,6 +182,7 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
             "workspace": str(cfg.workspace),
             "ollama": brain.ollama_state,
             "app": app_info(),
+            "voice_engines": voice.settings().public(),
         }
 
     @app.post("/api/chat")
@@ -461,6 +474,63 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
         if on_mic:
             on_mic(body.on)
         return {"ok": True}
+
+    # ---------- голос на этом компьютере ----------
+    @app.get("/api/voice")
+    def voice_info() -> dict:
+        """Настройки голоса, установленные движки и модели, совет, где запускать Whisper."""
+        s = voice.settings()
+        loaded = 0
+        try:
+            loaded = sum(m["size_vram"] for m in _loaded_models())
+        except ProviderError:
+            pass
+        return {"settings": s.public(), "available": voice_mod.availability(cfg.data_dir),
+                "whisper_advice": voice_mod.resource_advice(s, hardware.gpus(), loaded),
+                "privacy": "Локальные движки (Whisper, sherpa-onnx, Piper) работают на этом компьютере: звук никуда "
+                           "не отправляется. Распознавание браузера в Chrome и Edge отправляет звук в облако."}
+
+    @app.post("/api/voice/settings")
+    def voice_settings(body: dict) -> dict:
+        try:
+            s = voice_mod.save_settings(store, body, cfg)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        voice.release()  # другая модель — загрузится при следующей фразе
+        return {"settings": s.public()}
+
+    @app.post("/api/voice/transcribe")
+    async def voice_transcribe(request: Request) -> dict:
+        """Фраза с микрофона (WAV) → текст локальным движком. Звук не сохраняется и никуда не уходит."""
+        data = await request.body()
+        if not data or len(data) > 8 * 2**20:
+            raise HTTPException(400, "Нужна запись WAV до 8 МБ.")
+        try:
+            text = await run_in_threadpool(voice.transcribe, data)
+        except ValueError as e:
+            raise HTTPException(400, f"Не разобрал запись: {e}") from None
+        except voice_mod.VoiceError as e:
+            raise HTTPException(409, str(e)) from None
+        return {"text": text}
+
+    @app.post("/api/voice/speak")
+    def voice_speak(body: SpeakIn) -> Response:
+        try:
+            wav = voice.speak(body.text)
+        except voice_mod.VoiceError as e:
+            raise HTTPException(409, str(e)) from None
+        return Response(wav, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/voice/whisper/download")
+    def voice_whisper_download(body: ModelIn) -> dict:
+        """Скачать модель Whisper — только по нажатию кнопки (модели весят от 75 МБ до 3 ГБ)."""
+        try:
+            voice.download_whisper(body.model)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        except voice_mod.VoiceError as e:
+            raise HTTPException(409, str(e)) from None
+        return {"ok": True, "available": voice_mod.availability(cfg.data_dir)}
 
     @app.get("/api/profile")
     def profile_get() -> dict:
