@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#030812">
+<meta name="theme-color" content="#050102">
 <title>Альтрон</title>
 <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
 <link rel="manifest" href="/manifest.webmanifest">
@@ -59,7 +59,7 @@
     <div class="banner" id="banner" hidden></div>
     <div class="banner" id="voiceBanner" hidden></div>
 
-    <div class="orb stage" id="stageOrb" data-state="idle" aria-hidden="true" hidden></div>
+    <div class="orb stage" id="stageOrb" data-state="idle" data-quality="low" aria-hidden="true" hidden></div>
     <section class="messages" id="messages" aria-live="polite">
       <div class="empty" id="empty">
         <div class="orb big" data-state="idle" aria-hidden="true"></div>
@@ -205,6 +205,12 @@
       <button class="btn ghost" type="button" id="zoomReset">Сбросить</button>
     </div>
   </section>
+  <section>
+    <h3>Ядро</h3>
+    <p class="muted small">Плотность плазмы, скорость, свечение, завихрения, частицы и размер ядра настраиваются
+      в лаборатории ядра — там же видно каждое состояние. «Применить в Альтроне» сохраняет вид для этого окна.</p>
+    <a class="btn" id="openLab" href="/lab">◉ Открыть Plasma Core Lab</a>
+  </section>
   <p class="muted small" id="appNoWindow" hidden>Это обычный браузер: трей, автозапуск и клавиша вызова есть в окне Альтрона
     (Altron.exe на Windows).</p>
   <div class="dlg-foot" id="appFoot" hidden>
@@ -227,7 +233,7 @@
 
 <div class="confirms" id="confirms" aria-live="assertive"></div>
 <div class="toasts" id="toasts" aria-live="assertive"></div>
-<script src="/static/core.js"></script>
+<script src="/static/plasma-core.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

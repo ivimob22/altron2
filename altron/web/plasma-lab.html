@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>ALTRON — Plasma Core Lab</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/plasma-lab.css">
+</head>
+<body>
+<div class="lab">
+  <header class="lab-top">
+    <a class="back" href="/" title="Вернуться в окно Альтрона">← Альтрон</a>
+    <div class="lab-title"><span class="mark">ALTRON</span><i></i><span>PLASMA CORE LAB</span></div>
+    <div class="badges">
+      <span class="badge" id="rendererBadge" title="Чем рисуется ядро">…</span>
+      <span class="badge" id="fpsBadge" title="Кадров в секунду">— FPS</span>
+    </div>
+  </header>
+
+  <main class="stage-col">
+    <div class="stage" id="stage" role="img" aria-label="Плазменное ядро Альтрона"></div>
+    <div class="variant" aria-hidden="true">
+      <span class="ln"></span>
+      <div><div class="v-name">VARIANT A</div><div class="v-sub">PLASMA CORE</div></div>
+      <span class="ln"></span>
+    </div>
+    <div class="states" id="states" role="radiogroup" aria-label="Состояние ядра">
+      <button type="button" class="st" role="radio" data-state="idle" aria-checked="true"><i class="ico dot"></i>IDLE</button>
+      <button type="button" class="st" role="radio" data-state="listening" aria-checked="false"><i class="ico dot red"></i>LISTENING</button>
+      <button type="button" class="st" role="radio" data-state="thinking" aria-checked="false"><i class="ico spin"></i>THINKING</button>
+      <button type="button" class="st" role="radio" data-state="speaking" aria-checked="false"><i class="ico bars"><b></b><b></b><b></b><b></b></i>SPEAKING</button>
+      <button type="button" class="st" role="radio" data-state="error" aria-checked="false"><i class="ico warn"></i>ERROR</button>
+    </div>
+    <div class="states service" aria-label="Служебные состояния окна Альтрона">
+      <span>ещё в окне Альтрона:</span>
+      <button type="button" class="st small" role="radio" data-state="processing" aria-checked="false">PROCESSING</button>
+      <button type="button" class="st small" role="radio" data-state="executing" aria-checked="false">EXECUTING</button>
+    </div>
+    <p class="state-desc" id="stateDesc" aria-live="polite">Спокойное состояние</p>
+  </main>
+
+  <aside class="panel" aria-label="Настройки ядра">
+    <section>
+      <h2>Параметры ядра</h2>
+      <div class="sliders" id="sliders">
+        <label class="slider"><span><b>Plasma Density</b><small>плотность плазмы</small></span>
+          <input type="range" min="0" max="100" step="1" data-param="density"><output></output></label>
+        <label class="slider"><span><b>Flow Speed</b><small>скорость движения</small></span>
+          <input type="range" min="0" max="100" step="1" data-param="speed"><output></output></label>
+        <label class="slider"><span><b>Glow Intensity</b><small>интенсивность свечения</small></span>
+          <input type="range" min="0" max="100" step="1" data-param="glow"><output></output></label>
+        <label class="slider"><span><b>Turbulence</b><small>интенсивность завихрений</small></span>
+          <input type="range" min="0" max="100" step="1" data-param="turbulence"><output></output></label>
+        <label class="slider"><span><b>Particle Amount</b><small>количество частиц</small></span>
+          <input type="range" min="0" max="100" step="1" data-param="particles"><output></output></label>
+        <label class="slider"><span><b>Core Size</b><small>размер ядра</small></span>
+          <input type="range" min="0" max="100" step="1" data-param="size"><output></output></label>
+      </div>
+      <div class="row">
+        <button type="button" class="btn" id="reset">Сбросить</button>
+        <button type="button" class="btn primary" id="apply" title="Сохранить в этом браузере: главное окно Альтрона возьмёт эти параметры">Применить в Альтроне</button>
+      </div>
+      <p class="note" id="applyNote"></p>
+    </section>
+
+    <section>
+      <h2>Проверка</h2>
+      <div class="row">
+        <button type="button" class="btn" id="kick" title="Всплеск энергии, как от слова в озвучке (пробел)">⚡ Импульс</button>
+        <button type="button" class="btn" id="mic" aria-pressed="false" title="Ядро реагирует на ваш голос — звук никуда не отправляется">🎙 Микрофон</button>
+        <button type="button" class="btn" id="cycle" aria-pressed="false" title="Переключать состояния по кругу каждые 2,5 с — проверка переходов">⟳ Прогон переходов</button>
+      </div>
+      <div class="opts">
+        <label>Рисовать
+          <select id="renderer">
+            <option value="auto">авто</option>
+            <option value="webgl">WebGL</option>
+            <option value="2d">canvas 2D (без WebGL)</option>
+          </select>
+        </label>
+        <label>Кадров в секунду
+          <select id="fps">
+            <option value="30">30 — как в окне Альтрона</option>
+            <option value="60">60</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" id="adaptive" checked> Снижать разрешение, если кадры не успевают</label>
+        <label class="check"><input type="checkbox" id="galleryToggle" checked> Показывать все состояния рядом</label>
+      </div>
+      <p class="note">Клавиши: 1–5 — состояния, пробел — импульс.</p>
+    </section>
+
+    <section>
+      <h2>Нагрузка</h2>
+      <dl class="stats" id="stats"></dl>
+    </section>
+  </aside>
+
+  <section class="gallery" id="gallery" aria-label="Все состояния">
+    <figure><figcaption class="g-head"><i class="ico dot"></i>IDLE</figcaption>
+      <div class="mini" data-preview="idle"></div><p>Спокойное состояние</p></figure>
+    <figure><figcaption class="g-head"><i class="ico dot red"></i>LISTENING</figcaption>
+      <div class="mini" data-preview="listening"></div><p>Реакция на голос</p></figure>
+    <figure><figcaption class="g-head"><i class="ico spin"></i>THINKING</figcaption>
+      <div class="mini" data-preview="thinking"></div><p>Обработка запроса</p></figure>
+    <figure><figcaption class="g-head"><i class="ico bars"><b></b><b></b><b></b><b></b></i>SPEAKING</figcaption>
+      <div class="mini" data-preview="speaking"></div><p>Голосовой ответ</p></figure>
+    <figure><figcaption class="g-head"><i class="ico warn"></i>ERROR</figcaption>
+      <div class="mini" data-preview="error"></div><p>Ошибка системы</p></figure>
+  </section>
+
+  <footer class="wordmark" aria-hidden="true"><span class="wl"></span><span class="wm">ALTRON</span><span class="wl r"></span></footer>
+</div>
+<script src="/static/plasma-core.js"></script>
+<script src="/static/plasma-lab.js"></script>
+</body>
+</html>

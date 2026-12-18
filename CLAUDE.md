@@ -41,7 +41,12 @@ Edge и Safari. Если в окне Альтрона распознавание
 - Своё окно — `altron/desktop.py` (pywebview): окно в главном потоке, сервер и службы (`scheduler.Services`)
   в фоновых. В тестах pywebview и реестр подменяются (`tests/test_desktop.py`). Пустого окна быть не должно:
   сначала заставка, потом интерфейс или страница с ошибкой.
-- «Лицо» Альтрона — `altron/web/core.js` (canvas): `AltronCore.setState()` и `AltronCore.kick()`.
+- «Лицо» Альтрона — `altron/web/plasma-core.js`: процедурное плазменное ядро (WebGL, запасной canvas 2D),
+  `window.PlasmaCore` = `window.AltronCore`: `setState()`, `kick()`, `refresh()`; каждое `.orb` — своё ядро.
+  Состояния — записи `LOOKS` (все 7 состояний окна), настройки — `PlasmaCore.configure()`, `localStorage["altron.plasma"]`.
+  Лаборатория — `/lab` (`plasma-lab.*`); не удаляй её. Никаких картинок, GIF и видео вместо анимации.
+  Проверка в браузере: `node tests/web/plasma_core_check.js <адрес>` и `tests/web/window_scenarios_check.js`
+  (с `tests/web/fake_ollama.py`); заглушки речи — только в этих проверках, не в окне.
 - Запуск программ (`altron/apps.py`) — только из списка программ системы, без команд и параметров.
 - Окна Windows (`altron/winctl.py`): закрыть окно и нажать кнопку — только через `ToolContext.confirm`
   (`altron/confirm.py`, «Разрешить?» в окне); из Telegram и терминала подтверждения нет — значит, нельзя.
