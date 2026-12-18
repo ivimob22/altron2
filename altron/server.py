@@ -166,6 +166,11 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
     def index() -> FileResponse:
         return FileResponse(WEB / "index.html", headers={"Cache-Control": "no-store"})
 
+    @app.get("/lab")
+    def plasma_lab() -> FileResponse:
+        """Plasma Core Lab: отдельная страница для настройки и проверки ядра."""
+        return FileResponse(WEB / "plasma-lab.html", headers={"Cache-Control": "no-store"})
+
     @app.get("/manifest.webmanifest")
     def manifest() -> FileResponse:
         return FileResponse(WEB / "manifest.webmanifest", media_type="application/manifest+json")

@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 from fastapi.testclient import TestClient
 
 from altron.brain import Brain
 from altron.events import EventBus
-from altron.server import create_app
+from altron.server import WEB, create_app
 
 from .conftest import FakeClaude, message_stream
 
@@ -27,6 +28,32 @@ def test_index_and_status(app_client):
     st = client.get("/api/status").json()
     assert st["model"] == "claude-opus-5-5" and st["credentials"] is True
     assert client.get("/static/app.js").status_code == 200
+
+
+def test_plasma_lab_page(app_client):
+    client, _ = app_client
+    r = client.get("/lab")
+    assert r.status_code == 200 and "Plasma Core Lab" in r.text
+    for name in ("plasma-core.js", "plasma-lab.js", "plasma-lab.css"):
+        assert client.get(f"/static/{name}").status_code == 200
+    for param in ("density", "speed", "glow", "turbulence", "particles", "size"):
+        assert f'data-param="{param}"' in r.text
+    for state in ("idle", "listening", "thinking", "speaking", "error"):
+        assert f'data-state="{state}"' in r.text
+
+
+def test_plasma_core_is_procedural():
+    """Ядро рисуется кодом: ни картинок, ни GIF, ни видео."""
+    for name in ("plasma-core.js", "plasma-lab.js", "plasma-lab.css", "plasma-lab.html"):
+        text = (WEB / name).read_text(encoding="utf-8")
+        assert not re.search(r"\.(png|jpe?g|gif|webp|mp4|webm)\b|<video|<img", text, re.I), name
+
+
+def test_plasma_core_knows_every_window_state():
+    core = (WEB / "plasma-core.js").read_text(encoding="utf-8")
+    for state in ("idle", "listening", "processing", "thinking", "executing", "speaking", "error"):
+        assert re.search(rf"^\s+{state}:\s+look\(", core, re.M), state
+    assert "window.AltronCore = api" in core            # окно Альтрона зовёт ядро прежним именем
 
 
 def test_chat_stream(app_client, store):
