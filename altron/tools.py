@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import apps as apps_mod
-from . import hardware, winctl
+from . import hardware, websearch, winctl
 from .config import Config
 from .events import EventBus
 from .storage import PROFILE_KEYS, Store, now_local
@@ -348,6 +348,19 @@ def _open_file(ctx: ToolContext, path: str = ".") -> str:
     return f"Открыл {'рабочую папку' if shown == '.' else shown}"
 
 
+# ---------- поиск в интернете (Gemini, Grok, Ollama) ----------
+def _internet_search(ctx: ToolContext, query: str, count: int = 5) -> str:
+    query = " ".join(query.split())[:300]
+    if not query:
+        raise ToolError("пустой запрос")
+    try:
+        service, results = websearch.search(ctx.cfg, query, count=count,
+                                            lang=(ctx.store.profile().get("language") or "ru")[:2].lower())
+    except websearch.SearchError as e:
+        raise ToolError(str(e)) from None
+    return websearch.format_results(service, results)
+
+
 # ---------- окна Windows ----------
 def _windows(ctx: ToolContext) -> Any:
     if not ctx.cfg.get("allow_window_control", True) or ctx.store.get_setting("window_control", "1") == "0":
@@ -494,6 +507,11 @@ TOOLS: list[Tool] = [
     Tool("open_file", "Открыть файл или папку из рабочей папки Альтрона программой по умолчанию "
          "(без path — саму рабочую папку).",
          _obj({"path": {"type": "string"}}), _open_file, "Открываю файл"),
+    Tool("internet_search", "Найти в интернете свежие сведения (новости, курсы, расписания, факты), если подключён "
+         "поисковый сервис. Возвращает заголовки, ссылки и отрывки.",
+         _obj({"query": {"type": "string", "description": "Поисковый запрос"},
+               "count": {"type": "integer", "description": "Сколько результатов, 1–10"}}, ["query"]),
+         _internet_search, "Ищу в интернете"),
     Tool("list_windows", "Окна, открытые сейчас на компьютере хозяина (Windows): номер, заголовок, программа. "
          "query — часть заголовка или имени программы.",
          _obj({"query": {"type": "string", "description": "Часть заголовка, например «Chrome»"}}),
@@ -524,9 +542,12 @@ TOOLS: list[Tool] = [
 BY_NAME = {t.name: t for t in TOOLS}
 
 
+CLAUDE_SKIP = {"internet_search"}  # у Claude поиск свой (web_search) — всегда без этого инструмента
+
+
 def api_tools(cfg: Config) -> list[dict]:
     """Все инструменты для запроса к Claude. Набор постоянный, чтобы кэш и разговор не ломались."""
-    tools = [t.to_api() for t in TOOLS]
+    tools = [t.to_api() for t in TOOLS if t.name not in CLAUDE_SKIP]
     if cfg.get("web_search", True):
         tools += [
             {"type": "web_search_20260318", "name": "web_search", "max_uses": 5},

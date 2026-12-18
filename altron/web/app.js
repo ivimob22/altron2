@@ -16,7 +16,7 @@
     quitApp: $("quitApp"), windowBox: $("windowBox"), closeToTray: $("closeToTray"), autostartBox: $("autostartBox"),
     hotkeyInput: $("hotkeyInput"), hotkeySave: $("hotkeySave"), windowNote: $("windowNote"), voiceBox: $("voiceBox"),
     winctlBox: $("winctlBox"), factSearch: $("factSearch"), factAdd: $("factAdd"), memBackup: $("memBackup"),
-    chatSearch: $("chatSearch"), winctlToggle: $("winctlToggle"), confirms: $("confirms"),
+    chatSearch: $("chatSearch"), searchBox: $("searchBox"), winctlToggle: $("winctlToggle"), confirms: $("confirms"),
   };
   const BRAIN_NAMES = { claude: "Claude", gemini: "Gemini", grok: "Grok", ollama: "Ollama" };
   const core = window.AltronCore || { attach() {}, setState() {}, kick() {} };
@@ -825,6 +825,43 @@
     catch (e) { toast("Не получилось: " + e.message); loadWindowSettings({ window: true }).catch(() => {}); }
   }
 
+  // ---------- ⚙️ Поиск в интернете ----------
+  function renderSearch(info) {
+    const box = els.searchBox;
+    box.innerHTML = "";
+    for (const sv of info.services) {
+      const form = document.createElement("form");
+      form.className = "provider";
+      const head = document.createElement("div"); head.className = "provider-head";
+      const b = document.createElement("b"); b.textContent = sv.name;
+      const st = document.createElement("span"); st.className = "status";
+      st.textContent = sv.key ? (info.service === sv.id ? "✅ подключён" : "ключ есть") : "нет ключа";
+      head.append(b, st);
+      const row = document.createElement("div"); row.className = "key-row";
+      if (sv.key) {
+        const del = document.createElement("button"); del.type = "button"; del.className = "btn ghost"; del.textContent = "Удалить ключ";
+        del.addEventListener("click", async () => {
+          try { await api(`/api/key/${sv.id}`, { method: "DELETE" }); renderSearch(await api("/api/websearch")); } catch (e) { toast("Не получилось: " + e.message); }
+        });
+        row.append(del);
+      } else {
+        const input = document.createElement("input"); input.type = "password"; input.autocomplete = "off";
+        input.placeholder = sv.id === "tavily" ? "tvly-…" : "ключ Brave Search";
+        const save = document.createElement("button"); save.className = "btn"; save.textContent = "Сохранить";
+        const link = document.createElement("a"); link.href = sv.page; link.target = "_blank"; link.rel = "noopener noreferrer";
+        link.textContent = "где взять ключ"; link.className = "small";
+        row.append(input, save, link);
+        form.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          try { await postJSON("/api/key", { provider: sv.id, key: input.value }); input.value = ""; toast(`${sv.name} подключён.`); renderSearch(await api("/api/websearch")); }
+          catch (err) { toast("Не сохранилось: " + err.message); }
+        });
+      }
+      form.append(head, row);
+      box.append(form);
+    }
+  }
+
   // ---------- ⚙️ Голос ----------
   const WHISPER_MB = { tiny: 75, base: 145, small: 485, medium: 1530, "large-v3": 3100, "large-v3-turbo": 1620 };
   async function loadVoice() { renderVoice(await api("/api/voice")); }
@@ -1423,6 +1460,7 @@
       els.winctlBox.hidden = !w.supported || !w.allowed_by_config;
       els.winctlToggle.checked = w.enabled;
     }).catch(() => { els.winctlBox.hidden = true; });
+    api("/api/websearch").then(renderSearch).catch(() => {});
     loadVoice().catch((e) => { els.voiceBox.textContent = "Не удалось загрузить настройки голоса: " + e.message; });
     if (!els.settingsDialog.open) els.settingsDialog.showModal();
   }

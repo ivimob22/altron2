@@ -44,6 +44,18 @@ NO_WEB_NOTE = """
 нужны свежие данные — честно скажи, что не можешь их проверить, или открой хозяину поиск \
 в браузере через open_url."""
 
+WEB_NOTE = """
+
+Встроенных web_search и web_fetch у тебя нет, но есть инструмент internet_search: для свежих \
+фактов, новостей, курсов и расписаний ищи им и называй источник со ссылкой. Если поиск не \
+сработал — честно скажи об этом."""
+
+
+def web_note(cfg: Any) -> str:
+    """Подсказка о поиске для Gemini, Grok и Ollama: есть ли у них internet_search с ключом."""
+    from . import websearch  # noqa: PLC0415
+    return WEB_NOTE if websearch.configured(cfg) else NO_WEB_NOTE
+
 
 class ProviderError(Exception):
     """Мозг не смог ответить. message — понятное хозяину объяснение.
@@ -173,7 +185,7 @@ def gemini_turn(*, key: str, model: str, system: str, transcript: list[dict], tc
     url = GEMINI_URL.format(model=urllib.parse.quote(model, safe=""))
     for _ in range(MAX_STEPS):
         body = {
-            "systemInstruction": {"parts": [{"text": system + NO_WEB_NOTE}]},
+            "systemInstruction": {"parts": [{"text": system + web_note(tctx.cfg)}]},
             "contents": contents,
             "tools": gemini_tools(),
             "toolConfig": {"functionCallingConfig": {"mode": "AUTO"}},
@@ -247,7 +259,7 @@ def _pick_grok_model(key: str, request: Request) -> str | None:
 
 def grok_turn(*, key: str, model: str, system: str, transcript: list[dict], tctx: ToolContext,
               request: Request = request_json) -> Iterator[dict]:
-    messages: list[dict] = [{"role": "system", "content": system + NO_WEB_NOTE}]
+    messages: list[dict] = [{"role": "system", "content": system + web_note(tctx.cfg)}]
     messages += [{"role": m["role"], "content": m["text"]} for m in transcript]
     headers = {"Authorization": f"Bearer {key}"}
     model_retry = True
@@ -669,7 +681,7 @@ def ollama_turn(*, url: str, model: str, key: str, system: str, transcript: list
     base = ollama_base(url)
     if not model:
         raise ProviderError("Не выбрана модель Ollama. Открой ⚙️ «Мозг и ключи» и подключи её.", "missing")
-    messages: list[dict] = [{"role": "system", "content": system + NO_WEB_NOTE}]
+    messages: list[dict] = [{"role": "system", "content": system + web_note(tctx.cfg)}]
     messages += [{"role": m["role"], "content": m["text"]} for m in transcript]
     headers = _ollama_headers(key)
     use_tools = True

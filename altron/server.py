@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import __version__, autostart, hardware, monitor, providers
+from . import __version__, autostart, hardware, monitor, providers, websearch
 from . import tray as tray_mod
 from . import voice as voice_mod
 from .brain import Brain
@@ -286,6 +286,13 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
         if provider == "claude":
             brain.reset_client()
         return {"ok": removed, "providers": providers_info()}
+
+    @app.get("/api/websearch")
+    def websearch_info() -> dict:
+        """Поиск в интернете для Gemini, Grok и Ollama: подключён ли и каким сервисом (ключи не отдаются)."""
+        return {"service": websearch.configured(cfg),
+                "services": [{"id": n, "name": websearch.NAMES[n], "key": bool(cfg.provider_key(n)),
+                              "page": websearch.KEY_PAGES[n]} for n in websearch.SERVICES]}
 
     @app.post("/api/settings")
     def settings(body: SettingsIn) -> dict:

@@ -176,6 +176,11 @@ PROVIDER_KEYS: dict[str, dict] = {
     # Своей Ollama на этом компьютере ключ не нужен; он нужен, только если сервер Ollama его просит.
     "ollama": {"file": "ollama.key", "env": ["OLLAMA_API_KEY"], "prefix": "",
                "hint": "ключ Ollama — длинная строка без пробелов"},
+    # Поиск в интернете для Gemini, Grok и Ollama (у Claude он свой) — по желанию.
+    "brave": {"file": "brave.key", "env": ["BRAVE_API_KEY"], "prefix": "",
+              "hint": "ключ Brave Search — длинная строка без пробелов"},
+    "tavily": {"file": "tavily.key", "env": ["TAVILY_API_KEY"], "prefix": "tvly-",
+               "hint": "ключ Tavily начинается с tvly-"},
 }
 
 
