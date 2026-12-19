@@ -24,7 +24,7 @@ def app_client(cfg, store):
 def test_index_and_status(app_client):
     client, _ = app_client
     r = client.get("/")
-    assert r.status_code == 200 and "Альтрон" in r.text
+    assert r.status_code == 200 and "Джарвис" in r.text
     st = client.get("/api/status").json()
     assert st["model"] == "claude-opus-5-5" and st["credentials"] is True
     assert client.get("/static/app.js").status_code == 200
@@ -53,11 +53,11 @@ def test_plasma_core_knows_every_window_state():
     core = (WEB / "plasma-core.js").read_text(encoding="utf-8")
     for state in ("idle", "listening", "processing", "thinking", "executing", "speaking", "error"):
         assert re.search(rf"^\s+{state}:\s+look\(", core, re.M), state
-    assert "window.AltronCore = api" in core            # окно Альтрона зовёт ядро прежним именем
+    assert "window.AltronCore = api" in core            # окно Джарвиса зовёт ядро прежним именем
 
 
 def test_window_uses_plasma_core(app_client):
-    """Окно Альтрона рисует плазменное ядро и ведёт в лабораторию; старого ядра нет."""
+    """Окно Джарвиса рисует плазменное ядро и ведёт в лабораторию; старого ядра нет."""
     client, _ = app_client
     page = client.get("/").text
     assert '<script src="/static/plasma-core.js">' in page

@@ -1,24 +1,31 @@
-# Альтрон — инструкция для Claude
+# Джарвис — инструкция для Claude
 
-Если человек просит установить Альтрона, сделай это сам, коротко отчитываясь на его языке (по умолчанию русский).
+Помощник раньше назывался «Альтрон» (с 2.1 — Джарвис). Для человека везде Джарвис и Jarvis.exe, но пакет Python,
+команда `python -m altron`, файлы данных (`altron.db`, `altron.log`), переменные `ALTRON_*` и `window.AltronCore`
+остаются прежними: так открываются старые базы и настройки. Перенос с Альтрона — `config.legacy_homes()`,
+`config._rename_legacy()`, `autostart.OLD_VALUES`, `[InstallDelete]` в `packaging/altron.iss`.
+Цвета — голубой интерфейс Джарвиса (`--accent: #2ec8ff`) и золото (`--teal: #ffc53d`); ядро голубое
+с золотыми искрами. Красный — только для записи с микрофона, «Стоп» и ошибок.
+
+Если человек просит установить Джарвиса, сделай это сам, коротко отчитываясь на его языке (по умолчанию русский).
 
 ## Установка
 1. macOS / Linux: `./install.sh`. Windows: `powershell -ExecutionPolicy Bypass -File install.ps1`.
    Скрипт создаёт `venv`, ставит пакеты, копирует `config/config.example.yaml` в `config/config.yaml`
    (существующий не трогает) и запускает `python -m altron doctor`.
 2. Мозг, если `doctor` пишет «❌ мозги: нет ни одного»: попроси человека самому вставить ключ
-   Claude, Gemini или Grok в окне Альтрона (⚙️ «Мозг и ключи») или положить его в `config/anthropic.key`,
+   Claude, Gemini или Grok в окне Джарвиса (⚙️ «Мозг и ключи») или положить его в `config/anthropic.key`,
    `config/gemini.key` или `config/xai.key` (`chmod 600`). Для Claude подойдёт и `ant auth login`.
    Не проси вставлять ключ в чат с тобой. Никогда не выводи и не читай вслух ключ.
    Без ключей — своя модель в Ollama 0.30+: установить Ollama (ollama.com/download), `ollama pull qwen3.5:4b-q4_K_M`
    (или `ollama create altron -f ollama/Modelfile`), затем в окне ⚙️ → Ollama → «Найти модели» → «Подключить».
    Модели скачивай только с согласия человека: они весят гигабайты.
 3. Если человек хочет автозапуск: `./install.sh --autostart` (Windows: `install.ps1 -Autostart`).
-4. Запуск: `./altron.sh` (Windows: `altron.cmd`) — на Windows откроется своё окно Альтрона (WebView2),
+4. Запуск: `./jarvis.sh` (Windows: `jarvis.cmd`) — на Windows откроется своё окно Джарвиса (WebView2),
    на macOS и Linux — http://127.0.0.1:7777 в браузере. `serve` — всегда в браузере.
 
 Скажи человеку: браузер или окно один раз спросит доступ к микрофону — нужно разрешить; голос работает в Chrome,
-Edge и Safari. Если в окне Альтрона распознавание речи не работает, там есть кнопка «Открыть голосовой режим в браузере».
+Edge и Safari. Если в окне Джарвиса распознавание речи не работает, там есть кнопка «Открыть голосовой режим в браузере».
 
 ## Разработка
 - Тесты: `venv/bin/pip install -r requirements-dev.txt && venv/bin/python -m pytest`.
@@ -44,8 +51,8 @@ Edge и Safari. Если в окне Альтрона распознавание
 - Скорость Claude (`Brain.claude_setup`, окно ⚙️ «Скорость Claude»): `fast` — `fast_model` с `effort: low`;
   если Anthropic сразу отказала быстрой модели (400/403/404), тот же шаг повторяет основная `model`.
 - Вход без ключа — `ant auth login` (аккаунт Console, `config.anthropic_login_exists`). Подписку Claude Pro/Max
-  (claude.ai) в Альтрона не встраивай: Anthropic разрешает её только в своих приложениях.
-- «Лицо» Альтрона — `altron/web/plasma-core.js`: процедурное плазменное ядро (WebGL, запасной canvas 2D),
+  (claude.ai) в Джарвиса не встраивай: Anthropic разрешает её только в своих приложениях.
+- «Лицо» Джарвиса — `altron/web/plasma-core.js`: процедурное плазменное ядро (WebGL, запасной canvas 2D),
   `window.PlasmaCore` = `window.AltronCore`: `setState()`, `kick()`, `refresh()`; каждое `.orb` — своё ядро.
   Состояния — записи `LOOKS` (все 7 состояний окна), настройки — `PlasmaCore.configure()`, `localStorage["altron.plasma"]`.
   Лаборатория — `/lab` (`plasma-lab.*`); не удаляй её. Никаких картинок, GIF и видео вместо анимации.
@@ -68,6 +75,6 @@ Edge и Safari. Если в окне Альтрона распознавание
   замер — `altron/bench.py` (`altron bench`), живые тесты — `tests/test_live_ollama.py`
   (только с `ALTRON_LIVE_OLLAMA=1`, модели не качают).
 - Сборка — `packaging/build.py` (папка по умолчанию, `--onefile`, `--console`, `--voice`) и `packaging/altron.iss`.
-  Данные Altron.exe — `config.default_home()`: рядом с exe или `%LOCALAPPDATA%\Altron`, не в `_MEIPASS`.
+  Данные Jarvis.exe — `config.default_home()`: рядом с exe или `%LOCALAPPDATA%\Jarvis`, не в `_MEIPASS`.
 - Интерфейс: разделы — панели `<dialog>` (`showDialog`), состояния ядра — `AltronCore.setState()`:
   idle, listening, processing, thinking, executing, speaking, error; анимация ≤30 FPS.

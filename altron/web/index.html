@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#050102">
-<title>Альтрон</title>
+<meta name="theme-color" content="#01060d">
+<title>Джарвис</title>
 <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="stylesheet" href="/static/style.css">
@@ -20,7 +20,7 @@
     <button class="rail-btn" type="button" data-section="voice" title="Голосовые настройки"><span aria-hidden="true">♪</span><small>Голос</small></button>
     <button class="rail-btn" type="button" data-section="monitor" title="Мониторинг ПК"><span aria-hidden="true">▤</span><small>Монитор</small></button>
     <button class="rail-btn" type="button" data-section="app" title="Настройки программы"><span aria-hidden="true">⚙</span><small>Программа</small></button>
-    <button class="rail-btn" type="button" data-section="about" title="Об Альтроне"><span aria-hidden="true">ⓘ</span><small>Об Альтроне</small></button>
+    <button class="rail-btn" type="button" data-section="about" title="О Джарвисе"><span aria-hidden="true">ⓘ</span><small>О Джарвисе</small></button>
   </nav>
 
   <aside class="sidebar" id="sidebar" aria-label="История разговоров">
@@ -38,14 +38,14 @@
       <div class="brand">
         <div class="orb" id="orb" data-state="idle" title="Щелчок — замолчать"></div>
         <div>
-          <div class="name" id="assistantName">Альтрон</div>
+          <div class="name" id="assistantName">Джарвис</div>
           <div class="state" id="stateText">готов</div>
         </div>
       </div>
       <div class="status-bar" aria-label="Состояние">
         <span class="chip" id="brainChip" title="Кто отвечает">ИИ: …</span>
         <span class="chip" id="ollamaChip" hidden title="Своя модель в Ollama">Ollama</span>
-        <span class="chip link" id="linkChip" data-on="0" title="Связь окна с Альтроном">связь…</span>
+        <span class="chip link" id="linkChip" data-on="0" title="Связь окна с Джарвисом">связь…</span>
       </div>
       <div class="top-actions">
         <button class="pill mode-pill" id="modeToggle" type="button" hidden title="Режим своей модели: FAST — быстро, без размышлений; SMART — думает дольше, отвечает вдумчивее">⚡ FAST</button>
@@ -54,8 +54,8 @@
       </div>
     </header>
 
-    <div class="banner offline" id="offline" role="alert" hidden>⚠ Альтрон выключен.
-      Запусти <b>Altron.exe</b> снова — эта страница подключится сама.</div>
+    <div class="banner offline" id="offline" role="alert" hidden>⚠ Джарвис выключен.
+      Запусти <b>Jarvis.exe</b> снова — эта страница подключится сама.</div>
     <div class="banner" id="banner" hidden></div>
     <div class="banner" id="voiceBanner" hidden></div>
 
@@ -63,8 +63,8 @@
     <section class="messages" id="messages" aria-live="polite">
       <div class="empty" id="empty">
         <div class="orb big" data-state="idle" aria-hidden="true"></div>
-        <h1>Привет! Я <span class="glow" id="emptyName">Альтрон</span>.</h1>
-        <p>Пиши или включи микрофон и скажи: <b>«Альтрон, какая завтра погода?»</b></p>
+        <h1>Привет! Я <span class="glow" id="emptyName">Джарвис</span>.</h1>
+        <p>Пиши или включи микрофон и скажи: <b>«Джарвис, какая завтра погода?»</b></p>
         <div class="hints">
           <button type="button" class="hint">Давай познакомимся</button>
           <button type="button" class="hint">Напомни через 10 минут проверить духовку</button>
@@ -77,7 +77,7 @@
 
     <form class="composer" id="composer" autocomplete="off">
       <button class="icon-btn" id="pushToTalk" type="button" title="Сказать одну фразу (без имени)" aria-label="Сказать голосом">🎤</button>
-      <textarea id="input" rows="1" placeholder="Напиши Альтрону…" aria-label="Сообщение"></textarea>
+      <textarea id="input" rows="1" placeholder="Напиши Джарвису…" aria-label="Сообщение"></textarea>
       <button class="btn stop" id="stopBtn" type="button" hidden title="Остановить ответ и озвучку (Esc)" aria-label="Остановить">■</button>
       <button class="btn primary" id="send" type="submit" aria-label="Отправить">➤</button>
     </form>
@@ -100,7 +100,7 @@
     <button class="btn" id="factAdd" type="button">＋ Запомнить</button>
     <button class="btn ghost" id="memBackup" type="button" title="Копия базы в data/backups">💾 Копия базы</button>
   </div>
-  <p class="muted small">★ — важное: Альтрон помнит это в каждом разговоре. Нажмите на текст, чтобы исправить.</p>
+  <p class="muted small">★ — важное: Джарвис помнит это в каждом разговоре. Нажмите на текст, чтобы исправить.</p>
   <ul id="factList" class="item-list facts"></ul>
 </dialog>
 
@@ -137,9 +137,9 @@
   <div id="providerList" class="providers"></div>
   <h3>Поиск в интернете</h3>
   <div id="searchBox" class="providers"></div>
-  <p class="muted small">У Claude поиск свой. Gemini, Grok и своей модели Альтрон может искать через Brave Search или Tavily —
-    по вашему ключу; в сервис уходит только поисковый запрос. Без ключа Альтрон честно скажет, что проверить в интернете не может.</p>
-  <p class="muted small">Ключи хранятся только на этом компьютере, в папке config рядом с Альтроном, и никуда не отправляются, кроме своего сервиса.</p>
+  <p class="muted small">У Claude поиск свой. Gemini, Grok и своей модели Джарвис может искать через Brave Search или Tavily —
+    по вашему ключу; в сервис уходит только поисковый запрос. Без ключа Джарвис честно скажет, что проверить в интернете не может.</p>
+  <p class="muted small">Ключи хранятся только на этом компьютере, в папке config рядом с Джарвисом, и никуда не отправляются, кроме своего сервиса.</p>
 </dialog>
 
 
@@ -159,12 +159,12 @@
     <h2>Инструменты</h2>
     <button class="icon-btn" aria-label="Закрыть">✕</button>
   </form>
-  <p class="muted small">Что Альтрон умеет делать сам. Произвольные команды и код он не выполняет; программы — только
+  <p class="muted small">Что Джарвис умеет делать сам. Произвольные команды и код он не выполняет; программы — только
     из списка установленных, файлы — только в рабочей папке.</p>
   <section id="winctlBox" hidden>
     <h3>Управление окнами Windows</h3>
-    <label class="check"><input type="checkbox" id="winctlToggle"> Разрешить Альтрону переключать, сворачивать и закрывать окна и открывать «Параметры»</label>
-    <p class="muted small">Закрыть окно или нажать кнопку в программе Альтрон может только после вашего «Разрешить» в этом окне.</p>
+    <label class="check"><input type="checkbox" id="winctlToggle"> Разрешить Джарвису переключать, сворачивать и закрывать окна и открывать «Параметры»</label>
+    <p class="muted small">Закрыть окно или нажать кнопку в программе Джарвис может только после вашего «Разрешить» в этом окне.</p>
   </section>
   <div id="toolList" class="tool-groups"><p class="muted small">Загружаю…</p></div>
   <h3>Последние запуски</h3>
@@ -194,7 +194,7 @@
   </form>
   <section id="windowBox" hidden>
     <h3>Окно и трей</h3>
-    <label class="check"><input type="checkbox" id="closeToTray"> Крестик прячет окно в трей (Альтрон продолжает работать)</label>
+    <label class="check"><input type="checkbox" id="closeToTray"> Крестик прячет окно в трей (Джарвис продолжает работать)</label>
     <label class="check"><input type="checkbox" id="autostartBox"> Запускать при входе в Windows (свёрнутым в трей)</label>
     <div class="hotkey-row">
       <label for="hotkeyInput">Клавиша вызова окна</label>
@@ -217,24 +217,24 @@
   <section>
     <h3>Ядро</h3>
     <p class="muted small">Плотность плазмы, скорость, свечение, завихрения, частицы и размер ядра настраиваются
-      в лаборатории ядра — там же видно каждое состояние. «Применить в Альтроне» сохраняет вид для этого окна.</p>
+      в лаборатории ядра — там же видно каждое состояние. «Применить в Джарвисе» сохраняет вид для этого окна.</p>
     <a class="btn" id="openLab" href="/lab">◉ Открыть Plasma Core Lab</a>
   </section>
-  <p class="muted small" id="appNoWindow" hidden>Это обычный браузер: трей, автозапуск и клавиша вызова есть в окне Альтрона
-    (Altron.exe на Windows).</p>
+  <p class="muted small" id="appNoWindow" hidden>Это обычный браузер: трей, автозапуск и клавиша вызова есть в окне Джарвиса
+    (Jarvis.exe на Windows).</p>
   <div class="dlg-foot" id="appFoot" hidden>
     <span class="muted small" id="appVersion"></span>
-    <button class="btn ghost" id="quitApp" type="button">⏻ Выключить Альтрона</button>
+    <button class="btn ghost" id="quitApp" type="button">⏻ Выключить Джарвиса</button>
   </div>
 </dialog>
 
 <dialog id="aboutDialog">
   <form method="dialog" class="dlg-head">
-    <h2>Об Альтроне</h2>
+    <h2>О Джарвисе</h2>
     <button class="icon-btn" aria-label="Закрыть">✕</button>
   </form>
   <div class="about-hero"><div class="orb about-orb" data-state="idle" aria-hidden="true"></div>
-    <div><div class="about-name" id="aboutName">Альтрон</div><div class="muted" id="aboutVersion"></div></div></div>
+    <div><div class="about-name" id="aboutName">Джарвис</div><div class="muted" id="aboutVersion"></div></div></div>
   <dl class="about-list" id="aboutList"></dl>
   <p class="muted small">Голосовой помощник для компьютера. Ключи хранятся только в папке config, память — в базе SQLite
     в папке data; перед изменением схемы базы делается копия в data/backups.</p>

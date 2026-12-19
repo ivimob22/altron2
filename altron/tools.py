@@ -1,4 +1,4 @@
-"""Инструменты Альтрона: то, что он умеет делать сам, а не только говорить.
+"""Инструменты Джарвиса: то, что он умеет делать сам, а не только говорить.
 
 Каждый инструмент — описание для Claude (JSON Schema) и функция-исполнитель.
 Входные данные от модели проверяются по схеме, пути к файлам — на выход из рабочей папки.
@@ -31,7 +31,7 @@ class ToolError(Exception):
 
 
 def http_get_json(url: str, timeout: float = 10.0) -> Any:
-    req = urllib.request.Request(url, headers={"User-Agent": "Altron/0.1 (personal assistant)"})
+    req = urllib.request.Request(url, headers={"User-Agent": "Jarvis/0.1 (personal assistant)"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 — только https-адреса ниже
         return json.loads(resp.read().decode("utf-8"))
 
@@ -48,7 +48,7 @@ class ToolContext:
     launch_app: Callable[[Any], Any] = lambda app: apps_mod.launch(app)
     open_path: Callable[[Path], Any] = lambda path: apps_mod.open_path(path)  # файл или папка программой по умолчанию
     windows: Callable[[], Any] = lambda: winctl.Win32Backend()                # окна Windows
-    # Спросить хозяина в окне Альтрона (опасные действия): (разрешил ли, почему нет). None — спросить негде.
+    # Спросить хозяина в окне Джарвиса (опасные действия): (разрешил ли, почему нет). None — спросить негде.
     confirm: Callable[[str], tuple[bool, str]] | None = None
     # Хозяин нажал «Стоп»: инструменты этого ответа больше не запускаются.
     stopped: Callable[[], bool] = lambda: False
@@ -233,7 +233,7 @@ def _safe_path(ctx: ToolContext, path: str) -> Path:
     root = ctx.cfg.workspace
     target = (root / (path or ".")).resolve()
     if not target.is_relative_to(root):
-        raise ToolError("можно работать только внутри рабочей папки Альтрона")
+        raise ToolError("можно работать только внутри рабочей папки Джарвиса")
     return target
 
 
@@ -374,9 +374,9 @@ def _windows(ctx: ToolContext) -> Any:
 
 
 def _ask(ctx: ToolContext, text: str) -> None:
-    """Опасное действие — только с разрешения хозяина в окне Альтрона."""
+    """Опасное действие — только с разрешения хозяина в окне Джарвиса."""
     if ctx.confirm is None:
-        raise ToolError("это действие нужно подтвердить в окне Альтрона на компьютере, а отсюда спросить нельзя")
+        raise ToolError("это действие нужно подтвердить в окне Джарвиса на компьютере, а отсюда спросить нельзя")
     ok, why = ctx.confirm(text)
     if not ok:
         raise ToolError(f"не выполнено: {why}")
@@ -486,7 +486,7 @@ TOOLS: list[Tool] = [
          _obj({"reminder_id": {"type": "integer"}}, ["reminder_id"]), _cancel_reminder, "Отменяю напоминание"),
     Tool("get_weather", "Погода сейчас и на 3 дня. Без city — для города хозяина.",
          _obj({"city": {"type": "string"}}), _weather, "Смотрю погоду"),
-    Tool("list_files", "Список файлов в рабочей папке Альтрона (путь относительно неё).",
+    Tool("list_files", "Список файлов в рабочей папке Джарвиса (путь относительно неё).",
          _obj({"path": {"type": "string"}}), _list_files, "Смотрю файлы"),
     Tool("read_file", "Прочитать текстовый файл из рабочей папки.",
          _obj({"path": {"type": "string"}}, ["path"]), _read_file, "Читаю файл"),
@@ -506,7 +506,7 @@ TOOLS: list[Tool] = [
     Tool("open_app", "Запустить программу на компьютере хозяина по названию, например «Блокнот», «Telegram», "
          "«Spotify», «Steam». Если программа не найдена, посмотри list_apps.",
          _obj({"name": {"type": "string"}}, ["name"]), _open_app, "Открываю программу"),
-    Tool("open_file", "Открыть файл или папку из рабочей папки Альтрона программой по умолчанию "
+    Tool("open_file", "Открыть файл или папку из рабочей папки Джарвиса программой по умолчанию "
          "(без path — саму рабочую папку).",
          _obj({"path": {"type": "string"}}), _open_file, "Открываю файл"),
     Tool("internet_search", "Найти в интернете свежие сведения (новости, курсы, расписания, факты), если подключён "
@@ -522,7 +522,7 @@ TOOLS: list[Tool] = [
          _active_window, "Смотрю активное окно"),
     Tool("window_action", "Переключиться на окно (focus), свернуть, развернуть, восстановить или закрыть его. "
          "window — номер из list_windows (например «#1234») или часть заголовка. Закрыть можно только "
-         "с разрешения хозяина: он подтвердит в окне Альтрона.",
+         "с разрешения хозяина: он подтвердит в окне Джарвиса.",
          _obj({"window": {"type": "string", "description": "Номер окна (#1234) или часть заголовка"},
                "action": {"type": "string", "enum": list(winctl.ACTIONS), "description": "Что сделать"}},
               ["window", "action"]), _window_action, "Управляю окном"),
@@ -535,7 +535,7 @@ TOOLS: list[Tool] = [
          _obj({"window": {"type": "string", "description": "Номер окна (#1234) или часть заголовка"}}, ["window"]),
          _window_controls, "Смотрю кнопки"),
     Tool("click_control", "Нажать кнопку или пункт меню в окне программы по названию (из window_controls). "
-         "Каждое нажатие хозяин подтверждает в окне Альтрона.",
+         "Каждое нажатие хозяин подтверждает в окне Джарвиса.",
          _obj({"window": {"type": "string", "description": "Номер окна (#1234) или часть заголовка"},
                "control": {"type": "string", "description": "Название кнопки, как в window_controls"}},
               ["window", "control"]), _click_control, "Нажимаю кнопку"),

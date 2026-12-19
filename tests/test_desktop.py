@@ -1,4 +1,4 @@
-"""Своё окно Альтрона (altron/desktop.py) без настоящего окна: pywebview и реестр Windows подменены."""
+"""Своё окно Джарвиса (altron/desktop.py) без настоящего окна: pywebview и реестр Windows подменены."""
 from __future__ import annotations
 
 import json
@@ -89,7 +89,7 @@ def test_window_api_opens_only_web_links(monkeypatch):
 
 def test_pages_never_empty():
     assert "Запускаюсь" in desktop.splash_html()
-    page = desktop.error_html("порт <занят>", "C:\\Altron\\data\\altron.log")
+    page = desktop.error_html("порт <занят>", "C:\\Jarvis\\data\\altron.log")
     assert "порт &lt;занят&gt;" in page and "altron.log" in page
 
 
@@ -126,7 +126,7 @@ class FakeWindow:
         # страница в окне спрашивает настоящий сервер: значит, интерфейс действительно ожил
         with urllib.request.urlopen(self.pages[-1][1] + "api/status", timeout=5) as r:
             ok = json.loads(r.read())["version"]
-        return json.dumps({"ui": True, "core": True, "name": "Альтрон", "ready": bool(ok)})
+        return json.dumps({"ui": True, "core": True, "name": "Джарвис", "ready": bool(ok)})
 
     def restore(self):
         pass
@@ -279,7 +279,7 @@ def test_server_failure_shows_error_instead_of_empty_window(window_env, monkeypa
     code = desktop.run(cfg, store, brain, bus, services=services, create_app=create_app, webview_mod=wv)
     assert code == 1
     kind, page = wv.windows[0].pages[-1]
-    assert kind == "html" and "Альтрон не запустился" in page and "altron.log" in page
+    assert kind == "html" and "Джарвис не запустился" in page and "altron.log" in page
     assert services.started == 0
 
 
@@ -364,7 +364,7 @@ def test_open_event_stream_does_not_hold_shutdown(window_env):
     assert server.wait_ready(10)
     got = {}
 
-    def listen():  # открытое окно чата: поток событий висит, пока Альтрон работает
+    def listen():  # открытое окно чата: поток событий висит, пока Джарвис работает
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/events", timeout=10) as r:
             got["body"] = r.read().decode()
 
@@ -408,7 +408,7 @@ def test_close_button_hides_to_tray_and_quit_from_menu(window_env):
         time.sleep(0.01)
     assert w.hidden == 1 and "в трее" in tray.notes[0]
     assert [label for label, _ in __import__("altron.tray", fromlist=["MENU"]).MENU] == [
-        "Открыть Альтрона", "Включить микрофон", "Выключить микрофон", "Приостановить голос", "Настройки",
+        "Открыть Джарвиса", "Включить микрофон", "Выключить микрофон", "Приостановить голос", "Настройки",
         "Завершить работу"]
     assert w.destroyed.is_set() and tray.stopped and services.stopped == 1
     assert hotkeys[0].stopped >= 1                      # клавиша отпущена при выходе

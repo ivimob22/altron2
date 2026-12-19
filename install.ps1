@@ -1,4 +1,4 @@
-﻿# Установка Альтрона на Windows.
+﻿# Установка Джарвиса на Windows.
 #   powershell -ExecutionPolicy Bypass -File install.ps1             — пакеты и настройки
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -Autostart  — ещё и запуск при входе в Windows
 param([switch]$Autostart)
@@ -34,11 +34,11 @@ if (-not (Test-Path "config\config.yaml")) {
 }
 
 if ($Autostart) {
-    # Запись в HKCU\...\Run: Альтрон запускается при входе свёрнутым в трей. Выключить — в окне
+    # Запись в HKCU\...\Run: Джарвис запускается при входе свёрнутым в трей. Выключить — в окне
     # (⚙️ «Окно и трей») или командой: venv\Scripts\python.exe -m altron autostart off
     & venv\Scripts\python.exe -m altron autostart on
 }
 
 & venv\Scripts\python.exe -m altron doctor
 Write-Host ""
-Write-Host "Готово. Запуск: altron.cmd  -> откроется окно Альтрона (altron.cmd serve - в браузере, http://127.0.0.1:7777)"
+Write-Host "Готово. Запуск: jarvis.cmd  -> откроется окно Джарвиса (jarvis.cmd serve - в браузере, http://127.0.0.1:7777)"

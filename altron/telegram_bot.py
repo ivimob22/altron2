@@ -1,4 +1,4 @@
-"""Альтрон в Telegram: те же память, напоминания и инструменты, что и в окне чата.
+"""Джарвис в Telegram: те же память, напоминания и инструменты, что и в окне чата.
 
 Отвечает только людям из telegram.allowed_user_ids. Остальным говорит их Telegram ID,
 чтобы владелец мог при желании добавить их в config/config.yaml.
@@ -79,7 +79,7 @@ class TelegramBot(threading.Thread):
             return
         text = (message.get("text") or message.get("caption") or "").strip()
         if text in ("/start", "/help"):
-            self.send(chat_id, "Привет! Я Альтрон. Пиши — отвечу. /new — начать новый разговор.")
+            self.send(chat_id, "Привет! Я Джарвис. Пиши — отвечу. /new — начать новый разговор.")
             return
         if text == "/new":
             self._new_chat(chat_id)

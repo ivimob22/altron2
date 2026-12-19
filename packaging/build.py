@@ -1,14 +1,14 @@
-"""Сборка Altron.exe через PyInstaller.
+"""Сборка Jarvis.exe через PyInstaller.
 
-    python packaging/build.py                    # основная сборка: папка dist/Altron (onedir) — быстрый запуск
-    python packaging/build.py --onefile          # один файл dist/Altron.exe — удобно переносить, запуск медленнее
+    python packaging/build.py                    # основная сборка: папка dist/Jarvis (onedir) — быстрый запуск
+    python packaging/build.py --onefile          # один файл dist/Jarvis.exe — удобно переносить, запуск медленнее
     python packaging/build.py --console          # для разработчика: с окном консоли, весь вывод виден сразу
     python packaging/build.py --voice            # положить в сборку sherpa-onnx и Piper, если они установлены
 
 Что НЕ попадает в сборку: веса моделей Ollama, модели распознавания речи (Whisper, sherpa-onnx)
-и голоса Piper — их человек ставит сам и только по согласию (кнопки в окне Альтрона или папка data/voice).
+и голоса Piper — их человек ставит сам и только по согласию (кнопки в окне Джарвиса или папка data/voice).
 Настройки, ключи и память живут не во временной папке PyInstaller, а рядом с exe
-или в %LOCALAPPDATA%\\Altron (altron.config.default_home).
+или в %LOCALAPPDATA%\\Jarvis (altron.config.default_home).
 """
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ def has(module: str) -> bool:
 
 def pyinstaller_args(onefile: bool = False, console: bool = False, voice: bool = False,
                      name: str | None = None, available=has) -> list[str]:
-    name = name or ("Altron-console" if console else "Altron")
+    name = name or ("Jarvis-console" if console else "Jarvis")
     args = ["--noconfirm", "--clean", "--name", name,
             "--onefile" if onefile else "--onedir",
             "--console" if console else "--windowed",
@@ -69,7 +69,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--onefile", action="store_true", help="один файл вместо папки")
     ap.add_argument("--console", action="store_true", help="сборка с консолью для разработчика")
     ap.add_argument("--voice", action="store_true", help="включить sherpa-onnx и Piper, если установлены")
-    ap.add_argument("--name", help="имя exe (по умолчанию Altron или Altron-console)")
+    ap.add_argument("--name", help="имя exe (по умолчанию Jarvis или Jarvis-console)")
     ap.add_argument("--dry-run", action="store_true", help="только показать команду")
     a = ap.parse_args(argv)
     args = pyinstaller_args(a.onefile, a.console, a.voice, a.name)

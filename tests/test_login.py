@@ -1,4 +1,4 @@
-"""Вход в Anthropic без ключа (`ant auth login`): Альтрон видит его на всех системах."""
+"""Вход в Anthropic без ключа (`ant auth login`): Джарвис видит его на всех системах."""
 from __future__ import annotations
 
 import json

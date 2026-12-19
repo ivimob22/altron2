@@ -1,4 +1,4 @@
-"""База Альтрона: обновление старой базы без потери данных, копия перед обновлением, правка памяти, поиск."""
+"""База Джарвиса: обновление старой базы без потери данных, копия перед обновлением, правка памяти, поиск."""
 from __future__ import annotations
 
 import json
@@ -11,7 +11,7 @@ from altron.storage import Store
 
 
 def old_db(path):
-    """База Альтрона 0.3.0: схема без версии (user_version 0), с памятью, разговором и настройками."""
+    """База Джарвиса 0.3.0: схема без версии (user_version 0), с памятью, разговором и настройками."""
     con = sqlite3.connect(path)
     con.executescript(storage.SCHEMA)
     con.executescript(storage.FTS_SCHEMA)

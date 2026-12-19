@@ -1,4 +1,4 @@
-"""API для окна настроек своей модели и для своего окна Альтрона. Сети нет: Ollama подменена."""
+"""API для окна настроек своей модели и для своего окна Джарвиса. Сети нет: Ollama подменена."""
 from __future__ import annotations
 
 import json
@@ -150,7 +150,7 @@ def test_window_show_and_quit(make_client):
 def test_event_stream_ends_when_altron_stops(make_client):
     client, brain, _, _ = make_client()
     brain.bus.close()
-    r = client.get("/api/events")  # не висит: Альтрон выключается — поток заканчивается
+    r = client.get("/api/events")  # не висит: Джарвис выключается — поток заканчивается
     assert r.status_code == 200 and r.text.startswith("retry:")
 
 

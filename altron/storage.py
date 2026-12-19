@@ -1,4 +1,4 @@
-"""Хранилище Альтрона в одном файле SQLite: память о хозяине, профиль, разговоры, напоминания."""
+"""Хранилище Джарвиса в одном файле SQLite: память о хозяине, профиль, разговоры, напоминания."""
 from __future__ import annotations
 
 import datetime as dt
@@ -124,7 +124,7 @@ class Store:
         return {r[1] for r in self._con.execute(f"PRAGMA table_info({table})").fetchall()}
 
     def _migrate(self, had_data: bool) -> None:
-        """Обновить схему старой базы до SCHEMA_VERSION. База от более новой версии Альтрона не трогается."""
+        """Обновить схему старой базы до SCHEMA_VERSION. База от более новой версии Джарвиса не трогается."""
         current = int(self._con.execute("PRAGMA user_version").fetchone()[0])
         if current >= SCHEMA_VERSION:
             return
@@ -143,7 +143,7 @@ class Store:
         except Exception as e:
             self._con.execute("ROLLBACK")
             where = f" Копия базы до обновления: {self.backup_path}" if self.backup_path else ""
-            raise RuntimeError(f"Не удалось обновить базу Альтрона: {e}.{where}") from e
+            raise RuntimeError(f"Не удалось обновить базу Джарвиса: {e}.{where}") from e
 
     def backup(self, dest_dir: str | Path | None = None, reason: str = "manual") -> Path:
         """Копия базы (целая, даже во время работы) в data/backups. Хранятся последние KEEP_BACKUPS."""

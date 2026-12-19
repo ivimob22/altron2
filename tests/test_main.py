@@ -77,6 +77,6 @@ def test_works_without_console(monkeypatch):
     monkeypatch.setattr(sys, "stdout", None)
     monkeypatch.setattr(sys, "stderr", None)
     main_mod._ensure_streams()
-    print("Альтрон работает без консоли")  # не падает
+    print("Джарвис работает без консоли")  # не падает
     sys.stderr.write("и журнал тоже\n")
     assert sys.stdout is not None and sys.stderr is not None

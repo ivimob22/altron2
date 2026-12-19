@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /* Проверка Plasma Core в настоящем браузере (Chromium через Playwright).
  *
- *   python -m altron serve --no-browser          # Альтрон в другом окне (или Altron.exe)
+ *   python -m altron serve --no-browser          # Джарвис в другом окне (или Jarvis.exe)
  *   npm install playwright && npx playwright install chromium   # один раз, если Playwright ещё нет
  *   node tests/web/plasma_core_check.js http://127.0.0.1:7777 [--headed] [--json out.json]
  *
@@ -62,21 +62,22 @@ async function pixels(page, selector) {
     const small = Math.min(host.clientWidth, host.clientHeight) < 90;
     const frac = Math.min(0.9, 0.38 + 0.42 * window.PlasmaCore.params.size + (small ? 0.14 : 0));
     const R = 0.5 * Math.min(W, H) * frac, cx = W / 2, cy = H / 2;
-    let center = 0, nc = 0, ring = 0, nr = 0, border = 0, white = 0, off = 0, lit = 0, sumR = 0, sumGB = 0;
+    let center = 0, nc = 0, ring = 0, nr = 0, border = 0, white = 0, off = 0, lit = 0, sumR = 0, sumB = 0;
     const bw = Math.max(2, Math.round(Math.min(W, H) * 0.015));
     for (let y = 0; y < H; y++) {
       for (let X = 0; X < W; X++) {
-        const i = (y * W + X) * 4, r = d[i], g = d[i + 1], b = d[i + 2];
+        const i = (y * W + X) * 4, r = d[i], g = d[i + 1], b = d[i + 2], v = Math.max(r, g, b);  // яркость
         const rr = Math.hypot(X + 0.5 - cx, y + 0.5 - cy) / R;
-        if (rr < 0.35) { center += r; nc++; } else if (rr > 0.6 && rr < 0.98) { ring += r; nr++; }
-        if (X < bw || y < bw || X >= W - bw || y >= H - bw) border = Math.max(border, r);
+        if (rr < 0.35) { center += v; nc++; } else if (rr > 0.6 && rr < 0.98) { ring += v; nr++; }
+        if (X < bw || y < bw || X >= W - bw || y >= H - bw) border = Math.max(border, v);
         if (r > 245 && g > 245 && b > 245) white++;
-        if (r > 24) { lit++; if (g > r + 12 || b > r + 12) off++; }
-        sumR += r; sumGB += g + b;
+        // чужие цвета — красные и пурпурные пиксели: у Джарвиса только голубой и золото (r ≈ g)
+        if (v > 24) { lit++; if (r > g + 40 && r > b + 12) off++; }
+        sumR += r; sumB += b;
       }
     }
     return { W, H, center: center / Math.max(nc, 1), ring: ring / Math.max(nr, 1), border, white: white / (W * H),
-      off: off / Math.max(lit, 1), lit: lit / (W * H), redRatio: sumR / Math.max(sumGB, 1), data: Array.from(d.filter((_, i) => i % 16 === 0)) };
+      off: off / Math.max(lit, 1), lit: lit / (W * H), blueRatio: sumB / Math.max(sumR, 1), data: Array.from(d.filter((_, i) => i % 16 === 0)) };
   }, { b64: png.toString("base64"), selector });
 }
 const diff = (a, b) => a.data.reduce((s, v, i) => s + Math.abs(v - b.data[i]), 0) / a.data.length;
@@ -98,7 +99,7 @@ async function artifacts(browser) {
       if (a.border > 14) problems.push(`край холста ${a.border}`);
       if (a.off > 0.002) problems.push(`чужие цвета ${(a.off * 100).toFixed(2)}%`);
       if (a.white > 0.01) problems.push(`пересвет ${(a.white * 100).toFixed(2)}%`);
-      if (a.redRatio < 2.5) problems.push(`мало красного ${a.redRatio.toFixed(1)}`);
+      if (a.blueRatio < 2.5) problems.push(`мало голубого ${a.blueRatio.toFixed(1)}`);
       if (a.lit < 0.02) problems.push("пусто");
       if (d < 0.05) problems.push("кадр не меняется");
       if (s === "idle" && !(a.ring > a.center * 1.3)) problems.push(`середина не темнее кольца ${a.center.toFixed(0)}/${a.ring.toFixed(0)}`);

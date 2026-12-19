@@ -4,7 +4,7 @@
 - загрузка модели в память (холодный старт: модель сначала выгружается);
 - время до первого токена (TTFT) и скорость генерации, ток/с — по нескольким ответам;
 - видеопамять и оперативная память до и после загрузки, доля модели в видеокарте;
-- время инструментов Альтрона, которые ничего не меняют (system_info, recall, list_reminders).
+- время инструментов Джарвиса, которые ничего не меняют (system_info, recall, list_reminders).
 
 Ничего не скачивается: если модели нет в Ollama, замер честно говорит об этом и пропускает её.
 После замера модель возвращается в то состояние, в каком была (загружена или нет).
@@ -51,9 +51,9 @@ def _vram(gpus: Callable[[], list]) -> int | None:
 
 def one_answer(s: OllamaSettings, model: str, prompt: str, *, key: str, think: bool | None,
                stream: Callable = providers.stream_ndjson) -> monitor.Generation:
-    """Один ответ без инструментов и без истории: чистая скорость модели с настройками Альтрона."""
+    """Один ответ без инструментов и без истории: чистая скорость модели с настройками Джарвиса."""
     body: dict[str, Any] = {"model": model, "stream": True, "keep_alive": s.keep_alive, "options": s.options(),
-                            "messages": [{"role": "system", "content": "Ты — Альтрон, голосовой помощник. Отвечай кратко."},
+                            "messages": [{"role": "system", "content": "Ты — Джарвис, голосовой помощник. Отвечай кратко."},
                                          {"role": "user", "content": prompt}]}
     if think is not None:
         body["think"] = think
@@ -80,7 +80,7 @@ def bench_model(s: OllamaSettings, model: str, *, key: str = "", runs: int = 3, 
     out: dict[str, Any] = {"model": model, "mode": "smart" if smart else "fast", "num_ctx": s.num_ctx}
     installed = providers.ollama_models(url=url, key=key, request=request)
     if not any(providers.same_model(model, m) for m in installed):
-        out["error"] = f"модель не скачана — её можно скачать в окне Альтрона или «ollama pull {model}»"
+        out["error"] = f"модель не скачана — её можно скачать в окне Джарвиса или «ollama pull {model}»"
         return out
     version = providers.ollama_version(url=url, key=key, request=request)
     caps = providers.ollama_capabilities(url=url, model=model, key=key, request=request)
@@ -121,7 +121,7 @@ def bench_model(s: OllamaSettings, model: str, *, key: str = "", runs: int = 3, 
 
 
 def bench_tools(cfg: Any, store: Any) -> list[dict]:
-    """Время инструментов Альтрона, которые только читают (ничего не создают и не меняют)."""
+    """Время инструментов Джарвиса, которые только читают (ничего не создают и не меняют)."""
     from .tools import ToolContext, run_tool  # noqa: PLC0415
 
     ctx = ToolContext(cfg=cfg, store=store, source="cli")
@@ -142,7 +142,7 @@ def _ms(v: float | None) -> str:
 
 
 def report(result: dict) -> str:
-    lines = [f"Замер Альтрона · {result['at']}",
+    lines = [f"Замер Джарвиса · {result['at']}",
              f"Компьютер: {result['hardware_text']}"]
     for m in result["models"]:
         lines.append("")
@@ -188,7 +188,7 @@ def run(cfg: Any, store: Any, s: OllamaSettings, *, key: str = "", models: list[
     for model, sm in targets:
         if not model:
             result["models"].append({"model": "(не выбрана)", "mode": "smart" if sm else "fast", "num_ctx": s.num_ctx,
-                                     "error": "своя модель не подключена — выберите её в окне Альтрона"})
+                                     "error": "своя модель не подключена — выберите её в окне Джарвиса"})
             continue
         try:
             result["models"].append(bench_model(s, model, key=key, runs=runs, smart=sm, gpus=gpus,

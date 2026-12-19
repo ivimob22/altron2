@@ -1,8 +1,8 @@
 """Поиск в интернете для Gemini, Grok и своей модели в Ollama — по желанию, через свой ключ.
 
-У Claude поиск встроенный (web_search). Остальным мозгам Альтрон может искать сам через сервис
+У Claude поиск встроенный (web_search). Остальным мозгам Джарвис может искать сам через сервис
 Brave Search или Tavily: ключ кладётся в config/brave.key или config/tavily.key (или вставляется
-в окне ⚙️). Без ключа поиска нет, и Альтрон честно об этом говорит; всё остальное, в том числе
+в окне ⚙️). Без ключа поиска нет, и Джарвис честно об этом говорит; всё остальное, в том числе
 своя модель без интернета, работает как раньше.
 
 В поисковый сервис уходит только текст запроса, который составила модель, — не история разговора
@@ -46,7 +46,7 @@ def configured(cfg: Any) -> str:
 def _http(method: str, url: str, headers: dict, body: Any = None) -> Any:
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method,
-                                 headers={"Accept": "application/json", "User-Agent": "Altron",
+                                 headers={"Accept": "application/json", "User-Agent": "Jarvis",
                                           **({"Content-Type": "application/json"} if data else {}), **headers})
     with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:  # noqa: S310 — только адреса сервисов ниже
         return json.loads(resp.read().decode("utf-8"))

@@ -1,7 +1,7 @@
-"""Мозг Альтрона: разговор с моделью, вызов инструментов, потоковый ответ.
+"""Мозг Джарвиса: разговор с моделью, вызов инструментов, потоковый ответ.
 
 Один ход разговора: сообщение хозяина (с блоком <context>) → модель отвечает текстом или
-просит инструменты → Альтрон их выполняет → снова модель → … пока не будет готов ответ.
+просит инструменты → Джарвис их выполняет → снова модель → … пока не будет готов ответ.
 
 Моделей («мозгов») может быть несколько: Claude, Gemini, Grok — у каждой свой ключ — и своя
 модель в Ollama на компьютере хозяина (без ключа). Отвечает
@@ -79,7 +79,7 @@ class Brain:
         self._ctx_warned: set[tuple[str, int]] = set()  # о малом num_ctx говорим один раз на модель и окно
         # Что сейчас со своей моделью: idle, checking, loading, ready, missing, offline, error (для окна).
         self.ollama_state: dict[str, str] = {"state": "idle", "message": ""}
-        self.confirmations = Confirmations(bus)  # «Разрешить?» в окне Альтрона для опасных действий
+        self.confirmations = Confirmations(bus)  # «Разрешить?» в окне Джарвиса для опасных действий
         self._fast_unavailable: set[str] = set()  # быстрые модели, которые Anthropic не дала этому ключу
 
     # ---------- подключение ----------
@@ -388,7 +388,7 @@ class Brain:
         except Exception as e:  # noqa: BLE001 — сбой одного ответа не должен ронять окно чата или бота
             traceback.print_exc()
             log.exception("сбой ответа")
-            yield {"type": "error", "message": f"Внутренняя ошибка Альтрона: {type(e).__name__}: {e}"}
+            yield {"type": "error", "message": f"Внутренняя ошибка Джарвиса: {type(e).__name__}: {e}"}
             yield {"type": "done", "text": ""}
         finally:
             self._stops.discard(cid)
@@ -437,7 +437,7 @@ class Brain:
 
         local = channel in ("web", "voice")
         tctx = ToolContext(cfg=self.cfg, store=self.store, bus=self.bus, source="web" if local else channel,
-                           # опасные действия подтверждаются в окне Альтрона; из Telegram и терминала — нет
+                           # опасные действия подтверждаются в окне Джарвиса; из Telegram и терминала — нет
                            confirm=self.confirmations.ask if local else None,
                            stopped=lambda: self._stopped(cid))
         answer_parts: list[str] = []
@@ -716,7 +716,7 @@ class Brain:
         if previous:
             lines.append(f"[Ранее]\n{previous}")
         for m in display[-200:]:
-            who = "Хозяин" if m.get("role") == "user" else "Альтрон"
+            who = "Хозяин" if m.get("role") == "user" else "Джарвис"
             lines.append(f"{who}: {m.get('text', '')}")
         transcript = "\n\n".join(lines)[-200_000:]
         resp = self.client.messages.create(
@@ -738,7 +738,7 @@ def describe_due(rem: dict) -> str:
 
 
 _REMEMBER = re.compile(
-    r"^\W*(?:альтрон\W+)?(?:пожалуйста\W+)?запомни(?:те)?(?:\W+пожалуйста)?[\s,:—–-]+"
+    r"^\W*(?:джарвис\W+)?(?:пожалуйста\W+)?запомни(?:те)?(?:\W+пожалуйста)?[\s,:—–-]+"
     r"(?:(?:то|вот)?,?\s*что\s+)?(?P<fact>.+)$", re.IGNORECASE | re.DOTALL)
 # Пароли, карты, документы и коды не сохраняются (так же велит SYSTEM_PROMPT): решать и объяснять — модели.
 _SECRET = re.compile(r"парол|пин-?код|\bpin\b|cvv|cvc|карт[аыуе]\b|паспорт|снилс|\bинн\b|код\w* доступ|"

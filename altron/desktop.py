@@ -1,4 +1,4 @@
-"""Своё окно Альтрона: настоящее приложение, а не вкладка браузера.
+"""Своё окно Джарвиса: настоящее приложение, а не вкладка браузера.
 
 На Windows окно рисует Microsoft Edge WebView2 (через pywebview), на macOS и Linux — системный
 движок, если он есть. Интерфейс тот же, что в браузере (altron/web), и говорит с тем же
@@ -10,8 +10,8 @@ FastAPI-сервером, только Chrome для этого не нужен.
 - окно сразу показывает заставку и переходит на интерфейс, только когда сервер ответил, а если
   сервер не поднялся — объясняет, что случилось: пустого окна не бывает;
 - без WebView2 окно не открывается (pywebview иначе молча взял бы старый движок Internet
-  Explorer, и окно было бы пустым): Альтрон объясняет, как поставить WebView2, и открывается в браузере;
-- второй запуск не поднимает второго Альтрона, а показывает уже открытое окно;
+  Explorer, и окно было бы пустым): Джарвис объясняет, как поставить WebView2, и открывается в браузере;
+- второй запуск не поднимает второго Джарвиса, а показывает уже открытое окно;
 - закрыли окно — останавливаются сервер и фоновые службы, своя модель выгружается из видеопамяти.
 """
 from __future__ import annotations
@@ -38,7 +38,7 @@ log = logging.getLogger("altron.desktop")
 WEBVIEW2_GUID = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 WEBVIEW2_DOWNLOAD = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
 WEBVIEW2_PAGE = "https://developer.microsoft.com/microsoft-edge/webview2/"
-BG = "#0b0f17"
+BG = "#01060d"
 ICON_FILE = Path(__file__).resolve().parent.parent / "packaging" / "altron.ico"
 DEFAULT_SIZE = (1200, 820)
 MIN_SIZE = (760, 540)
@@ -80,7 +80,7 @@ def window_support() -> tuple[bool, str]:
     return True, ""
 
 
-def message_box(text: str, title: str = "Альтрон", ask: bool = False) -> bool:
+def message_box(text: str, title: str = "Джарвис", ask: bool = False) -> bool:
     """Окошко с сообщением (Windows). ask=True — кнопки «Да/Нет», возвращает True на «Да».
     На других системах и без окон — просто печатает."""
     if os.name == "nt":
@@ -95,12 +95,12 @@ def message_box(text: str, title: str = "Альтрон", ask: bool = False) -> 
 
 
 def explain_missing_webview2() -> None:
-    text = ("Для собственного окна Альтрону нужен компонент Microsoft Edge WebView2 Runtime. "
+    text = ("Для собственного окна Джарвису нужен компонент Microsoft Edge WebView2 Runtime. "
             "В Windows 11 он есть всегда, в Windows 10 обычно ставится вместе с Edge.\n\n"
             "Скачать его сейчас? Откроется страница Microsoft: запустите скачанный файл, "
-            "дождитесь установки и откройте Альтрона снова.\n\n"
-            "А пока Альтрон откроется в браузере.")
-    if message_box(text, "Альтрон: нужен WebView2", ask=True):
+            "дождитесь установки и откройте Джарвиса снова.\n\n"
+            "А пока Джарвис откроется в браузере.")
+    if message_box(text, "Джарвис: нужен WebView2", ask=True):
         webbrowser.open(WEBVIEW2_DOWNLOAD)
 
 
@@ -110,7 +110,7 @@ def make_url(port: int, token: str = "") -> str:
 
 
 def probe_altron(port: int, token: str = "", timeout: float = 1.5) -> dict | None:
-    """Если на этом порту уже работает Альтрон — его /api/status, иначе None."""
+    """Если на этом порту уже работает Джарвис — его /api/status, иначе None."""
     req = urllib.request.Request(f"http://127.0.0.1:{port}/api/status",
                                  headers={"x-altron-token": token} if token else {})
     try:
@@ -122,7 +122,7 @@ def probe_altron(port: int, token: str = "", timeout: float = 1.5) -> dict | Non
 
 
 def ask_running(port: int, action: str, token: str = "") -> bool:
-    """Попросить уже запущенного Альтрона показать окно (action=show) и т. п. True — он справился."""
+    """Попросить уже запущенного Джарвиса показать окно (action=show) и т. п. True — он справился."""
     req = urllib.request.Request(f"http://127.0.0.1:{port}/api/app/{action}", data=b"{}", method="POST",
                                  headers={"Content-Type": "application/json",
                                           **({"x-altron-token": token} if token else {})})
@@ -136,7 +136,7 @@ def ask_running(port: int, action: str, token: str = "") -> bool:
 def port_free(host: str, port: int) -> bool:
     with socket.socket() as s:
         if os.name != "nt":
-            # как у uvicorn: порт, где только что работал прежний Альтрон (TIME_WAIT), свободен.
+            # как у uvicorn: порт, где только что работал прежний Джарвис (TIME_WAIT), свободен.
             # На Windows этот флаг значит другое — там TIME_WAIT и так не мешает.
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
@@ -150,7 +150,7 @@ RUNNING_FILE = "running.json"  # на каком порту работает о�
 
 
 def find_running(cfg: Any, token: str = "") -> int | None:
-    """Порт уже запущенного Альтрона: обычный или запасной (из data/running.json), иначе None."""
+    """Порт уже запущенного Джарвиса: обычный или запасной (из data/running.json), иначе None."""
     ports = [cfg.port]
     try:
         saved = int(json.loads((cfg.data_dir / RUNNING_FILE).read_text(encoding="utf-8")).get("port") or 0)
@@ -253,48 +253,48 @@ class WindowApi:
         return True
 
     def open_in_browser(self) -> bool:
-        """Тот же Альтрон в браузере: там работает распознавание речи Edge и Chrome."""
+        """Тот же Джарвис в браузере: там работает распознавание речи Edge и Chrome."""
         webbrowser.open(self._url)
         return True
 
 
 # ---------- страницы заставки и ошибки ----------
-_PAGE = """<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><title>Альтрон</title><style>
-html,body{height:100%;margin:0;background:%BG%;color:#e6ebf5;font:15px/1.5 "Segoe UI",system-ui,sans-serif}
+_PAGE = """<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><title>Джарвис</title><style>
+html,body{height:100%;margin:0;background:%BG%;color:#e4f3fc;font:15px/1.5 "Segoe UI",system-ui,sans-serif}
 body{display:grid;place-items:center;overflow:hidden}
 .box{text-align:center;max-width:560px;padding:24px}
 .orb{width:150px;height:150px;margin:0 auto 28px;border-radius:50%;position:relative;
- background:radial-gradient(circle at 50% 50%,#fff3e6 0,#ff8a3d 18%,#ff4d5a 42%,rgba(70,10,24,.9) 66%,transparent 70%);
- box-shadow:0 0 60px rgba(255,77,90,.45),0 0 140px rgba(255,138,61,.18);animation:pulse 2.4s ease-in-out infinite}
-.orb:before,.orb:after{content:"";position:absolute;inset:-18px;border-radius:50%;border:2px solid rgba(255,138,61,.35);
- border-top-color:rgba(255,77,90,.95);animation:spin 2.8s linear infinite}
-.orb:after{inset:-34px;border-width:1px;border-color:rgba(255,77,90,.18);border-right-color:rgba(255,170,120,.8);
+ background:radial-gradient(circle at 50% 50%,#fff8e6 0,#ffd36b 16%,#2ec8ff 40%,rgba(4,40,80,.9) 66%,transparent 70%);
+ box-shadow:0 0 60px rgba(46,200,255,.45),0 0 140px rgba(255,197,61,.14);animation:pulse 2.4s ease-in-out infinite}
+.orb:before,.orb:after{content:"";position:absolute;inset:-18px;border-radius:50%;border:2px solid rgba(255,197,61,.35);
+ border-top-color:rgba(46,200,255,.95);animation:spin 2.8s linear infinite}
+.orb:after{inset:-34px;border-width:1px;border-color:rgba(46,200,255,.18);border-right-color:rgba(255,211,107,.8);
  animation-duration:5s;animation-direction:reverse}
-h1{margin:0 0 6px;font-size:28px;letter-spacing:.04em;background:linear-gradient(90deg,#ff4d5a,#ff8a3d);
+h1{margin:0 0 6px;font-size:28px;letter-spacing:.04em;background:linear-gradient(90deg,#2ec8ff,#ffc53d);
  -webkit-background-clip:text;background-clip:text;color:transparent}
-p{color:#8b97ad;margin:4px 0}.err{color:#ffb4b4;text-align:left;background:rgba(255,77,90,.1);
+p{color:#87a3b8;margin:4px 0}.err{color:#ffb4b4;text-align:left;background:rgba(255,77,90,.1);
  border:1px solid rgba(255,77,90,.35);border-radius:10px;padding:12px 14px;margin-top:16px;white-space:pre-wrap}
-code{font-family:Consolas,monospace;font-size:13px;color:#e6ebf5}
+code{font-family:Consolas,monospace;font-size:13px;color:#e4f3fc}
 @keyframes spin{to{transform:rotate(360deg)}}@keyframes pulse{50%{transform:scale(1.05);filter:brightness(1.2)}}
 @media (prefers-reduced-motion:reduce){.orb,.orb:before,.orb:after{animation:none}}
 </style></head><body><div class="box"><div class="orb"></div>%BODY%</div></body></html>"""
 
 
 def splash_html() -> str:
-    body = f"<h1>Альтрон</h1><p>Запускаюсь…</p><p style='font-size:12px;opacity:.6'>версия {__version__}</p>"
+    body = f"<h1>Джарвис</h1><p>Запускаюсь…</p><p style='font-size:12px;opacity:.6'>версия {__version__}</p>"
     return _PAGE.replace("%BG%", BG).replace("%BODY%", body)
 
 
 def error_html(message: str, log_path: str = "") -> str:
-    body = ("<h1>Альтрон не запустился</h1><div class='err'>" + escape(message) + "</div>"
+    body = ("<h1>Джарвис не запустился</h1><div class='err'>" + escape(message) + "</div>"
             + (f"<p>Подробности — в журнале: <code>{escape(log_path)}</code></p>" if log_path else "")
-            + "<p>Закройте окно и откройте Альтрона снова. Если повторится — пришлите журнал разработчику.</p>")
+            + "<p>Закройте окно и откройте Джарвиса снова. Если повторится — пришлите журнал разработчику.</p>")
     return _PAGE.replace("%BG%", BG).replace("%BODY%", body)
 
 
 OLD_ENGINE_HTML = """<html><head><meta charset="utf-8"></head><body style="font-family:Segoe UI,Arial;padding:24px">
-<h2>Нужен Microsoft Edge WebView2</h2><p>Окно Альтрона работает на движке WebView2, а его на этом компьютере нет.</p>
-<p>Скачайте его: <b>""" + WEBVIEW2_PAGE + """</b> («Evergreen Bootstrapper»), установите и откройте Альтрона снова.</p>
+<h2>Нужен Microsoft Edge WebView2</h2><p>Окно Джарвиса работает на движке WebView2, а его на этом компьютере нет.</p>
+<p>Скачайте его: <b>""" + WEBVIEW2_PAGE + """</b> («Evergreen Bootstrapper»), установите и откройте Джарвиса снова.</p>
 </body></html>"""
 
 
@@ -323,7 +323,7 @@ def _saved_size(store: Any) -> tuple[int, int]:
 
 
 def _is_foreground(window: Any) -> bool | None:
-    """Окно Альтрона сейчас активно? None — не узнать (не Windows)."""
+    """Окно Джарвиса сейчас активно? None — не узнать (не Windows)."""
     if sys.platform != "win32":
         return None
     try:
@@ -337,7 +337,7 @@ def _is_foreground(window: Any) -> bool | None:
 def run(cfg: Any, store: Any, brain: Any, bus: Any, *, services: Any, create_app: Callable[..., Any],
         smoke_test: bool = False, start_hidden: bool = False, webview_mod: Any = None,
         tray_factory: Callable[..., Any] | None = None, hotkey_factory: Callable[..., Any] | None = None) -> int:
-    """Открыть окно Альтрона и вернуть код выхода, когда его закроют.
+    """Открыть окно Джарвиса и вернуть код выхода, когда его закроют.
 
     services — фоновые службы (напоминания, Telegram, своя модель): start() после запуска сервера,
     stop() после закрытия окна. smoke_test — для проверки сборки: открыть окно, убедиться, что
@@ -345,7 +345,7 @@ def run(cfg: Any, store: Any, brain: Any, bus: Any, *, services: Any, create_app
     в трей (автозапуск); без трея окно всё равно показывается.
 
     Если работает значок в трее, крестик прячет окно в трей (настройка close_to_tray), а выключает
-    Альтрона пункт «Завершить работу». Глобальная клавиша (настройка hotkey) показывает и прячет окно."""
+    Джарвиса пункт «Завершить работу». Глобальная клавиша (настройка hotkey) показывает и прячет окно."""
     webview = webview_mod
     if webview is None:
         import webview  # noqa: PLC0415
@@ -356,23 +356,23 @@ def run(cfg: Any, store: Any, brain: Any, bus: Any, *, services: Any, create_app
     app = None
     running = None if smoke_test else find_running(cfg, token)
     if running:
-        # Альтрон уже работает: пусть он покажет своё окно. Если это сервер без окна (запущен
+        # Джарвис уже работает: пусть он покажет своё окно. Если это сервер без окна (запущен
         # для браузера) — откроем окно к нему, второго сервера не поднимаем.
         port = running
         if ask_running(port, "show", token):
             return 0
-        log.info("Альтрон уже работает на порту %s — открываю окно к нему", port)
+        log.info("Джарвис уже работает на порту %s — открываю окно к нему", port)
     else:
         bind_host = cfg.host
         if not port_free(bind_host, port):
             port = free_port(bind_host if bind_host not in ("0.0.0.0", "::") else "127.0.0.1")
-            log.warning("порт %s занят другой программой — Альтрон работает на %s", cfg.port, port)
+            log.warning("порт %s занят другой программой — Джарвис работает на %s", cfg.port, port)
         app = create_app(cfg, store, brain, bus)
         server = ServerThread(app, bind_host, port, on_shutdown=bus.close).start()
 
     url = make_url(port, token)
     width, height = _saved_size(store)
-    title = cfg.get("assistant_name", "Альтрон")
+    title = cfg.get("assistant_name", "Джарвис")
     state = {"visible": True, "quitting": False, "hinted": False}
     holder: dict[str, Any] = {}
 
@@ -401,7 +401,7 @@ def run(cfg: Any, store: Any, brain: Any, bus: Any, *, services: Any, create_app
     # Значок в трее. Микрофон из трея включается только вместе с показом окна: скрытно он не слушает.
     from . import tray as tray_mod  # noqa: PLC0415
     tray = None
-    if not smoke_test and app is not None:  # к чужому серверу (Альтрон для браузера) трей не цепляем
+    if not smoke_test and app is not None:  # к чужому серверу (Джарвис для браузера) трей не цепляем
         tray = (tray_factory or tray_mod.Tray)(title, {
             "show": show, "mic_on": ui("mic_on", front=True), "mic_off": ui("mic_off"),
             "voice_pause": ui("voice_pause"), "settings": ui("settings", front=True), "quit": quit_})
@@ -437,14 +437,14 @@ def run(cfg: Any, store: Any, brain: Any, bus: Any, *, services: Any, create_app
     size: dict[str, tuple[int, int]] = {}
 
     def on_closing() -> bool:
-        """Крестик: при работающем трее — спрятать окно, а не выключать Альтрона."""
+        """Крестик: при работающем трее — спрятать окно, а не выключать Джарвиса."""
         if state["quitting"] or tray is None or store.get_setting("close_to_tray", "1") != "1":
             return True
         state["visible"] = False
         threading.Thread(target=window.hide, daemon=True).start()  # обработчик идёт в потоке окна
         if not state["hinted"]:
             state["hinted"] = True
-            tray.notify("Альтрон работает в трее. Выключить — правой кнопкой по значку → «Завершить работу».")
+            tray.notify("Джарвис работает в трее. Выключить — правой кнопкой по значку → «Завершить работу».")
         return False
 
     try:
@@ -502,7 +502,7 @@ def run(cfg: Any, store: Any, brain: Any, bus: Any, *, services: Any, create_app
     storage = cfg.data_dir / "webview"  # здесь окно хранит localStorage и разрешение на микрофон
     extra = {}
     icon = ICON_FILE
-    if icon.exists() and not getattr(sys, "frozen", False):  # у Altron.exe иконка уже своя
+    if icon.exists() and not getattr(sys, "frozen", False):  # у Jarvis.exe иконка уже своя
         extra["icon"] = str(icon)
     try:
         webview.start(boot, gui="edgechromium" if sys.platform == "win32" else None, private_mode=False,

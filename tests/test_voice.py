@@ -77,7 +77,7 @@ class FakeEngine:
 
     def transcribe(self, samples, lang):
         self.heard.append((len(samples), lang))
-        return "привет альтрон"
+        return "привет джарвис"
 
 
 @pytest.fixture
@@ -96,7 +96,7 @@ def test_transcribe_with_local_engine(client, store, cfg):
     assert r.status_code == 409 and "браузере" in r.json()["detail"]   # движок не выбран — честно говорим
     assert c.post("/api/voice/settings", json={"stt_engine": "whisper", "whisper_model": "tiny"}).status_code == 200
     r = c.post("/api/voice/transcribe", content=tone(0.5, 48_000), headers={"Content-Type": "audio/wav"})
-    assert r.json() == {"text": "привет альтрон"}
+    assert r.json() == {"text": "привет джарвис"}
     c.post("/api/voice/transcribe", content=tone(0.2))
     assert len(FakeEngine.made) == 1                                      # модель грузится один раз
     assert FakeEngine.made[0].key == ("whisper", "tiny", "cpu", "int8")

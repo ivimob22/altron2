@@ -1,11 +1,11 @@
-"""Точка входа для Altron.exe (PyInstaller, без консоли). Двойной щелчок — своё окно Альтрона.
+"""Точка входа для Jarvis.exe (PyInstaller, без консоли). Двойной щелчок — своё окно Джарвиса.
 
-У Altron.exe нет чёрного окна консоли: всё, что Альтрон печатает, пишется в data/altron-console.log,
-ошибки — ещё и в data/altron.log и data/altron-crash.log рядом с exe, а если Альтрон упал —
+У Jarvis.exe нет чёрного окна консоли: всё, что Джарвис печатает, пишется в data/altron-console.log,
+ошибки — ещё и в data/altron.log и data/altron-crash.log рядом с exe, а если Джарвис упал —
 он показывает окошко с ошибкой и путём к журналу.
 
-Команды для терминала работают по-прежнему: «Altron.exe doctor», «Altron.exe chat»,
-«Altron.exe serve» печатают в окно командной строки, из которого их запустили, а если такого
+Команды для терминала работают по-прежнему: «Jarvis.exe doctor», «Jarvis.exe chat»,
+«Jarvis.exe serve» печатают в окно командной строки, из которого их запустили, а если такого
 окна нет — открывают своё.
 """
 import datetime as dt
@@ -23,7 +23,7 @@ if not FROZEN and str(_ROOT) not in sys.path:
 
 
 def _home() -> Path:
-    """Та же папка, что выберет Альтрон: --home, ALTRON_HOME, рядом с exe или в профиле пользователя."""
+    """Та же папка, что выберет Джарвис: --home, ALTRON_HOME, рядом с exe или в профиле пользователя."""
     args = sys.argv[1:]
     for i, a in enumerate(args):
         if a == "--home" and i + 1 < len(args):
@@ -64,7 +64,7 @@ def _show_error(text: str) -> None:
     if os.name == "nt":
         try:
             import ctypes  # noqa: PLC0415
-            ctypes.windll.user32.MessageBoxW(None, text, "Альтрон", 0x10 | 0x10000)  # MB_ICONERROR | MB_SETFOREGROUND
+            ctypes.windll.user32.MessageBoxW(None, text, "Джарвис", 0x10 | 0x10000)  # MB_ICONERROR | MB_SETFOREGROUND
             return
         except Exception:  # noqa: BLE001
             pass
@@ -72,7 +72,7 @@ def _show_error(text: str) -> None:
 
 
 def _close_splash() -> None:
-    """Картинка «Запускаюсь…», пока Altron.exe распаковывается (--splash в PyInstaller): дальше — окно."""
+    """Картинка «Запускаюсь…», пока Jarvis.exe распаковывается (--splash в PyInstaller): дальше — окно."""
     if "_PYI_SPLASH_IPC" not in os.environ:  # собран без --splash или запущен не из exe
         return
     try:
@@ -106,21 +106,21 @@ def run() -> int:
     try:
         code = cli.main()
     except KeyboardInterrupt:
-        print("\nАльтрон выключен (нажали Ctrl+C).")
+        print("\nДжарвис выключен (нажали Ctrl+C).")
         code = 0
     except SystemExit as e:
         code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
     except BaseException:  # noqa: BLE001
         text = traceback.format_exc()
-        print("\nАльтрон упал с ошибкой:\n" + text, file=sys.stderr)
+        print("\nДжарвис упал с ошибкой:\n" + text, file=sys.stderr)
         crash_log.write(f"--- {dt.datetime.now():%Y-%m-%d %H:%M:%S}\n{text}\n")
         crash_log.flush()
         if FROZEN and not console:
             last = text.strip().splitlines()[-1] if text.strip() else "неизвестная ошибка"
-            _show_error(f"Альтрон упал с ошибкой:\n{last}\n\nПодробности — в журнале:\n{log_dir / 'altron-crash.log'}")
+            _show_error(f"Джарвис упал с ошибкой:\n{last}\n\nПодробности — в журнале:\n{log_dir / 'altron-crash.log'}")
         code = 1
     if console == "allocated" and any(c in args for c in ("doctor", "autostart", "bench")):
-        # своё окно консоли закроется вместе с Альтроном — пусть человек успеет прочитать проверку
+        # своё окно консоли закроется вместе с Джарвисом — пусть человек успеет прочитать проверку
         try:
             input("\nНажмите Enter, чтобы закрыть…")
         except (EOFError, KeyboardInterrupt, OSError):

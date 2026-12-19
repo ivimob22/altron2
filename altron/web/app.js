@@ -1,4 +1,4 @@
-/* Альтрон — окно чата: потоковые ответы, голос (распознавание и озвучка в браузере), напоминания. */
+/* Джарвис — окно чата: потоковые ответы, голос (распознавание и озвучка в браузере), напоминания. */
 (() => {
   "use strict";
 
@@ -36,11 +36,11 @@
     speaking: false,
     followUntil: 0,
     pendingFollow: false,
-    voice: { wake_words: ["альтрон"], follow_up_seconds: 8, lang: "ru-RU" },
+    voice: { wake_words: ["джарвис"], follow_up_seconds: 8, lang: "ru-RU" },
     // Голос на этом компьютере: движки распознавания и озвучки (⚙️ «Голос»)
     engines: { stt_engine: "browser", tts_engine: "browser", piper_voice: "", browser_voice: "", rate: 1, volume: 1,
                stream_sentences: true, vad_silence_ms: 900, vad_threshold: 0.015 },
-    // Своё окно Альтрона (pywebview) — не браузер: ссылки, масштаб и голос там работают чуть иначе.
+    // Своё окно Джарвиса (pywebview) — не браузер: ссылки, масштаб и голос там работают чуть иначе.
     desktop: !!window.pywebview,
     modelLoading: "",
     ollama: null,
@@ -58,7 +58,7 @@
   window.addEventListener("pywebviewready", () => { state.desktop = true; document.documentElement.classList.add("desktop"); });
   if (state.desktop) document.documentElement.classList.add("desktop");
 
-  // Чужие ссылки — в обычный браузер, а не внутрь окна Альтрона.
+  // Чужие ссылки — в обычный браузер, а не внутрь окна Джарвиса.
   document.addEventListener("click", (e) => {
     const a = e.target.closest && e.target.closest("a[href]");
     if (!a || !state.desktop) return;
@@ -230,7 +230,7 @@
     for (const o of document.querySelectorAll(".orb")) o.dataset.state = s;
     document.documentElement.dataset.state = s;
     core.setState(s);
-    const idle = state.modelLoading ? "загружаю модель…" : state.micOn ? "жду слова «Альтрон»" : "готов";
+    const idle = state.modelLoading ? "загружаю модель…" : state.micOn ? "жду слова «Джарвис»" : "готов";
     els.stateText.textContent = s === "idle" ? idle : STATE_TEXT[s] || s;
     els.stopBtn.hidden = !(state.busy || state.speaking);
   }
@@ -340,8 +340,8 @@
           }
       });
     } catch (err) {
-      ans.wrap.insertBefore(errorBox("Альтрон не отвечает: похоже, он выключен. " +
-        "Запусти Altron.exe снова и повтори сообщение."), ans.meta);
+      ans.wrap.insertBefore(errorBox("Джарвис не отвечает: похоже, он выключен. " +
+        "Запусти Jarvis.exe снова и повтори сообщение."), ans.meta);
       els.offline.hidden = false;
       showError();
     } finally {
@@ -353,7 +353,7 @@
       state.busy = false;
       els.send.disabled = false;
       if (viaVoice) {
-        // Можно продолжить без имени — но только когда Альтрон договорит.
+        // Можно продолжить без имени — но только когда Джарвис договорит.
         if (state.speaking || piper.playing || piper.queue.length ||
             ("speechSynthesis" in window && (speechSynthesis.speaking || speechSynthesis.pending))) state.pendingFollow = true;
         else openFollowUp();
@@ -385,7 +385,7 @@
       .trim();
   }
 
-  // Начало и конец речи — общие для озвучки браузера и Piper: пока Альтрон говорит, микрофон
+  // Начало и конец речи — общие для озвучки браузера и Piper: пока Джарвис говорит, микрофон
   // на паузе, чтобы он не слушал сам себя.
   function speechStarted() { state.speaking = true; pauseListening(); refreshOrb(); }
   function speechMaybeEnded() {
@@ -494,7 +494,7 @@
   const norm = (s) => s.toLowerCase().replace(/ё/g, "е").replace(/[.,!?;:«»"“”—–-]+/g, " ").replace(/\s+/g, " ").trim();
   const STOP_WORDS = new Set(["стоп", "хватит", "замолчи", "тихо", "stop"]);
 
-  // Сколько первых слов занимает обращение («Альтрон», «Эй, Альтрон»); -1 — обращения нет.
+  // Сколько первых слов занимает обращение («Джарвис», «Эй, Джарвис»); -1 — обращения нет.
   function wakeWords(text) {
     const t = norm(text);
     for (const w of state.voice.wake_words.map(norm)) {
@@ -511,7 +511,7 @@
     let i = 0;
     for (let dropped = 0; i < toks.length && dropped < n; i++) {
       const w = norm(toks[i]);
-      if (w) dropped += w.split(" ").length;               // «Эй-Альтрон» — это два слова
+      if (w) dropped += w.split(" ").length;               // «Эй-Джарвис» — это два слова
     }
     return toks.slice(i).join(" ").replace(/^[,.!?;:—–-]+\s*/, "").trim();
   }
@@ -538,12 +538,12 @@
   }
 
   // В своём окне (WebView2) браузерное распознавание речи Microsoft не поддерживает — тогда
-  // предлагаем тот же Альтрон в Edge или Chrome: память, разговоры и настройки там общие.
+  // предлагаем тот же Джарвис в Edge или Chrome: память, разговоры и настройки там общие.
   function voiceFallback(reason) {
     if (!state.desktop) return false;
     els.voiceBanner.innerHTML = "";
     const text = document.createElement("div");
-    text.textContent = `🎙 ${reason} Говорить голосом можно в браузере Edge или Chrome — там тот же Альтрон, с той же памятью и разговорами. ` +
+    text.textContent = `🎙 ${reason} Говорить голосом можно в браузере Edge или Chrome — там тот же Джарвис, с той же памятью и разговорами. ` +
       "Или включите распознавание на этом компьютере (Whisper или sherpa-onnx) в ⚙️ «Голос» — оно работает и в окне.";
     const row = document.createElement("div");
     row.className = "key-row";
@@ -561,7 +561,7 @@
 
   // ---------- распознавание на этом компьютере (Whisper, sherpa-onnx) ----------
   // Микрофон пишется здесь же, конец фразы — по тишине; запись уходит только во внутренний сервер
-  // Альтрона (/api/voice/transcribe) и нигде не сохраняется. Пока Альтрон говорит, запись на паузе.
+  // Джарвиса (/api/voice/transcribe) и нигде не сохраняется. Пока Джарвис говорит, запись на паузе.
   const local = { stream: null, ctx: null, src: null, node: null, chunks: [], pre: [], talking: false,
                   silence: 0, voiced: 0, total: 0, paused: false, once: false, sending: false };
   const usesLocalStt = () => state.engines.stt_engine && state.engines.stt_engine !== "browser";
@@ -648,7 +648,7 @@
     Object.assign(local, { stream: null, ctx: null, src: null, node: null, chunks: [], pre: [], talking: false, paused: false, once: false });
   }
 
-  const NO_SR = "Этот браузер не умеет распознавать речь. Откройте Альтрона в Chrome, Edge или Safari.";
+  const NO_SR = "Этот браузер не умеет распознавать речь. Откройте Джарвиса в Chrome, Edge или Safari.";
   const SR_BROKEN = ["network", "service-not-allowed", "not-allowed", "language-not-supported", "audio-capture"];
 
   function startListening() {
@@ -769,7 +769,7 @@
 
   function listenEvents() {
     const es = new EventSource("/api/events");
-    // Постоянное соединение с Альтроном: оборвалось — значит, он выключен; браузер сам переподключится.
+    // Постоянное соединение с Джарвисом: оборвалось — значит, он выключен; браузер сам переподключится.
     let wasOffline = false;
     es.onerror = () => { if (es.readyState !== EventSource.OPEN) { els.offline.hidden = false; wasOffline = true; setLink(false); } };
     es.onopen = () => {
@@ -789,7 +789,7 @@
       toast(ev.message);
       say("Напоминаю: " + ev.text);
       if ("Notification" in window && Notification.permission === "granted" && document.hidden) {
-        new Notification("Альтрон", { body: ev.message, icon: "/static/icon.svg" });
+        new Notification("Джарвис", { body: ev.message, icon: "/static/icon.svg" });
       }
     };
   }
@@ -806,7 +806,7 @@
   }
 
   // ---------- «Разрешить?» для опасных действий ----------
-  // Альтрон ждёт ответа человека; модель сама себе разрешить не может.
+  // Джарвис ждёт ответа человека; модель сама себе разрешить не может.
   function showConfirm(ev) {
     if (document.getElementById("confirm-" + ev.id)) return;
     const box = document.createElement("div");
@@ -848,7 +848,7 @@
     els.hotkeyInput.value = st.hotkey || "";
     els.hotkeyInput.disabled = els.hotkeySave.disabled = !st.hotkey_supported;
     const notes = [];
-    if (!st.tray) notes.push("Значок в трее недоступен (нужен пакет pystray) — крестик закрывает Альтрона.");
+    if (!st.tray) notes.push("Значок в трее недоступен (нужен пакет pystray) — крестик закрывает Джарвиса.");
     if (!st.hotkey_supported) notes.push("Глобальная клавиша работает только в Windows.");
     if (st.hotkey_error) notes.push(st.hotkey_error);
     if (!(st.autostart && st.autostart.supported)) notes.push("Автозапуск на macOS и Linux: ./install.sh --autostart");
@@ -970,7 +970,7 @@
     row("Говорить по предложениям, пока ответ печатается", stream);
 
     const test = document.createElement("button"); test.type = "button"; test.className = "btn"; test.textContent = "🔊 Проверить голос";
-    test.addEventListener("click", () => { const was = state.speakOn; state.speakOn = true; say("Привет! Я Альтрон. Так звучит мой голос."); state.speakOn = was; });
+    test.addEventListener("click", () => { const was = state.speakOn; state.speakOn = true; say("Привет! Я Джарвис. Так звучит мой голос."); state.speakOn = was; });
     box.append(test);
     note("🔒 " + info.privacy);
 
@@ -1019,7 +1019,7 @@
   function applyStatus(st) {
     state.providers = st.providers || [];
     setBrainChip(st.active || null);
-    const name = st.name || "Альтрон";
+    const name = st.name || "Джарвис";
     els.assistantName.textContent = name;
     if (els.emptyName) els.emptyName.textContent = name;
     if (st.ollama) setOllamaChip(st.ollama.state, st.ollama.message);
@@ -1054,7 +1054,7 @@
     const [profile, reminders, facts] = await Promise.all([api("/api/profile"), api("/api/reminders"), api("/api/memory")]);
     const labels = { name: "Имя", city: "Город", language: "Язык", address: "Обращение", about: "О себе" };
     const p = Object.entries(profile);
-    els.profileView.textContent = p.length ? p.map(([k, v]) => `${labels[k] || k}: ${v}`).join(" · ") : "Пока пусто — Альтрон спросит при знакомстве.";
+    els.profileView.textContent = p.length ? p.map(([k, v]) => `${labels[k] || k}: ${v}`).join(" · ") : "Пока пусто — Джарвис спросит при знакомстве.";
     fillList(els.reminderList, reminders, (r) => `${r.due.replace("T", " ").slice(0, 16)}${r.repeat !== "none" ? " 🔁" : ""} — ${r.text}`,
       (r) => api(`/api/reminders/${r.id}`, { method: "DELETE" }), "Напоминаний нет.");
     renderFacts(facts);
@@ -1271,7 +1271,7 @@
       </div>
       <details><summary>Ollama на другом сервере просит ключ</summary>
         <div class="key-row"><input name="key" type="password" autocomplete="off" aria-label="Ключ Ollama"></div></details>
-      <div class="how small">Чтобы Альтрон на своей модели ставил напоминания, запоминал и открывал сайты и программы,
+      <div class="how small">Чтобы Джарвис на своей модели ставил напоминания, запоминал и открывал сайты и программы,
         модель должна уметь инструменты (tools): подойдут qwen3.5, qwen3, llama3.1, mistral-nemo, gpt-oss.
         Модель без инструментов тоже ответит, но только разговором.</div>
       <div class="key-msg"></div>`;
@@ -1577,7 +1577,7 @@
 
   async function openAppSettings() {
     const st = await api("/api/status");
-    els.appVersion.textContent = `Альтрон ${st.version || ""}`;
+    els.appVersion.textContent = `Джарвис ${st.version || ""}`;
     els.appFoot.hidden = !(st.app && st.app.can_quit);
     els.appNoWindow.hidden = !!(st.app && st.app.window);
     els.speakToggleBox.checked = state.speakOn;
@@ -1615,14 +1615,14 @@
     }
     els.toolStats.textContent = info.stats.length
       ? info.stats.map((t) => `${t.name}: ${t.count}×, в среднем ${fmtMs(t.avg_ms)}`).join(" · ")
-      : "С запуска Альтрона инструменты ещё не запускались.";
+      : "С запуска Джарвиса инструменты ещё не запускались.";
   }
 
   async function openAbout() {
     const a = await api("/api/about");
     els.aboutName.textContent = a.name;
-    els.aboutVersion.textContent = `версия ${a.version}${a.frozen ? " · Altron.exe" : ""}`;
-    const rows = [["Python", a.python], ["Система", a.os], ["Папка Альтрона", a.home], ["Настройки и ключи", a.config_dir],
+    els.aboutVersion.textContent = `версия ${a.version}${a.frozen ? " · Jarvis.exe" : ""}`;
+    const rows = [["Python", a.python], ["Система", a.os], ["Папка Джарвиса", a.home], ["Настройки и ключи", a.config_dir],
                   ["Память (база)", `${a.database} · схема ${a.schema_version}`], ["Рабочая папка", a.workspace],
                   ["Окно", a.window ? "своё окно" : "браузер"], ["Трей", a.tray ? "есть" : "нет"]];
     els.aboutList.innerHTML = "";
@@ -1662,7 +1662,7 @@
       }
       if (!m.cpu && !m.ram) els.monGrid.innerHTML = "<p class='muted small'>Нет пакета psutil — процессор и память не видны.</p>";
       else if (!(m.gpus || []).length) els.monGrid.insertAdjacentHTML("beforeend", "<p class='muted small'>Видеокарта NVIDIA не найдена (нет nvidia-smi).</p>");
-      if (m.altron_ram) els.monGrid.insertAdjacentHTML("beforeend", `<p class='muted small'>Сам Альтрон занимает ${Math.round(m.altron_ram / 2 ** 20)} МБ памяти.</p>`);
+      if (m.altron_ram) els.monGrid.insertAdjacentHTML("beforeend", `<p class='muted small'>Сам Джарвис занимает ${Math.round(m.altron_ram / 2 ** 20)} МБ памяти.</p>`);
       els.monWarn.innerHTML = "";
       for (const w of m.warnings || []) { const d = document.createElement("div"); d.className = "warn-line"; d.textContent = "⚠ " + w; els.monWarn.appendChild(d); }
       const loaded = (m.ollama || []).map((x) => `${x.name}: ${GB(x.size_vram || 0)} ГБ в видеокарте (${x.gpu_percent ?? 100}%)`);
@@ -1731,7 +1731,7 @@
   function updateBanner(providers) {
     if (providers.some((p) => p.key)) { els.banner.hidden = true; els.banner.innerHTML = ""; return; }
     els.banner.hidden = false;
-    els.banner.innerHTML = `<div class="key-form"><div>Чтобы Альтрон заработал, нужен хотя бы один мозг: ключ Claude, Gemini или Grok
+    els.banner.innerHTML = `<div class="key-form"><div>Чтобы Джарвис заработал, нужен хотя бы один мозг: ключ Claude, Gemini или Grok
       или своя нейросеть в Ollama — бесплатно, прямо на этом компьютере.</div><div><button class="btn primary" type="button" id="bannerSettings">⚙️ Подключить мозг</button></div></div>`;
     $("bannerSettings").addEventListener("click", () => openSection("ai"));
   }
@@ -1755,7 +1755,7 @@
     listenEvents();
     refreshOrb();
     setInterval(refreshOrb, 1000);
-    document.body.dataset.ready = "1";  // проверка запуска Altron.exe ждёт эту отметку
+    document.body.dataset.ready = "1";  // проверка запуска Jarvis.exe ждёт эту отметку
   }
 
   els.composer.addEventListener("submit", (e) => { e.preventDefault(); const t = els.input.value; els.input.value = ""; autosize(); send(t); });
@@ -1783,7 +1783,7 @@
   });
   for (const b of document.querySelectorAll(".rail-btn")) b.addEventListener("click", () => openSection(b.dataset.section));
   els.orb.addEventListener("click", stopSpeaking);
-  // Лаборатория ядра: в браузере — в новой вкладке, в своём окне — на месте (там есть «← Альтрон»).
+  // Лаборатория ядра: в браузере — в новой вкладке, в своём окне — на месте (там есть «← Джарвис»).
   $("openLab").addEventListener("click", (e) => {
     if (state.desktop) return;
     e.preventDefault();
@@ -1795,12 +1795,12 @@
     setMode(smart ? "fast" : "smart").catch((e) => toast("Не получилось: " + e.message));
   });
   els.quitApp.addEventListener("click", async () => {
-    if (!confirm("Выключить Альтрона? Напоминания и Telegram-бот перестанут работать до следующего запуска.")) return;
+    if (!confirm("Выключить Джарвиса? Напоминания и Telegram-бот перестанут работать до следующего запуска.")) return;
     try { await postJSON("/api/app/quit", {}); toast("Выключаюсь…"); } catch (e) { toast("Не получилось: " + e.message); }
   });
   els.winctlToggle.addEventListener("change", async () => {
     try { await postJSON("/api/window-control", { enabled: els.winctlToggle.checked });
-      toast(els.winctlToggle.checked ? "Альтрон может управлять окнами." : "Управление окнами выключено."); }
+      toast(els.winctlToggle.checked ? "Джарвис может управлять окнами." : "Управление окнами выключено."); }
     catch (e) { toast("Не получилось: " + e.message); }
   });
   els.closeToTray.addEventListener("change", () => saveWindowSettings({ close_to_tray: els.closeToTray.checked }));

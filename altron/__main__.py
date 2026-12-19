@@ -1,6 +1,6 @@
-"""Запуск Альтрона.
+"""Запуск Джарвиса.
 
-    python -m altron            — своё окно Альтрона (Windows: WebView2); где окна нет — браузер
+    python -m altron            — своё окно Джарвиса (Windows: WebView2); где окна нет — браузер
     python -m altron app        — своё окно (то же самое, явно)
     python -m altron serve      — окно чата в браузере (http://127.0.0.1:7777), для разработки и других систем
     python -m altron chat       — разговор в терминале
@@ -27,13 +27,13 @@ from .providers import NAMES
 from .scheduler import ReminderLoop, Services
 from .storage import Store
 
-ALREADY_RUNNING = False  # второй запуск: Альтрон уже работает, окно можно сразу закрыть
+ALREADY_RUNNING = False  # второй запуск: Джарвис уже работает, окно можно сразу закрыть
 log = logging.getLogger("altron")
 
 
 def _ensure_streams() -> None:
-    """У pythonw.exe и у Altron.exe без консоли нет stdout и stderr: print и uvicorn тогда падают.
-    Подставляем «пустые» потоки (Altron.exe дополнительно пишет их в журнал, см. packaging/altron_app.py)."""
+    """У pythonw.exe и у Jarvis.exe без консоли нет stdout и stderr: print и uvicorn тогда падают.
+    Подставляем «пустые» потоки (Jarvis.exe дополнительно пишет их в журнал, см. packaging/altron_app.py)."""
     for name in ("stdout", "stderr"):
         if getattr(sys, name) is None:
             setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))  # noqa: SIM115 — до конца работы
@@ -71,7 +71,7 @@ def _windows_console() -> None:
         mode = ctypes.c_uint32()
         if kernel.GetConsoleMode(handle, ctypes.byref(mode)):
             kernel.SetConsoleMode(handle, (mode.value & ~0x0040) | 0x0080)  # без QuickEdit
-            kernel.SetConsoleTitleW("Альтрон — не закрывайте это окно")
+            kernel.SetConsoleTitleW("Джарвис — не закрывайте это окно")
     except Exception:  # noqa: BLE001 — не консоль или нет прав: просто работаем дальше
         pass
 
@@ -88,13 +88,13 @@ def _print_brains(brain: Brain) -> None:
     if ready:
         print("Мозги: " + ", ".join(NAMES[b] + (f" ({brain.ollama_model()})" if b == "ollama" else "") for b in ready))
     else:
-        print("⚠ Нет ни одного мозга: вставьте ключ Claude, Gemini или Grok в окне Альтрона (⚙️ «Мозг и ключи») "
+        print("⚠ Нет ни одного мозга: вставьте ключ Claude, Gemini или Grok в окне Джарвиса (⚙️ «Мозг и ключи») "
               "или подключите там свою модель в Ollama.")
 
 
 def _network_needs_token(cfg) -> bool:
     if not cfg.is_local_only and not cfg.token:
-        print("Альтрон слушает сеть, а не только этот компьютер: задайте server.token в config/config.yaml "
+        print("Джарвис слушает сеть, а не только этот компьютер: задайте server.token в config/config.yaml "
               "(или ALTRON_TOKEN), иначе любой в сети сможет им пользоваться.", file=sys.stderr)
         return True
     return False
@@ -120,14 +120,14 @@ def _serve(cfg, store, bus, brain, no_browser: bool) -> int:
         busy = probe.connect_ex(("127.0.0.1", cfg.port)) == 0
     if busy:
         if probe_altron(cfg.port, cfg.token):
-            # Второй двойной щелчок: Альтрон уже работает — просто открываем его.
+            # Второй двойной щелчок: Джарвис уже работает — просто открываем его.
             global ALREADY_RUNNING
             ALREADY_RUNNING = True
-            print(f"Альтрон уже запущен — открываю {url}")
+            print(f"Джарвис уже запущен — открываю {url}")
             if not no_browser:
                 webbrowser.open(make_url(cfg.port, cfg.token))
             return 0
-        print(f"Порт {cfg.port} занят другой программой. Запустите Альтрона на другом: --port 7778 "
+        print(f"Порт {cfg.port} занят другой программой. Запустите Джарвиса на другом: --port 7778 "
               "(или server.port в config/config.yaml).", file=sys.stderr)
         return 2
 
@@ -136,20 +136,20 @@ def _serve(cfg, store, bus, brain, no_browser: bool) -> int:
     services = Services(cfg, store, brain, bus)
     services.start()
     _print_brains(brain)
-    print(f"Альтрон {__version__} — {url}")
-    print("Не закрывайте это окно: пока оно открыто, Альтрон работает. Свернуть можно кнопкой «—».")
+    print(f"Джарвис {__version__} — {url}")
+    print("Не закрывайте это окно: пока оно открыто, Джарвис работает. Свернуть можно кнопкой «—».")
     if not no_browser:
         threading.Timer(1.2, lambda: webbrowser.open(url)).start()
     app = create_app(cfg, store, brain, bus)
     # Ctrl+C или «Выключить»: сначала закрыть шину — открытые окна чата сразу отпустят сервер.
     server = make_server(app, cfg.host, cfg.port, on_shutdown=bus.close)
-    # «Выключить Альтрона» из окна чата: без консоли (pythonw, автозапуск) по-другому его не остановить.
+    # «Выключить Джарвиса» из окна чата: без консоли (pythonw, автозапуск) по-другому его не остановить.
     app.state.on_quit = lambda: setattr(server, "should_exit", True)
     try:
         server.run()
     finally:
         services.stop()
-    print("Альтрон выключен.")
+    print("Джарвис выключен.")
     return 0
 
 
@@ -175,7 +175,7 @@ def cmd_app(args: argparse.Namespace) -> int:
             desktop.explain_missing_webview2()
         else:
             print("Своё окно недоступно: не установлен пакет pywebview (pip install pywebview). "
-                  "Открываю Альтрона в браузере.", file=sys.stderr)
+                  "Открываю Джарвиса в браузере.", file=sys.stderr)
         return 1 if smoke else _serve(cfg, store, bus, brain, no_browser=args.no_browser)
 
     _log_to_file(cfg)
@@ -188,7 +188,7 @@ def cmd_app(args: argparse.Namespace) -> int:
         if smoke:
             print(f"smoke: окно не открылось: {type(e).__name__}: {e}", file=sys.stderr)
             return 1
-        print(f"Своё окно не открылось ({type(e).__name__}: {e}). Открываю Альтрона в браузере.", file=sys.stderr)
+        print(f"Своё окно не открылось ({type(e).__name__}: {e}). Открываю Джарвиса в браузере.", file=sys.stderr)
         bus = EventBus()  # прежняя шина закрыта вместе со службами окна
         return _serve(cfg, store, bus, Brain(cfg, store, bus), no_browser=args.no_browser)
 
@@ -200,7 +200,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
     bus.on(lambda ev: print(f"\n{ev['message']}\n> ", end="", flush=True) if ev.get("type") == "reminder" else None)
     loop.start()
     chat_id = store.create_chat(title="Терминал")
-    print(f"Альтрон {__version__}. Пиши сообщение; пустая строка или Ctrl+D — выход, /new — новый разговор.")
+    print(f"Джарвис {__version__}. Пиши сообщение; пустая строка или Ctrl+D — выход, /new — новый разговор.")
     while True:
         try:
             text = input("> ").strip()
@@ -263,12 +263,12 @@ def cmd_doctor(args: argparse.Namespace) -> int:
              soft=True)
     else:
         line(window_ok, "своё окно: pywebview " + ("есть (нужен ещё GTK или Qt; иначе — браузер)" if window_ok
-                                                  else "не установлен — Альтрон откроется в браузере"),
+                                                  else "не установлен — Джарвис откроется в браузере"),
              "необязательно: pip install pywebview", soft=True)
     if window_ok:
         from . import autostart, tray  # noqa: PLC0415
         has_tray = tray._load_pystray() is not None
-        line(has_tray, "значок в трее: " + ("есть" if has_tray else "недоступен — крестик закрывает Альтрона"),
+        line(has_tray, "значок в трее: " + ("есть" if has_tray else "недоступен — крестик закрывает Джарвиса"),
              "pip install pystray Pillow", soft=True)
         if autostart.supported():
             st = autostart.status()
@@ -277,7 +277,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     brain = Brain(cfg, store)
     ready = [b for b in NAMES if brain.available(b)]
     line(bool(ready), "мозги: " + (", ".join(NAMES[b] for b in ready) or "нет ни одного"),
-         "вставьте ключ Claude, Gemini или Grok в окне Альтрона (⚙️ «Мозг и ключи») "
+         "вставьте ключ Claude, Gemini или Grok в окне Джарвиса (⚙️ «Мозг и ключи») "
          "или положите его в config/anthropic.key, gemini.key или xai.key; "
          f"или подключите там свою модель в Ollama ({providers.OLLAMA_RECOMMENDED})")
 
@@ -316,7 +316,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         line(True, f"программы на компьютере: найдено {len(installed_apps())}")
     with socket.socket() as s_:
         busy = s_.connect_ex(("127.0.0.1", cfg.port)) == 0
-    line(True, f"порт {cfg.port}: {'занят (возможно, Альтрон уже запущен)' if busy else 'свободен'}")
+    line(True, f"порт {cfg.port}: {'занят (возможно, Джарвис уже запущен)' if busy else 'свободен'}")
     if cfg.get("telegram.enabled"):
         line(bool(cfg.telegram_token), "токен Telegram", "положите токен бота в config/telegram.key")
         line(bool(cfg.get("telegram.allowed_user_ids")), "список Telegram ID",
@@ -339,9 +339,9 @@ def cmd_autostart(args: argparse.Namespace) -> int:
     else:
         st = autostart.status()
     if st["enabled"]:
-        print("Автозапуск включён: Альтрон запускается при входе в Windows свёрнутым в трей.")
+        print("Автозапуск включён: Джарвис запускается при входе в Windows свёрнутым в трей.")
         if st["legacy"]:
-            print("(старым способом — файлом Altron.cmd в «Автозагрузке»; «altron autostart on» заменит его)")
+            print("(старым способом — файлом Jarvis.cmd в «Автозагрузке»; «altron autostart on» заменит его)")
     else:
         print("Автозапуск выключен.")
     return 0
@@ -376,15 +376,15 @@ def main(argv: list[str] | None = None) -> int:
     _ensure_streams()
     argv = list(sys.argv[1:] if argv is None else argv)
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--home", help="папка Альтрона (по умолчанию — папка проекта или ALTRON_HOME)")
+    common.add_argument("--home", help="папка Джарвиса (по умолчанию — папка проекта или ALTRON_HOME)")
     net = argparse.ArgumentParser(add_help=False)
     net.add_argument("--host")
     net.add_argument("--port", type=int)
     net.add_argument("--no-browser", action="store_true", help="не открывать браузер")
-    p = argparse.ArgumentParser(prog="altron", description="Альтрон — личный ИИ-помощник")
+    p = argparse.ArgumentParser(prog="altron", description="Джарвис — личный ИИ-помощник")
     p.add_argument("--version", action="version", version=f"altron {__version__}")
     sub = p.add_subparsers(dest="cmd")
-    a = sub.add_parser("app", parents=[common, net], help="своё окно Альтрона (по умолчанию)")
+    a = sub.add_parser("app", parents=[common, net], help="своё окно Джарвиса (по умолчанию)")
     a.add_argument("--smoke-test", action="store_true", help=argparse.SUPPRESS)  # проверка сборки в CI
     a.add_argument("--hidden", action="store_true", help="запуститься свёрнутым в трей (для автозапуска)")
     au = sub.add_parser("autostart", parents=[common], help="запуск при входе в Windows: on, off или status")

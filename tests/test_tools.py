@@ -178,7 +178,7 @@ from altron.providers import gemini_schema  # noqa: E402
 class FakeWindows:
     def __init__(self):
         self.wins = [winctl.Window(101, "Документ — Блокнот", "notepad.exe", active=True),
-                     winctl.Window(202, "Altron — Google Chrome", "chrome.exe"),
+                     winctl.Window(202, "Jarvis — Google Chrome", "chrome.exe"),
                      winctl.Window(303, "Загрузки — Google Chrome", "chrome.exe", minimized=True)]
         self.done, self.opened, self.clicked = [], [], []
 
@@ -276,4 +276,4 @@ def test_owner_confirms_in_window():
     t.join(5)
     assert result["r"] == (True, "") and q.get(timeout=1) == {"type": "confirm_done", "id": ev["id"]}
     assert conf.ask("ещё?", timeout=0.05) == (False, "хозяин не ответил вовремя")
-    assert Confirmations(EventBus()).ask("никого нет") == (False, "окно Альтрона не открыто — подтвердить некому")
+    assert Confirmations(EventBus()).ask("никого нет") == (False, "окно Джарвиса не открыто — подтвердить некому")
