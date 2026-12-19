@@ -454,6 +454,22 @@ def run(cfg: Any, store: Any, brain: Any, bus: Any, *, services: Any, create_app
 
     if app is not None:
         app.state.on_show = show
+        # Снимок экрана (раздел «Зрение»): окно Джарвиса прячется на миг и возвращается, только если было видно.
+        shot_state = {"was_visible": False}
+
+        def hide_for_shot() -> None:
+            shot_state["was_visible"] = state["visible"]
+            if state["visible"]:
+                hide()
+
+        def show_after_shot() -> None:
+            if shot_state.pop("was_visible", False):
+                show()
+            shot_state["was_visible"] = False
+
+        from . import vision  # noqa: PLC0415
+
+        vision.WINDOW.update(hide=hide_for_shot, show=show_after_shot)
         app.state.on_quit = quit_
         app.state.on_mic = (lambda on: tray.set_mic(on)) if tray is not None else None
         app.state.on_hotkey = set_hotkey

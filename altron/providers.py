@@ -232,9 +232,9 @@ def gemini_turn(*, key: str, model: str, system: str, transcript: list[dict], tc
 
 
 # ---------- Grok (xAI, формат как у OpenAI) ----------
-def openai_tools() -> list[dict]:
+def openai_tools(tools: list | None = None) -> list[dict]:
     return [{"type": "function", "function": {"name": t.name, "description": t.description,
-                                              "parameters": t.schema}} for t in TOOLS]
+                                              "parameters": t.schema}} for t in (TOOLS if tools is None else tools)]
 
 
 _grok_model_cache: dict[str, str] = {}
@@ -399,10 +399,11 @@ def estimate_tokens(text: str) -> int:
     return int(cyr / 2.7 + (len(text) - cyr) / 3.5) + 1
 
 
-def fixed_prompt_tokens(system: str, message: str = "", tools: bool = True) -> int:
+def fixed_prompt_tokens(system: str, message: str = "", tools: bool | list = True) -> int:
     """Сколько займёт в num_ctx всё, кроме прошлого разговора: подсказка, описания инструментов
-    и новое сообщение хозяина вместе с блоком <context>."""
-    text = system + message + (json.dumps(openai_tools(), ensure_ascii=False) if tools else "")
+    (tools — True: все, список — эти) и новое сообщение хозяина вместе с блоком <context>."""
+    chosen = None if tools is True else (tools or [])
+    text = system + message + (json.dumps(openai_tools(chosen), ensure_ascii=False) if tools else "")
     return estimate_tokens(text) + TEMPLATE_TOKENS
 
 
@@ -699,8 +700,10 @@ def _tool_args(raw: Any) -> Any:
 
 def ollama_turn(*, url: str, model: str, key: str, system: str, transcript: list[dict], tctx: ToolContext,
                 num_ctx: int = 8192, options: dict | None = None, keep_alive: int | str | None = None,
-                think: bool | None = None, stream: Stream = stream_ndjson) -> Iterator[dict]:
-    """Ход разговора своей моделью в Ollama (/api/chat, ответ потоком).
+                think: bool | None = None, stream: Stream = stream_ndjson,
+                tools: list | None = None) -> Iterator[dict]:
+    """Ход разговора своей моделью в Ollama (/api/chat, ответ потоком). tools — какие инструменты дать
+    (None — все; см. tools.tools_for).
 
     options — параметры модели (num_predict, temperature…), keep_alive — сколько держать модель
     в памяти, think — включить или выключить размышления (None — не отправлять: модель или Ollama не умеют)."""
@@ -724,7 +727,7 @@ def ollama_turn(*, url: str, model: str, key: str, system: str, transcript: list
         if use_think is not None:
             body["think"] = use_think
         if use_tools:
-            body["tools"] = openai_tools()
+            body["tools"] = openai_tools(tools)
         think_filter = ThinkFilter()
         text_parts: list[str] = []
         thinking: list[str] = []

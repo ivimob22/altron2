@@ -1,6 +1,7 @@
 """Веб-сервер Джарвиса: окно чата с голосом на http://127.0.0.1:7777 и API для него."""
 from __future__ import annotations
 
+import datetime as dt
 import hmac
 import json
 import queue
@@ -16,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import __version__, apps, autostart, hardware, monitor, providers, websearch
+from . import __version__, apps, autostart, features_api, hardware, monitor, providers, websearch
 from . import tray as tray_mod
 from . import voice as voice_mod
 from .brain import SPEEDS, Brain
@@ -31,8 +32,10 @@ TOKEN_COOKIE = "altron_token"
 
 
 TOOL_GROUPS = [
-    ("Память", ("remember", "recall", "forget", "update_profile")),
-    ("Напоминания", ("add_reminder", "list_reminders", "cancel_reminder")),
+    ("Память", ("remember", "recall", "forget", "propose_memories", "update_profile")),
+    ("Напоминания и дела", ("add_reminder", "list_reminders", "cancel_reminder", "task")),
+    ("Документы", ("documents", "read_document", "create_document", "edit_document")),
+    ("Зрение", ("look_at_screen", "analyze_image")),
     ("Файлы в рабочей папке", ("list_files", "read_file", "write_file", "open_file")),
     ("Компьютер и сайты", ("system_info", "open_url", "list_apps", "open_app", "get_weather")),
     ("Интернет", ("internet_search",)),
@@ -49,6 +52,8 @@ class ChatIn(BaseModel):
     text: str = Field(min_length=1, max_length=20_000)
     chat_id: str | None = Field(default=None, max_length=64)
     voice: bool = False
+    # документы, которые хозяин сам отдал этому сообщению (кнопка «Спросить» в «Документах»)
+    allow_docs: list[str] | None = Field(default=None, max_length=20)
 
 
 class AppSettingsIn(BaseModel):
@@ -64,11 +69,18 @@ class MicIn(BaseModel):
 class FactIn(BaseModel):
     text: str | None = Field(default=None, max_length=2000)
     important: bool | None = None
+    category: str | None = Field(default=None, max_length=20)
+    topic: str | None = Field(default=None, max_length=120)
+    source: str | None = Field(default=None, max_length=120)
+    priority: int | None = Field(default=None, ge=0, le=2)
+    expires: str | None = Field(default=None, max_length=10)
+    stale: bool | None = None
 
 
 class ConfirmIn(BaseModel):
     id: str = Field(min_length=1, max_length=40)
     ok: bool
+    extra: dict | None = None    # что ещё выбрал хозяин: область снимка, «разрешать всегда» и т. п.
 
 
 class SpeakIn(BaseModel):
@@ -231,7 +243,8 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
         text = voice_mod.apply_fixes(body.text, voice.settings().fixes) if body.voice else body.text
 
         def stream() -> Iterator[str]:
-            for ev in brain.run(body.chat_id, text, channel):
+            extra = {"allow_docs": body.allow_docs} if body.allow_docs else {}
+            for ev in brain.run(body.chat_id, text, channel, **extra):
                 yield _sse(ev)
 
         return StreamingResponse(stream(), media_type="text/event-stream",
@@ -258,24 +271,48 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
         return {"ok": store.delete_chat(chat_id)}
 
     @app.get("/api/memory")
-    def memory(q: str = "") -> list[dict]:
-        """Факты из долгой памяти (важные сверху); q — поиск по словам."""
-        return store.list_facts(query=q[:200])
+    def memory(q: str = "", category: str = "") -> list[dict]:
+        """Факты из долгой памяти (важные сверху); q — поиск по словам и по смыслу; category — раздел."""
+        q = q.strip()[:200]
+        if q:
+            return brain.memory.search(q, limit=100, include_stale=True, category=category)
+        facts = store.list_facts(limit=2000)
+        return [f for f in facts if f["category"] == category] if category else facts
 
     @app.post("/api/memory")
     def memory_add(body: FactIn) -> dict:
+        """Добавить факт из окна (или принятый из предложений Джарвиса). Секреты не сохраняются."""
+        from .memory import MemoryRefused  # noqa: PLC0415
+
         try:
-            fid, new = store.add_fact(body.text or "")
-        except ValueError as e:
+            r = brain.memory.add(body.text or "", category=body.category or "", topic=body.topic or "",
+                                 source=body.source or f"добавлено вручную, {dt.date.today():%d.%m.%Y}",
+                                 priority=body.priority if body.priority is not None else 1,
+                                 expires=body.expires or "", important=bool(body.important))
+        except (MemoryRefused, ValueError) as e:
             raise HTTPException(400, str(e)) from None
-        if body.important:
-            store.update_fact(fid, important=True)
-        return {"id": fid, "new": new}
+        return {"id": r["id"], "new": r["new"], "similar": r["similar"], "conflicts": r["conflicts"], "fact": r["fact"]}
 
     @app.patch("/api/memory/{fact_id}")
     def memory_edit(fact_id: int, body: FactIn) -> dict:
+        from .memory import CATEGORIES, clean_topic, find_secret  # noqa: PLC0415
+
+        if body.text is not None:
+            secret = find_secret(body.text)
+            if secret:
+                raise HTTPException(400, f"не сохраняю: похоже на {secret}")
+        if body.category is not None and body.category not in CATEGORIES:
+            raise HTTPException(400, "неизвестная категория")
+        if body.expires:
+            try:
+                dt.date.fromisoformat(body.expires)
+            except ValueError:
+                raise HTTPException(400, "срок хранения — ГГГГ-ММ-ДД") from None
         try:
-            fact = store.update_fact(fact_id, text=body.text, important=body.important)
+            fact = store.update_fact(fact_id, text=body.text, important=body.important, category=body.category,
+                                     topic=clean_topic(body.topic) if body.topic is not None else None,
+                                     priority=body.priority, expires=body.expires,
+                                     stale=int(body.stale) if body.stale is not None else None)
         except ValueError as e:
             raise HTTPException(400, str(e)) from None
         if fact is None:
@@ -299,7 +336,7 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
         if not q:
             return {"facts": [], "chats": []}
         chats_found = [c for c in store.search_chats(q) if not c["id"].startswith("tg-")]
-        return {"facts": store.list_facts(query=q, limit=30), "chats": chats_found}
+        return {"facts": brain.memory.search(q, limit=30, include_stale=True), "chats": chats_found}
 
     @app.post("/api/key")
     def set_key(body: KeyIn) -> dict:
@@ -572,7 +609,10 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
     @app.post("/api/confirm")
     def confirm_answer(body: ConfirmIn) -> dict:
         """Ответ хозяина на «Разрешить?» (закрыть окно, нажать кнопку в программе)."""
-        if not brain.confirmations.answer(body.id, body.ok):
+        extra = body.extra or {}
+        if len(json.dumps(extra)) > 2000:
+            raise HTTPException(400, "слишком большой ответ")
+        if not brain.confirmations.answer(body.id, body.ok, extra):
             raise HTTPException(404, "Этот вопрос уже не актуален.")
         return {"ok": True}
 
@@ -619,7 +659,7 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
             out.append({"name": t.name, "label": t.label or t.name, "description": t.description, "group": group,
                         "enabled": not off, "off_reason": off,
                         # закрыть окно (window_action close) и нажать кнопку — только после «Разрешить»
-                        "confirm": t.name in ("click_control", "window_action")})
+                        "confirm": t.name in ("click_control", "window_action", "look_at_screen")})
         summary = monitor.METRICS.summary()
         return {"tools": out, "groups": [g for g, _ in TOOL_GROUPS], "window_control": win,
                 "stats": summary["tools"], "recent": summary["recent_tools"]}
@@ -728,6 +768,8 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
                 bus.unsubscribe(q)
 
         return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-store"})
+
+    features_api.register(app, cfg, store, brain, bus, loaded_models=_loaded_models)
 
     @app.get("/favicon.ico")
     def favicon() -> Response:

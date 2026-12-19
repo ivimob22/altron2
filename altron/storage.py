@@ -1,4 +1,5 @@
-"""Хранилище Джарвиса в одном файле SQLite: память о хозяине, профиль, разговоры, напоминания."""
+"""Хранилище Джарвиса в одном файле SQLite: память о хозяине, профиль, разговоры, напоминания,
+задачи, документы рабочей папки (фрагменты с полнотекстовым поиском) и история анализов экрана."""
 from __future__ import annotations
 
 import datetime as dt
@@ -59,15 +60,60 @@ CREATE TRIGGER IF NOT EXISTS facts_au AFTER UPDATE OF text ON facts BEGIN
     INSERT INTO facts_fts(rowid, text) VALUES (new.id, new.text); END;
 """
 
+# Фрагменты документов — отдельно: в базе от будущей версии таблицы doc_chunks может не оказаться.
+DOC_FTS_SCHEMA = """
+CREATE VIRTUAL TABLE IF NOT EXISTS doc_chunks_fts USING fts5(
+    text, content='doc_chunks', content_rowid='id', tokenize='unicode61 remove_diacritics 2');
+CREATE TRIGGER IF NOT EXISTS doc_chunks_ai AFTER INSERT ON doc_chunks BEGIN
+    INSERT INTO doc_chunks_fts(rowid, text) VALUES (new.id, new.text); END;
+CREATE TRIGGER IF NOT EXISTS doc_chunks_ad AFTER DELETE ON doc_chunks BEGIN
+    INSERT INTO doc_chunks_fts(doc_chunks_fts, rowid, text) VALUES('delete', old.id, old.text); END;
+"""
+
 # Версия схемы (PRAGMA user_version). Миграции только добавляют: ничего из памяти, разговоров,
 # ключей и настроек не удаляется. Перед миграцией базы с данными делается копия в data/backups.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 MIGRATIONS: dict[int, list[str]] = {
     # 1: важные факты (всегда в контексте) и время правки
     1: ["ALTER TABLE facts ADD COLUMN important INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE facts ADD COLUMN updated TEXT NOT NULL DEFAULT ''"],
     # 2: быстрый список разговоров
     2: ["CREATE INDEX IF NOT EXISTS chats_updated ON chats(updated)"],
+    # 3: Джарвис 2.3 — умная память (категория, тема, источник, приоритет, срок хранения, устаревшие),
+    # векторы для поиска по смыслу, документы рабочей папки, задачи и история анализов экрана.
+    3: ["ALTER TABLE facts ADD COLUMN category TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE facts ADD COLUMN topic TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE facts ADD COLUMN source TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE facts ADD COLUMN priority INTEGER NOT NULL DEFAULT 1",
+        "ALTER TABLE facts ADD COLUMN expires TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE facts ADD COLUMN stale INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE facts ADD COLUMN last_used TEXT NOT NULL DEFAULT ''",
+        """CREATE TABLE IF NOT EXISTS vectors(
+            kind TEXT NOT NULL, ref INTEGER NOT NULL, model TEXT NOT NULL, sig TEXT NOT NULL DEFAULT '',
+            vec BLOB NOT NULL, PRIMARY KEY(kind, ref, model))""",
+        """CREATE TABLE IF NOT EXISTS documents(
+            id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, name TEXT NOT NULL, ext TEXT NOT NULL,
+            size INTEGER NOT NULL DEFAULT 0, mtime TEXT NOT NULL DEFAULT '', indexed_mtime TEXT NOT NULL DEFAULT '',
+            chars INTEGER NOT NULL DEFAULT 0, parts INTEGER NOT NULL DEFAULT 0, pages INTEGER NOT NULL DEFAULT 0,
+            outline TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'new', error TEXT NOT NULL DEFAULT '',
+            added TEXT NOT NULL DEFAULT '', opened TEXT NOT NULL DEFAULT '')""",
+        """CREATE TABLE IF NOT EXISTS doc_chunks(
+            id INTEGER PRIMARY KEY, doc_id INTEGER NOT NULL, n INTEGER NOT NULL, loc TEXT NOT NULL DEFAULT '',
+            text TEXT NOT NULL)""",
+        "CREATE INDEX IF NOT EXISTS doc_chunks_doc ON doc_chunks(doc_id, n)",
+        """CREATE TABLE IF NOT EXISTS doc_history(
+            id INTEGER PRIMARY KEY, ts TEXT NOT NULL, path TEXT NOT NULL, action TEXT NOT NULL,
+            detail TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '')""",
+        "CREATE INDEX IF NOT EXISTS doc_history_ts ON doc_history(ts)",
+        """CREATE TABLE IF NOT EXISTS tasks(
+            id INTEGER PRIMARY KEY, text TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0,
+            due TEXT NOT NULL DEFAULT '', priority INTEGER NOT NULL DEFAULT 1, source TEXT NOT NULL DEFAULT '',
+            created TEXT NOT NULL, done_at TEXT NOT NULL DEFAULT '')""",
+        """CREATE TABLE IF NOT EXISTS vision_history(
+            id INTEGER PRIMARY KEY, ts TEXT NOT NULL, question TEXT NOT NULL DEFAULT '', mode TEXT NOT NULL DEFAULT '',
+            answer TEXT NOT NULL DEFAULT '', brain TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
+            width INTEGER NOT NULL DEFAULT 0, height INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT '',
+            saved_path TEXT NOT NULL DEFAULT '', chat_id TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '')"""],
 }
 KEEP_BACKUPS = 5
 
@@ -113,7 +159,24 @@ class Store:
                 self.has_fts = True
             except sqlite3.OperationalError:  # SQLite без FTS5 — ищем по LIKE
                 self.has_fts = False
+            try:
+                self._con.executescript(DOC_FTS_SCHEMA)
+                self.has_doc_fts = self.has_fts
+            except sqlite3.OperationalError:
+                self.has_doc_fts = False
+            if self.has_doc_fts and self._fts_empty_but_rows():
+                # FTS-таблица фрагментов создана позже самих фрагментов (база без FTS5 раньше) — заполнить
+                self._con.execute("INSERT INTO doc_chunks_fts(doc_chunks_fts) VALUES('rebuild')")
             self._con.commit()
+
+    def _fts_empty_but_rows(self) -> bool:
+        try:
+            rows = self._con.execute("SELECT count(*) FROM doc_chunks").fetchone()[0]
+            if not rows:
+                return False
+            return not self._con.execute("SELECT count(*) FROM doc_chunks_fts").fetchone()[0]
+        except sqlite3.OperationalError:
+            return False
 
     @property
     def version(self) -> int:
@@ -182,9 +245,40 @@ class Store:
         with self._lock:
             self._con.close()
 
+    # ---------- общие запросы для модулей памяти, документов и зрения ----------
+    def tx(self) -> Any:
+        """Транзакция: with store.tx() as con: … (всё или ничего)."""
+        return self._tx()
+
+    def rows(self, sql: str, args: tuple | list = ()) -> list[dict]:
+        with self._lock:
+            return [dict(r) for r in self._con.execute(sql, args).fetchall()]
+
+    def row(self, sql: str, args: tuple | list = ()) -> dict | None:
+        with self._lock:
+            r = self._con.execute(sql, args).fetchone()
+        return dict(r) if r else None
+
+    def get_json(self, key: str, default: Any = None) -> Any:
+        """Настройка из окна, сохранённая как JSON. Испорченная — значение по умолчанию."""
+        raw = self.get_setting(key, "")
+        if not raw:
+            return default
+        try:
+            return json.loads(raw)
+        except ValueError:
+            return default
+
+    def set_json(self, key: str, value: Any) -> None:
+        self.set_setting(key, json.dumps(value, ensure_ascii=False))
+
     # ---------- память ----------
-    def add_fact(self, text: str) -> tuple[int, bool]:
-        """Запомнить факт. Возвращает (id, новый ли)."""
+    FACT_COLS = ("id, text, created, uses, important, updated, category, topic, source, priority, expires, "
+                 "stale, last_used")
+
+    def add_fact(self, text: str, *, category: str = "", topic: str = "", source: str = "",
+                 priority: int = 1, expires: str = "") -> tuple[int, bool]:
+        """Запомнить факт. Возвращает (id, новый ли). Такой же текст второй раз не сохраняется."""
         text = " ".join(text.split())
         if not text:
             raise ValueError("пустой факт")
@@ -192,26 +286,43 @@ class Store:
             row = con.execute("SELECT id FROM facts WHERE text = ?", (text,)).fetchone()
             if row:
                 return int(row["id"]), False
-            cur = con.execute("INSERT INTO facts(text, created) VALUES (?, ?)", (text, _iso()))
+            cur = con.execute(
+                "INSERT INTO facts(text, created, category, topic, source, priority, expires) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (text, _iso(), category, topic, source, int(priority), expires))
             return int(cur.lastrowid), True
 
+    def get_fact(self, fact_id: int) -> dict | None:
+        return self.row(f"SELECT {self.FACT_COLS} FROM facts WHERE id = ?", (fact_id,))
+
+    def all_facts(self, include_expired: bool = True) -> list[dict]:
+        """Все факты со всеми полями (для умной памяти, графа и экспорта)."""
+        rows = self.rows(f"SELECT {self.FACT_COLS} FROM facts ORDER BY id")
+        if include_expired:
+            return rows
+        today = now_local().date().isoformat()
+        return [r for r in rows if not (r["expires"] and r["expires"][:10] < today)]
+
     def search_facts(self, query: str, limit: int = 8) -> list[dict]:
+        """Поиск по словам (FTS5, а без него — LIKE). Истёкшие по сроку хранения не находятся."""
         terms = search_terms(query)
         if not terms:
             return []
+        today = now_local().date().isoformat()
+        alive = "(f.expires = '' OR substr(f.expires, 1, 10) >= ?)"
         with self._lock:
             if self.has_fts:
                 match = " OR ".join(f'"{t}"*' for t in terms)
                 rows = self._con.execute(
                     "SELECT f.id, f.text, f.created FROM facts_fts JOIN facts f ON f.id = facts_fts.rowid "
-                    "WHERE facts_fts MATCH ? ORDER BY bm25(facts_fts), f.uses DESC LIMIT ?",
-                    (match, limit),
+                    f"WHERE facts_fts MATCH ? AND {alive} ORDER BY bm25(facts_fts), f.uses DESC LIMIT ?",
+                    (match, today, limit),
                 ).fetchall()
             else:
-                where = " OR ".join("lower(text) LIKE ?" for _ in terms)
+                where = " OR ".join("lower(f.text) LIKE ?" for _ in terms)
                 rows = self._con.execute(
-                    f"SELECT id, text, created FROM facts WHERE {where} ORDER BY uses DESC, id DESC LIMIT ?",
-                    (*[f"%{t}%" for t in terms], limit),
+                    f"SELECT f.id, f.text, f.created FROM facts f WHERE ({where}) AND {alive} "
+                    "ORDER BY f.uses DESC, f.id DESC LIMIT ?",
+                    (*[f"%{t}%" for t in terms], today, limit),
                 ).fetchall()
         return [dict(r) for r in rows]
 
@@ -219,11 +330,12 @@ class Store:
         if not ids:
             return
         with self._tx() as con:
-            con.executemany("UPDATE facts SET uses = uses + 1 WHERE id = ?", [(i,) for i in ids])
+            con.executemany("UPDATE facts SET uses = uses + 1, last_used = ? WHERE id = ?",
+                            [(_iso(), i) for i in ids])
 
     def list_facts(self, limit: int = 500, query: str = "") -> list[dict]:
         """Факты для окна «Память»: важные сверху. query — поиск по словам (как у recall)."""
-        cols = "f.id, f.text, f.created, f.uses, f.important, f.updated"
+        cols = ", ".join("f." + c.strip() for c in self.FACT_COLS.split(","))
         with self._lock:
             if query.strip():
                 ids = [f["id"] for f in self.search_facts(query, limit=limit)]
@@ -239,15 +351,22 @@ class Store:
         return [dict(r) for r in rows]
 
     def important_facts(self, limit: int = 8) -> list[dict]:
-        """Важные факты — они всегда в контексте, даже если вопрос не о них."""
+        """Важные (закреплённые) факты — они всегда в контексте, даже если вопрос не о них.
+        Устаревшие и истёкшие по сроку хранения — нет; сначала с высоким приоритетом."""
+        today = now_local().date().isoformat()
         with self._lock:
             rows = self._con.execute(
-                "SELECT id, text, created FROM facts WHERE important = 1 ORDER BY id DESC LIMIT ?", (limit,)
-            ).fetchall()
+                "SELECT id, text, created FROM facts WHERE important = 1 AND stale = 0 "
+                "AND (expires = '' OR substr(expires, 1, 10) >= ?) ORDER BY priority DESC, id DESC LIMIT ?",
+                (today, limit)).fetchall()
         return [dict(r) for r in rows]
 
-    def update_fact(self, fact_id: int, text: str | None = None, important: bool | None = None) -> dict | None:
-        """Исправить текст факта или пометить его важным. None — такого факта нет.
+    FACT_FIELDS = {"category": str, "topic": str, "source": str, "priority": int, "expires": str, "stale": int}
+
+    def update_fact(self, fact_id: int, text: str | None = None, important: bool | None = None,
+                    **fields: Any) -> dict | None:
+        """Исправить текст факта, пометить его важным или поменять категорию, тему, приоритет, срок
+        хранения и отметку «устарел» (fields). None — такого факта нет.
         ValueError — пустой текст или такой факт уже есть под другим номером."""
         with self._tx() as con:
             row = con.execute("SELECT id FROM facts WHERE id = ?", (fact_id,)).fetchone()
@@ -264,13 +383,30 @@ class Store:
             if important is not None:
                 con.execute("UPDATE facts SET important = ?, updated = ? WHERE id = ?",
                             (1 if important else 0, _iso(), fact_id))
-            out = con.execute("SELECT id, text, created, uses, important, updated FROM facts WHERE id = ?",
-                              (fact_id,)).fetchone()
+            for name, value in fields.items():
+                if value is None:
+                    continue
+                if name not in self.FACT_FIELDS:
+                    raise ValueError(f"неизвестное поле факта: {name}")
+                value = self.FACT_FIELDS[name](value)
+                con.execute(f"UPDATE facts SET {name} = ?, updated = ? WHERE id = ?", (value, _iso(), fact_id))
+            out = con.execute(f"SELECT {self.FACT_COLS} FROM facts WHERE id = ?", (fact_id,)).fetchone()
         return dict(out)
 
     def delete_fact(self, fact_id: int) -> bool:
         with self._tx() as con:
+            con.execute("DELETE FROM vectors WHERE kind = 'fact' AND ref = ?", (fact_id,))
             return con.execute("DELETE FROM facts WHERE id = ?", (fact_id,)).rowcount > 0
+
+    def purge_expired_facts(self, today: str | None = None) -> list[dict]:
+        """Удалить факты, у которых истёк срок хранения (его задаёт хозяин). Закреплённые тоже: срок — его выбор."""
+        today = today or now_local().date().isoformat()
+        gone = self.rows("SELECT id, text FROM facts WHERE expires != '' AND substr(expires, 1, 10) < ?", (today,))
+        if gone:
+            with self._tx() as con:
+                con.executemany("DELETE FROM vectors WHERE kind = 'fact' AND ref = ?", [(g["id"],) for g in gone])
+                con.executemany("DELETE FROM facts WHERE id = ?", [(g["id"],) for g in gone])
+        return gone
 
     # ---------- профиль ----------
     def profile(self) -> dict[str, str]:
@@ -387,6 +523,44 @@ class Store:
     def delete_chat(self, chat_id: str) -> bool:
         with self._tx() as con:
             return con.execute("DELETE FROM chats WHERE id = ?", (chat_id,)).rowcount > 0
+
+    # ---------- задачи ----------
+    def add_task(self, text: str, due: str = "", priority: int = 1, source: str = "web") -> int:
+        text = " ".join(str(text).split())
+        if not text:
+            raise ValueError("пустая задача")
+        with self._tx() as con:
+            cur = con.execute("INSERT INTO tasks(text, due, priority, source, created) VALUES (?, ?, ?, ?, ?)",
+                              (text[:500], due, int(priority), source, _iso()))
+            return int(cur.lastrowid)
+
+    def list_tasks(self, include_done: bool = False, limit: int = 200) -> list[dict]:
+        where = "" if include_done else "WHERE done = 0"
+        return self.rows(f"SELECT * FROM tasks {where} ORDER BY done, priority DESC, "
+                         "CASE WHEN due = '' THEN 1 ELSE 0 END, due, id LIMIT ?", (limit,))
+
+    def set_task_done(self, task_id: int, done: bool = True) -> bool:
+        with self._tx() as con:
+            return con.execute("UPDATE tasks SET done = ?, done_at = ? WHERE id = ?",
+                               (1 if done else 0, _iso() if done else "", task_id)).rowcount > 0
+
+    def update_task(self, task_id: int, text: str | None = None, due: str | None = None,
+                    priority: int | None = None) -> dict | None:
+        with self._tx() as con:
+            if text is not None:
+                text = " ".join(text.split())
+                if not text:
+                    raise ValueError("пустая задача")
+                con.execute("UPDATE tasks SET text = ? WHERE id = ?", (text[:500], task_id))
+            if due is not None:
+                con.execute("UPDATE tasks SET due = ? WHERE id = ?", (due, task_id))
+            if priority is not None:
+                con.execute("UPDATE tasks SET priority = ? WHERE id = ?", (int(priority), task_id))
+        return self.row("SELECT * FROM tasks WHERE id = ?", (task_id,))
+
+    def delete_task(self, task_id: int) -> bool:
+        with self._tx() as con:
+            return con.execute("DELETE FROM tasks WHERE id = ?", (task_id,)).rowcount > 0
 
     # ---------- напоминания ----------
     def add_reminder(self, text: str, due: dt.datetime, repeat: str = "none", source: str = "web") -> int:
