@@ -49,7 +49,7 @@ def test_bench_measures_cold_load_speed_and_restores_state(cfg, store):
     # тот же num_ctx и при загрузке, и в ответах — Ollama не перезагружает модель
     loads = [c for c in http.calls if c["url"].endswith("/api/generate")]
     assert loads[0]["body"]["keep_alive"] == 0                          # сначала выгрузка (холодный старт)
-    assert loads[1]["body"]["options"]["num_ctx"] == stream.calls[0]["body"]["options"]["num_ctx"] == 4096
+    assert loads[1]["body"]["options"]["num_ctx"] == stream.calls[0]["body"]["options"]["num_ctx"] == 8192
     assert loads[-1]["body"]["keep_alive"] == 0 and state["loaded"] is False   # была выгружена — выгружена и осталась
     assert not any("/api/pull" in c["url"] for c in http.calls)          # ничего не скачивается
     assert {t["name"] for t in r["tools"]} == {"system_info", "recall", "list_reminders"}

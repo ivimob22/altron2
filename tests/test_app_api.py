@@ -54,7 +54,7 @@ def test_status_reports_model_state_and_mode(make_client):
     assert st["app"] == {"window": False, "can_quit": False, "tray": False}
     ollama = next(p for p in st["providers"] if p["id"] == "ollama")
     assert ollama["mode"] == "fast" and ollama["first"] is True
-    assert ollama["settings"]["num_ctx"] == 4096 and ollama["settings"]["keep_alive"] == "10m"
+    assert ollama["settings"]["num_ctx"] == 8192 and ollama["settings"]["keep_alive"] == "10m"
     assert ollama["recommended"] == providers.OLLAMA_RECOMMENDED
 
 
@@ -191,11 +191,11 @@ def test_monitor_without_ollama_still_works(make_client):
 
 def test_advice_only_suggests(make_client, store):
     client, brain, _, _ = make_client()
-    brain.set_ollama_params(num_ctx=8192)
+    brain.set_ollama_params(num_ctx=4096)
     a = client.get("/api/monitor/advice").json()
-    assert a["recommended"]["model"] == providers.OLLAMA_RECOMMENDED and a["recommended"]["num_ctx"] == 4096
-    assert a["differs"]["num_ctx"] == 4096
-    assert brain.ollama_settings().num_ctx == 8192       # совет ничего не меняет сам
+    assert a["recommended"]["model"] == providers.OLLAMA_RECOMMENDED and a["recommended"]["num_ctx"] == 8192
+    assert a["differs"]["num_ctx"] == 8192
+    assert brain.ollama_settings().num_ctx == 4096       # совет ничего не меняет сам
 
 
 def test_memory_edit_search_and_backup(make_client, store, cfg):
