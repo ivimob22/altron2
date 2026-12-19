@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "altron"
-version = "2.1.0"
+version = "2.2.0"
 description = "Джарвис — личный ИИ-помощник с голосом, памятью и напоминаниями на Claude, Gemini, Grok или своей модели в Ollama"
 readme = "README.md"
 license = { text = "MIT" }

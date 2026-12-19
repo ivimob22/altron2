@@ -58,7 +58,10 @@ Edge и Safari. Если в окне Джарвиса распознавание
   Лаборатория — `/lab` (`plasma-lab.*`); не удаляй её. Никаких картинок, GIF и видео вместо анимации.
   Проверка в браузере: `node tests/web/plasma_core_check.js <адрес>` и `tests/web/window_scenarios_check.js`
   (с `tests/web/fake_ollama.py`); заглушки речи — только в этих проверках, не в окне.
-- Запуск программ (`altron/apps.py`) — только из списка программ системы, без команд и параметров.
+- Запуск программ (`altron/apps.py`) — только из списка программ системы (меню «Пуск», ярлыки рабочего стола)
+  и консольных из `CONSOLE_APPS` (Claude Code и т. п., путь находится сам), без команд и параметров из запроса.
+  Поиск — по звучанию (`sound_key`, `ALIASES`): «клод код», «дискорд» находят Claude Code и Discord;
+  проверки — `test_find_app_by_sound` в `tests/test_tools.py`.
 - Окна Windows (`altron/winctl.py`): закрыть окно и нажать кнопку — только через `ToolContext.confirm`
   (`altron/confirm.py`, «Разрешить?» в окне); из Telegram и терминала подтверждения нет — значит, нельзя.
   Страницы «Параметров» — только из `SETTINGS_PAGES`. В тестах окна подменяются (`tests/test_tools.py`).
@@ -66,7 +69,10 @@ Edge и Safari. Если в окне Джарвиса распознавание
   `tctx.stopped()`, `run_tool` после «Стоп» ничего не запускает, а `_close_history` дописывает результаты
   для незакрытых вызовов инструментов — история Claude остаётся правильной.
 - Голос (`altron/voice.py`): движки грузятся лениво; модели не скачиваются сами (Whisper — только
-  `/api/voice/whisper/download` по кнопке). Микрофон включает только человек кнопкой.
+  `/api/voice/whisper/download`, голоса Piper из `PIPER_CATALOG` — только `/api/voice/piper/download`, по кнопке).
+  Микрофон включает только человек кнопкой. Сказанное голосом (`/api/chat` с `voice: true`) правится словарём
+  `fixes` (`apply_fixes`), Whisper получает `whisper_prompt`; высота голоса `pitch` у Piper — растяжка фразы
+  на сервере и `playbackRate` без `preservesPitch` в окне.
 - База (`altron/storage.py`): новая схема — запись в `MIGRATIONS` и `SCHEMA_VERSION`; перед миграцией делается
   копия в `data/backups`. Не удаляй и не переименовывай столбцы: старые базы должны открываться.
 - Поиск в интернете для Gemini, Grok и Ollama — `altron/websearch.py` (Brave, Tavily по ключу); у Claude
