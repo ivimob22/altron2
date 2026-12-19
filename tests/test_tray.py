@@ -111,7 +111,7 @@ class FakePystray:
 
 def test_tray_menu_runs_actions_and_shows_mic():
     done = []
-    t = tray.Tray("Альтрон", {"show": lambda: done.append("show"), "quit": lambda: done.append("quit"),
+    t = tray.Tray("Джарвис", {"show": lambda: done.append("show"), "quit": lambda: done.append("quit"),
                               "mic_on": lambda: 1 / 0}, pystray_mod=FakePystray, image=lambda mic: ("img", mic))
     assert t.start() is True
     icon = FakePystray.Icon.last
@@ -131,7 +131,7 @@ def test_tray_menu_runs_actions_and_shows_mic():
 
 def test_tray_unavailable_is_not_an_error(monkeypatch):
     monkeypatch.setattr(tray, "_load_pystray", lambda: None)
-    t = tray.Tray("Альтрон", {})
+    t = tray.Tray("Джарвис", {})
     assert t.start() is False
     t.set_mic(True)
     t.stop()
@@ -187,14 +187,25 @@ def test_autostart_on_off_replaces_old_startup_file(tmp_path, monkeypatch):
     reg = FakeReg()
     st = autostart.status(reg)
     assert st == {"supported": True, "enabled": True, "command": "", "legacy": True}
-    st = autostart.enable(tmp_path / "Altron", reg)
-    assert st["enabled"] and not st["legacy"] and not legacy.exists()   # не два Альтрона при входе
+    st = autostart.enable(tmp_path / "Jarvis", reg)
+    assert st["enabled"] and not st["legacy"] and not legacy.exists()   # не два Джарвиса при входе
     assert "app --hidden" in st["command"] and "altron_app.py" in st["command"]
     assert autostart.disable(reg)["enabled"] is False and reg.values == {}
 
 
+def test_autostart_drops_old_altron_value(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    reg = FakeReg()
+    reg.values["Altron"] = '"C:\\Altron\\Altron.exe" app --hidden'   # автозапуск прежнего имени
+    autostart.enable(tmp_path, reg)
+    assert set(reg.values) == {"Jarvis"}                                 # при входе не запустятся оба
+    reg.values["Altron"] = "old"
+    autostart.disable(reg)
+    assert reg.values == {}
+
+
 def test_autostart_command_for_exe(monkeypatch, tmp_path):
-    exe = tmp_path / "Altron.exe"
+    exe = tmp_path / "Jarvis.exe"
     monkeypatch.setattr(autostart.sys, "frozen", True, raising=False)
     monkeypatch.setattr(autostart.sys, "executable", str(exe))
     assert autostart.command_line(tmp_path) == f'"{exe.resolve()}" app --hidden'

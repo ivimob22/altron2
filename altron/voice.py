@@ -1,8 +1,8 @@
-"""Голос Альтрона на этом компьютере: распознавание речи и озвучка без облака.
+"""Голос Джарвиса на этом компьютере: распознавание речи и озвучка без облака.
 
 Распознавание (STT):
   browser — Web Speech API браузера (как раньше; Chrome и Edge отправляют звук в облако Google
-            или Microsoft, а в окне Альтрона на WebView2 часто не работает);
+            или Microsoft, а в окне Джарвиса на WebView2 часто не работает);
   whisper — faster-whisper: модель tiny…large-v3, на процессоре (int8) или видеокарте (float16);
   sherpa  — sherpa-onnx: папка с моделью (transducer или whisper в ONNX) в data/voice/sherpa.
 Озвучка (TTS):
@@ -12,7 +12,7 @@
 Локальные движки — необязательные пакеты, а модели к ним весят от десятков мегабайт до гигабайтов:
 ничего не скачивается само. Whisper качается только кнопкой (download_whisper), модели sherpa-onnx
 и голоса Piper человек кладёт в папки сам. Звук с микрофона уходит только во внутренний сервер
-Альтрона (127.0.0.1) и никуда дальше.
+Джарвиса (127.0.0.1) и никуда дальше.
 """
 from __future__ import annotations
 
@@ -213,9 +213,9 @@ def availability(data_dir: Path) -> dict:
     """Какие движки можно включить: пакеты и модели на этом компьютере."""
     has_whisper = _importable("faster_whisper")
     frozen = getattr(sys, "frozen", False)
-    # В Altron.exe pip нет: подсказка говорит, что делать именно этому человеку.
-    hint = {"whisper": "в Altron.exe его нет — он есть в версии из исходников (pip install faster-whisper)",
-            "sherpa": "в этой сборке Altron.exe его нет — возьмите сборку с голосом",
+    # В Jarvis.exe pip нет: подсказка говорит, что делать именно этому человеку.
+    hint = {"whisper": "в Jarvis.exe его нет — он есть в версии из исходников (pip install faster-whisper)",
+            "sherpa": "в этой сборке Jarvis.exe его нет — возьмите сборку с голосом",
             "piper": "положите piper.exe в папку data/voice/piper или возьмите сборку с голосом"} if frozen else {
             "whisper": "pip install faster-whisper", "sherpa": "pip install sherpa-onnx", "piper": "pip install piper-tts"}
     return {

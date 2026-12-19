@@ -1,4 +1,4 @@
-"""Веб-сервер Альтрона: окно чата с голосом на http://127.0.0.1:7777 и API для него."""
+"""Веб-сервер Джарвиса: окно чата с голосом на http://127.0.0.1:7777 и API для него."""
 from __future__ import annotations
 
 import hmac
@@ -135,14 +135,14 @@ def _hostname(host_header: str) -> str:
 
 
 def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAPI:
-    app = FastAPI(title="Altron", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title="Jarvis", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
     voice = voice_mod.Voice(cfg, store)
     app.state.voice = voice
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
         host = request.headers.get("host", "")
-        # Чужие сайты не должны говорить с Альтроном: проверяем Host (защита от DNS-rebinding)…
+        # Чужие сайты не должны говорить с Джарвисом: проверяем Host (защита от DNS-rebinding)…
         if cfg.is_local_only and _hostname(host).lower() not in LOCAL_HOSTS:
             return JSONResponse({"error": "forbidden host"}, status_code=403)
         # …и Origin у изменяющих запросов (защита от CSRF).
@@ -202,7 +202,7 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
     @app.get("/api/status")
     def status() -> dict:
         return {
-            "name": cfg.get("assistant_name", "Альтрон"),
+            "name": cfg.get("assistant_name", "Джарвис"),
             "version": __version__,
             "model": brain.claude_setup()[0],
             "speed": brain.speed(),
@@ -500,7 +500,7 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
     # ---------- своё окно ----------
     @app.post("/api/app/show")
     def app_show() -> dict:
-        """Второй запуск Altron.exe просит показать уже открытое окно, а не открывать второе."""
+        """Второй запуск Jarvis.exe просит показать уже открытое окно, а не открывать второе."""
         show = getattr(app.state, "on_show", None)
         if not show:
             return {"ok": False}
@@ -511,7 +511,7 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
     def app_quit() -> dict:
         quit_ = getattr(app.state, "on_quit", None)
         if not quit_:
-            raise HTTPException(409, "Этот Альтрон выключается из окна, где он запущен.")
+            raise HTTPException(409, "Этот Джарвис выключается из окна, где он запущен.")
         threading.Timer(0.3, quit_).start()  # сначала ответ, потом выключение
         return {"ok": True}
 
@@ -586,9 +586,9 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
 
     @app.get("/api/about")
     def about() -> dict:
-        """Раздел «Об Альтроне»: версия и где лежат настройки, память и рабочая папка."""
+        """Раздел «О Джарвисе»: версия и где лежат настройки, память и рабочая папка."""
         import platform  # noqa: PLC0415
-        return {"name": cfg.get("assistant_name", "Альтрон"), "version": __version__,
+        return {"name": cfg.get("assistant_name", "Джарвис"), "version": __version__,
                 "python": platform.python_version(), "os": f"{platform.system()} {platform.release()}",
                 "frozen": bool(getattr(sys, "frozen", False)), "home": str(cfg.home),
                 "config_dir": str(cfg.config_dir), "data_dir": str(cfg.data_dir), "database": store.path,
@@ -597,7 +597,7 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
 
     @app.get("/api/tools")
     def tools_list() -> dict:
-        """Раздел «Инструменты»: что Альтрон умеет делать сам, что сейчас выключено и почему,
+        """Раздел «Инструменты»: что Джарвис умеет делать сам, что сейчас выключено и почему,
         и сколько времени заняли последние запуски. Только для показа: запускать отсюда ничего нельзя."""
         from .tools import TOOLS
         win = window_control_get()
@@ -703,7 +703,7 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
                     except queue.Empty:
                         yield ": ping\n\n"
                         continue
-                    if ev is None:  # Альтрон выключается
+                    if ev is None:  # Джарвис выключается
                         return
                     yield _sse(ev)
             finally:

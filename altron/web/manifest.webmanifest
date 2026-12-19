@@ -1,11 +1,11 @@
 {
-  "name": "Альтрон",
-  "short_name": "Альтрон",
+  "name": "Джарвис",
+  "short_name": "Джарвис",
   "description": "Личный ИИ-помощник с голосом и памятью",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#050102",
-  "theme_color": "#050102",
+  "background_color": "#01060d",
+  "theme_color": "#01060d",
   "lang": "ru",
   "icons": [{ "src": "/static/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
 }

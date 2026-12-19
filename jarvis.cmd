@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
-rem Запуск Альтрона: altron.cmd (своё окно), altron.cmd serve (в браузере), altron.cmd chat (терминал),
-rem altron.cmd doctor (проверка)
+rem Запуск Джарвиса: jarvis.cmd (своё окно), jarvis.cmd serve (в браузере), jarvis.cmd chat (терминал),
+rem jarvis.cmd doctor (проверка)
 cd /d "%~dp0"
 if not exist venv\Scripts\python.exe (
   echo Сначала выполните install.ps1

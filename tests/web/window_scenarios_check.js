@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Сквозная проверка окна Альтрона с плазменным ядром: текстовые и голосовые сценарии.
+// Сквозная проверка окна Джарвиса с плазменным ядром: текстовые и голосовые сценарии.
 //
-// Нужен Альтрон, подключённый к поддельной Ollama (tests/web/fake_ollama.py), например:
+// Нужен Джарвис, подключённый к поддельной Ollama (tests/web/fake_ollama.py), например:
 //   python tests/web/fake_ollama.py --port 11999 &
 //   config.yaml: brain: ollama, ollama_url: http://127.0.0.1:11999, ollama_model: "fake:1b"
 //   python -m altron serve --home <папка> --port 7791 --no-browser &
@@ -270,17 +270,17 @@ async function main() {
   const micOn = await page.evaluate(() => document.querySelector("#micToggle").getAttribute("aria-pressed") === "true" &&
     window.__listening() > 0);
   const idleText = await page.textContent("#stateText");
-  check("Микрофон включён, ядро ждёт имени (idle)", micOn && /Альтрон/.test(idleText),
+  check("Микрофон включён, ядро ждёт имени (idle)", micOn && /Джарвис/.test(idleText),
     `${await page.evaluate(() => document.documentElement.dataset.state)}, «${idleText.trim()}»`);
   await page.evaluate(() => window.__say("какая-то посторонняя фраза"));
   await sleep(500);
   const ignored = (await statesSince("mic")).length === 0;
   check("Без имени ядро не реагирует", ignored);
 
-  await page.evaluate(() => window.__say("Альтрон"));
+  await page.evaluate(() => window.__say("Джарвис"));
   const answered = await page.waitForFunction(() => window.__spoken.at(-1) === "Слушаю.", null, { timeout: 5000 })
     .then(() => true, () => false);
-  // пока Альтрон говорит «Слушаю.», микрофон на паузе — просьба звучит после
+  // пока Джарвис говорит «Слушаю.», микрофон на паузе — просьба звучит после
   await page.waitForFunction(() => !speechSynthesis.speaking && window.__listening() > 0 &&
     document.documentElement.dataset.state === "listening", null, { timeout: 8000 }).catch(() => {});
   await page.evaluate(() => window.__say("привет"));
@@ -305,7 +305,7 @@ async function main() {
   const stopWord = await waitState("idle", 3000);
   check("Слово «стоп» закрывает продолжение разговора", stopWord, seq(await statesSince("stopword")));
 
-  await page.evaluate(() => window.__say("Альтрон, расскажи долго"));
+  await page.evaluate(() => window.__say("Джарвис, расскажи долго"));
   await waitState("speaking", 20000);
   await mark("orbclick");
   await page.click("#orb");

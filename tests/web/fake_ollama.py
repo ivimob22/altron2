@@ -1,4 +1,4 @@
-"""Поддельный сервер Ollama для проверки окна Альтрона без настоящей модели (только stdlib).
+"""Поддельный сервер Ollama для проверки окна Джарвиса без настоящей модели (только stdlib).
 
     python tests/web/fake_ollama.py --port 11999
 
@@ -93,7 +93,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b"0\r\n\r\n")
             self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
-            pass  # «Стоп»: Альтрон закрыл поток
+            pass  # «Стоп»: Джарвис закрыл поток
 
     def _words(self, text, delay=WORD_DELAY):
         time.sleep(0.3)

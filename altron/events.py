@@ -25,7 +25,7 @@ class EventBus:
                 self._queues.remove(q)
 
     def close(self) -> None:
-        """Альтрон выключается: открытые потоки событий получают None и сразу завершаются."""
+        """Джарвис выключается: открытые потоки событий получают None и сразу завершаются."""
         with self._lock:
             self.closed = True
             queues = list(self._queues)

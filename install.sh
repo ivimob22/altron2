@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Установка Альтрона на macOS или Linux.
+# Установка Джарвиса на macOS или Linux.
 #   ./install.sh              — пакеты и настройки
 #   ./install.sh --autostart  — ещё и запуск при входе в систему
 set -euo pipefail
@@ -76,7 +76,7 @@ PLIST
       mkdir -p "$(dirname "$UNIT")"
       cat > "$UNIT" <<UNIT
 [Unit]
-Description=Altron — личный ИИ-помощник
+Description=Jarvis — личный ИИ-помощник
 After=network-online.target
 
 [Service]
@@ -91,11 +91,11 @@ UNIT
       systemctl --user enable --now altron.service
       echo "→ Автозапуск включён (systemd). Выключить: systemctl --user disable --now altron"
       ;;
-    *) echo "Автозапуск для этой системы не поддерживается — запускайте ./altron.sh" ;;
+    *) echo "Автозапуск для этой системы не поддерживается — запускайте ./jarvis.sh" ;;
   esac
 fi
 
 echo
 venv/bin/python -m altron doctor || true
 echo
-echo "Готово. Запуск: ./altron.sh  → откроется http://127.0.0.1:7777"
+echo "Готово. Запуск: ./jarvis.sh  → откроется http://127.0.0.1:7777"

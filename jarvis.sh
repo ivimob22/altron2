@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Запуск Альтрона: ./altron.sh (окно чата), ./altron.sh chat (терминал), ./altron.sh doctor (проверка)
+# Запуск Джарвиса: ./jarvis.sh (окно чата), ./jarvis.sh chat (терминал), ./jarvis.sh doctor (проверка)
 cd "$(dirname "$0")"
 if [ ! -x venv/bin/python ]; then
   echo "Сначала выполните ./install.sh"

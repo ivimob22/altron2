@@ -13,11 +13,11 @@ def events_of(gen):
 
 
 def test_plain_answer_streams_and_is_saved(make_brain, store):
-    brain, fake = make_brain([message_stream([{"type": "text", "text": "Привет! Я Альтрон."}], "end_turn")])
+    brain, fake = make_brain([message_stream([{"type": "text", "text": "Привет! Я Джарвис."}], "end_turn")])
     evs = events_of(brain.run(None, "Привет", channel="web"))
     kinds = [e["type"] for e in evs]
     assert kinds[0] == "chat" and kinds[-1] == "done"
-    assert "".join(e["text"] for e in evs if e["type"] == "text") == "Привет! Я Альтрон."
+    assert "".join(e["text"] for e in evs if e["type"] == "text") == "Привет! Я Джарвис."
     cid = evs[0]["id"]
 
     req = fake.requests[0]
@@ -40,7 +40,7 @@ def test_plain_answer_streams_and_is_saved(make_brain, store):
 
     chat = store.get_chat(cid)
     assert [m["role"] for m in chat["api_messages"]] == ["user", "assistant"]
-    assert chat["display"][-1]["text"] == "Привет! Я Альтрон."
+    assert chat["display"][-1]["text"] == "Привет! Я Джарвис."
     assert chat["title"] == "Привет"
 
 

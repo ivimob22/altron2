@@ -1,6 +1,6 @@
-"""Другие «мозги» Альтрона: Gemini (Google), Grok (xAI) и своя модель в Ollama.
+"""Другие «мозги» Джарвиса: Gemini (Google), Grok (xAI) и своя модель в Ollama.
 
-Все работают с теми же инструментами, что и Claude: модель просит инструмент, Альтрон его
+Все работают с теми же инструментами, что и Claude: модель просит инструмент, Джарвис его
 выполняет и отдаёт результат обратно, пока не будет готов ответ. Поиска в интернете у них
 нет (это инструмент Anthropic), но открыть сайт в браузере они могут.
 
@@ -83,7 +83,7 @@ Stream = Callable[[str, dict, Any], Iterator[dict]]  # (url, headers, body) -> �
 def request_json(method: str, url: str, headers: dict, body: Any = None, timeout: float = TIMEOUT) -> Any:
     data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
     req = urllib.request.Request(url, data=data, method=method, headers={
-        "Content-Type": "application/json", "User-Agent": "Altron/2.0", **headers})
+        "Content-Type": "application/json", "User-Agent": "Jarvis/2.0", **headers})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 — адреса только из этого файла
             return json.loads(resp.read().decode("utf-8") or "null")
@@ -95,7 +95,7 @@ def stream_ndjson(url: str, headers: dict, body: Any) -> Iterator[dict]:
     """POST и ответ построчно: каждая строка — JSON (так Ollama отдаёт ответ по мере готовности)."""
     data = json.dumps(body, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(url, data=data, method="POST", headers={
-        "Content-Type": "application/json", "User-Agent": "Altron/2.0", **headers})
+        "Content-Type": "application/json", "User-Agent": "Jarvis/2.0", **headers})
     try:
         resp = urllib.request.urlopen(req, timeout=OLLAMA_TIMEOUT)  # noqa: S310 — адрес задаёт хозяин
     except urllib.error.HTTPError as e:
@@ -419,7 +419,7 @@ class OllamaSettings:
     temperature: float = 0.3
     top_p: float | None = None
     keep_alive: int | str = "10m"
-    warmup: bool = True            # загрузить модель в память при запуске Альтрона
+    warmup: bool = True            # загрузить модель в память при запуске Джарвиса
     unload_on_exit: bool = True    # освободить видеопамять при выходе
 
     @property

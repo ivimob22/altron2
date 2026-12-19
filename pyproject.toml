@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "altron"
-version = "2.0.1"
-description = "Альтрон — личный ИИ-помощник с голосом, памятью и напоминаниями на Claude, Gemini, Grok или своей модели в Ollama"
+version = "2.1.0"
+description = "Джарвис — личный ИИ-помощник с голосом, памятью и напоминаниями на Claude, Gemini, Grok или своей модели в Ollama"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"

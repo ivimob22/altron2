@@ -190,7 +190,7 @@ def test_window_connects_ollama(cfg, store):
     assert r.status_code == 400
 
 
-# ---------- Altron 2.0: FAST/SMART, think, keep_alive, модель побольше, прогрев ----------
+# ---------- Jarvis 2.0: FAST/SMART, think, keep_alive, модель побольше, прогрев ----------
 from altron import hardware  # noqa: E402
 from altron.providers import OllamaSettings, keep_alive_value, parse_ollama_param, think_param  # noqa: E402
 
@@ -209,7 +209,7 @@ def test_settings_have_defaults_for_rtx_4060_and_window_wins(cfg, store):
     assert (s.mode, s.num_ctx, s.num_predict, s.temperature, s.keep_alive, s.top_p) == ("fast", 8192, 400, 0.3, "10m", None)
     assert s.options() == {"num_ctx": 8192, "num_predict": 400, "temperature": 0.3}
     cfg.data["ollama_temperature"] = 0           # ноль из config.yaml — тоже значение, а не «пусто»
-    cfg.data["ollama_num_ctx"] = "много"         # ошибка в config.yaml не ломает Альтрона
+    cfg.data["ollama_num_ctx"] = "много"         # ошибка в config.yaml не ломает Джарвиса
     assert brain.ollama_settings().temperature == 0 and brain.ollama_settings().num_ctx == 8192
     s = brain.set_ollama_params(mode="smart", num_ctx="8192", temperature="0,5", top_p="0.9", keep_alive="1h")
     assert (s.mode, s.num_ctx, s.temperature, s.top_p, s.keep_alive) == ("smart", 8192, 0.5, 0.9, "1h")
@@ -408,7 +408,7 @@ def test_stop_cuts_ollama_answer_and_keeps_partial_text(ollama_brain, store):
 # ---------- память своей модели ----------
 @pytest.mark.parametrize("text,fact", [
     ("Запомни, что я люблю кофе без сахара", "Хозяин просил запомнить: я люблю кофе без сахара"),
-    ("Альтрон, запомни: мою собаку зовут Рекс", "Хозяин просил запомнить: мою собаку зовут Рекс"),
+    ("Джарвис, запомни: мою собаку зовут Рекс", "Хозяин просил запомнить: мою собаку зовут Рекс"),
     ("запомни, пожалуйста, что у мамы день рождения 5 мая.", "Хозяин просил запомнить: у мамы день рождения 5 мая"),
     ("запомни это", None),                               # что именно — решает модель по разговору
     ("Запомнил?", None),

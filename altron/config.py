@@ -1,4 +1,4 @@
-"""Настройки Альтрона: config/config.yaml поверх значений по умолчанию, ключи — отдельными файлами."""
+"""Настройки Джарвиса: config/config.yaml поверх значений по умолчанию, ключи — отдельными файлами."""
 from __future__ import annotations
 
 import copy
@@ -11,7 +11,7 @@ from typing import Any
 
 import yaml
 
-# В собранном Altron.exe настройки и данные лежат рядом с exe, а не во временной папке распаковки
+# В собранном Jarvis.exe настройки и данные лежат рядом с exe, а не во временной папке распаковки
 # (sys._MEIPASS у onefile стирается после выхода). Где именно — решает default_home().
 PROJECT_ROOT = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
                 else Path(__file__).resolve().parent.parent)
@@ -29,16 +29,32 @@ def _writable(folder: Path) -> bool:
 
 
 def user_home() -> Path:
-    """Папка Альтрона в профиле пользователя: %LOCALAPPDATA%\\Altron в Windows, ~/.altron в остальных."""
+    """Папка Джарвиса в профиле пользователя: %LOCALAPPDATA%\\Jarvis в Windows, ~/.altron в остальных."""
     base = os.environ.get("LOCALAPPDATA") if sys.platform == "win32" else ""
-    return Path(base) / "Altron" if base else Path.home() / ".altron"
+    return Path(base) / "Jarvis" if base else Path.home() / ".altron"
+
+
+def legacy_homes() -> list[Path]:
+    """Где лежали настройки и память прежнего Альтрона (до переименования в Джарвиса): установка
+    %LOCALAPPDATA%\\Programs\\Altron и папка %LOCALAPPDATA%\\Altron. Только Windows."""
+    base = os.environ.get("LOCALAPPDATA") if sys.platform == "win32" else ""
+    return [Path(base) / "Programs" / "Altron", Path(base) / "Altron"] if base else []
+
+
+def _adopt_legacy(dst: Path) -> None:
+    """Первый запуск Jarvis.exe: забрать копию настроек, ключей и памяти Альтрона, если они есть
+    (оригиналы остаются на месте). Своё у Джарвиса уже есть — ничего не трогается."""
+    for old in legacy_homes():
+        if (old / "data").is_dir() and old.resolve() != dst.resolve():
+            _copy_old_home(old, dst)
+            return
 
 
 def default_home(frozen: bool | None = None, exe_dir: Path | None = None) -> Path:
     """Где хранить config и data, если папка не задана (--home или ALTRON_HOME).
 
-    Из исходников — папка проекта. Altron.exe — рядом с exe (переносная папка, установка в
-    %LOCALAPPDATA%\\Programs\\Altron); если туда нельзя писать (например, Program Files) — в профиле
+    Из исходников — папка проекта. Jarvis.exe — рядом с exe (переносная папка, установка в
+    %LOCALAPPDATA%\\Programs\\Jarvis); если туда нельзя писать (например, Program Files) — в профиле
     пользователя (туда же копируются прежние настройки и память, если они лежали рядом с exe)."""
     env = os.environ.get("ALTRON_HOME")
     if env:
@@ -48,28 +64,31 @@ def default_home(frozen: bool | None = None, exe_dir: Path | None = None) -> Pat
         return PROJECT_ROOT
     exe_dir = exe_dir or PROJECT_ROOT
     if _writable(exe_dir / "data"):
+        _adopt_legacy(exe_dir)
         return exe_dir
     home = user_home()
     _copy_old_home(exe_dir, home)
+    _adopt_legacy(home)
     return home
 
 
 def _copy_old_home(src: Path, dst: Path) -> None:
-    """Папку с Altron.exe перенесли туда, где писать нельзя: настройки, ключи и память копируются
-    в профиль пользователя (оригиналы остаются на месте). Уже существующее там не трогается."""
+    """Папку с Jarvis.exe перенесли туда, где писать нельзя: настройки, ключи и память копируются
+    в профиль пользователя (оригиналы остаются на месте). Уже существующее там не трогается:
+    копируется только в отсутствующую или пустую папку."""
     import shutil  # noqa: PLC0415
 
     for sub in ("config", "data"):
         old, new = src / sub, dst / sub
-        if not old.is_dir() or new.exists():
+        if not old.is_dir() or (new.is_dir() and any(new.iterdir())) or (new.exists() and not new.is_dir()):
             continue
         try:
-            shutil.copytree(old, new)
+            shutil.copytree(old, new, dirs_exist_ok=True)
         except OSError:
             pass
 
 DEFAULTS: dict[str, Any] = {
-    "assistant_name": "Альтрон",
+    "assistant_name": "Джарвис",
     "model": "claude-opus-5-5",
     # Глубина размышлений: low | medium | high | xhigh | max. medium — быстрые ответы для голоса и чата.
     "effort": "medium",
@@ -87,7 +106,7 @@ DEFAULTS: dict[str, Any] = {
     "brain": "auto",
     "brain_order": ["claude", "gemini", "grok", "ollama"],
     "gemini_model": "gemini-flash-latest",
-    "grok_model": "grok-4.7",  # если такой модели нет, Альтрон сам возьмёт самую новую доступную
+    "grok_model": "grok-4.7",  # если такой модели нет, Джарвис сам возьмёт самую новую доступную
     # Своя нейросеть в Ollama: адрес сервера и модель (пусто — не подключена; проще подключить в окне
     # «Мозг и ключи»). Всё ниже меняется и в окне настроек — выбор там важнее этих строк.
     # Значения подобраны под RTX 4060 (8 ГБ видеопамяти) и 16 ГБ оперативной.
@@ -103,18 +122,18 @@ DEFAULTS: dict[str, Any] = {
     "ollama_keep_alive": "10m",       # сколько держать модель в памяти после ответа (-1 — всегда)
     "ollama_warmup": True,            # загрузить модель в память при запуске, чтобы первый ответ был быстрым
     "ollama_unload_on_exit": True,    # при выходе освободить видеопамять
-    # Как открывать Альтрона: auto — своё окно (на Windows), а если его нет — браузер; window; browser.
+    # Как открывать Джарвиса: auto — своё окно (на Windows), а если его нет — браузер; window; browser.
     "ui": "auto",
     # Открывать ссылки в браузере на этом компьютере по просьбе.
     "allow_open_url": True,
     # Запускать программы, установленные на этом компьютере (только из списка программ системы).
     "allow_open_apps": True,
     "allow_window_control": True,
-    # Папка, с которой Альтрону разрешено работать (читать и писать файлы).
-    "workspace": "~/Altron-files",
+    # Папка, с которой Джарвису разрешено работать (читать и писать файлы).
+    "workspace": "~/Jarvis-files",
     "server": {"host": "127.0.0.1", "port": 7777, "token": ""},
     "voice": {
-        "wake_words": ["альтрон", "алтрон", "ультрон", "altron", "ultron"],
+        "wake_words": ["джарвис", "джервис", "жарвис", "jarvis"],
         "follow_up_seconds": 8,
         "lang": "ru-RU",
     },
@@ -186,7 +205,7 @@ class Config:
 
     @property
     def workspace(self) -> Path:
-        ws = Path(os.path.expandvars(str(self.data.get("workspace") or "~/Altron-files"))).expanduser()
+        ws = Path(os.path.expandvars(str(self.data.get("workspace") or "~/Jarvis-files"))).expanduser()
         if not ws.is_absolute():
             ws = self.home / ws
         ws.mkdir(parents=True, exist_ok=True)
@@ -305,4 +324,16 @@ def load(home: str | Path | None = None) -> Config:
         user = yaml.safe_load(cfg_file.read_text(encoding="utf-8")) or {}
         if not isinstance(user, dict):
             raise ValueError(f"{cfg_file}: ожидался словарь настроек")
+    _rename_legacy(user)
     return Config(home=root, data=_merge(DEFAULTS, user))
+
+
+def _rename_legacy(user: dict) -> None:
+    """Настройки от Альтрона: прежнее имя и слова вызова меняются на Джарвиса (файл не переписывается).
+    Своё имя, заданное человеком, остаётся."""
+    if str(user.get("assistant_name") or "").strip() in ("Альтрон", "Altron"):
+        user["assistant_name"] = DEFAULTS["assistant_name"]
+    voice = user.get("voice")
+    if isinstance(voice, dict) and isinstance(voice.get("wake_words"), list) and \
+            any(str(w).strip().lower() in ("альтрон", "altron") for w in voice["wake_words"]):
+        voice["wake_words"] = list(DEFAULTS["voice"]["wake_words"])

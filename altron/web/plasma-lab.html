@@ -4,15 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#000000">
-<title>ALTRON — Plasma Core Lab</title>
+<title>JARVIS — Plasma Core Lab</title>
 <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/plasma-lab.css">
 </head>
 <body>
 <div class="lab">
   <header class="lab-top">
-    <a class="back" href="/" title="Вернуться в окно Альтрона">← Альтрон</a>
-    <div class="lab-title"><span class="mark">ALTRON</span><i></i><span>PLASMA CORE LAB</span></div>
+    <a class="back" href="/" title="Вернуться в окно Джарвиса">← Джарвис</a>
+    <div class="lab-title"><span class="mark">JARVIS</span><i></i><span>PLASMA CORE LAB</span></div>
     <div class="badges">
       <span class="badge" id="rendererBadge" title="Чем рисуется ядро">…</span>
       <span class="badge" id="fpsBadge" title="Кадров в секунду">— FPS</span>
@@ -20,7 +20,7 @@
   </header>
 
   <main class="stage-col">
-    <div class="stage" id="stage" role="img" aria-label="Плазменное ядро Альтрона"></div>
+    <div class="stage" id="stage" role="img" aria-label="Плазменное ядро Джарвиса"></div>
     <div class="variant" aria-hidden="true">
       <span class="ln"></span>
       <div><div class="v-name">VARIANT A</div><div class="v-sub">PLASMA CORE</div></div>
@@ -33,8 +33,8 @@
       <button type="button" class="st" role="radio" data-state="speaking" aria-checked="false"><i class="ico bars"><b></b><b></b><b></b><b></b></i>SPEAKING</button>
       <button type="button" class="st" role="radio" data-state="error" aria-checked="false"><i class="ico warn"></i>ERROR</button>
     </div>
-    <div class="states service" aria-label="Служебные состояния окна Альтрона">
-      <span>ещё в окне Альтрона:</span>
+    <div class="states service" aria-label="Служебные состояния окна Джарвиса">
+      <span>ещё в окне Джарвиса:</span>
       <button type="button" class="st small" role="radio" data-state="processing" aria-checked="false">PROCESSING</button>
       <button type="button" class="st small" role="radio" data-state="executing" aria-checked="false">EXECUTING</button>
     </div>
@@ -60,7 +60,7 @@
       </div>
       <div class="row">
         <button type="button" class="btn" id="reset">Сбросить</button>
-        <button type="button" class="btn primary" id="apply" title="Сохранить в этом браузере: главное окно Альтрона возьмёт эти параметры">Применить в Альтроне</button>
+        <button type="button" class="btn primary" id="apply" title="Сохранить в этом браузере: главное окно Джарвиса возьмёт эти параметры">Применить в Джарвисе</button>
       </div>
       <p class="note" id="applyNote"></p>
     </section>
@@ -82,7 +82,7 @@
         </label>
         <label>Кадров в секунду
           <select id="fps">
-            <option value="30">30 — как в окне Альтрона</option>
+            <option value="30">30 — как в окне Джарвиса</option>
             <option value="60">60</option>
           </select>
         </label>
@@ -111,7 +111,7 @@
       <div class="mini" data-preview="error"></div><p>Ошибка системы</p></figure>
   </section>
 
-  <footer class="wordmark" aria-hidden="true"><span class="wl"></span><span class="wm">ALTRON</span><span class="wl r"></span></footer>
+  <footer class="wordmark" aria-hidden="true"><span class="wl"></span><span class="wm">JARVIS</span><span class="wl r"></span></footer>
 </div>
 <script src="/static/plasma-core.js"></script>
 <script src="/static/plasma-lab.js"></script>
