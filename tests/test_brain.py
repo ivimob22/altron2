@@ -118,7 +118,7 @@ def test_stop_after_tool_call_keeps_claude_history_valid(make_brain, store):
         message_stream([{"type": "text", "text": "Хорошо."}], "end_turn", msg_id="msg_3"),
     ])
     assert brain.stop("нет-такого") is False                     # никто не отвечает — нечего останавливать
-    gen = brain.run(None, "Запомни, что я люблю чай", channel="web")
+    gen = brain.run(None, "Я люблю чай, сохрани это себе", channel="web")  # без «запомни»: сохраняет только модель
     evs = []
     for ev in gen:
         evs.append(ev)

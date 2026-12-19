@@ -327,6 +327,9 @@ OLLAMA_SMART_RECOMMENDED = "qwen3.5:9b-q4_K_M"
 OLLAMA_RECOMMENDED_NEEDS = (0, 30, 0)
 # Сколько они весят (модель и визуальная часть) — чтобы оценить память ещё до скачивания.
 RECOMMENDED_SIZES = {OLLAMA_RECOMMENDED: int(3.10 * 2**30), OLLAMA_SMART_RECOMMENDED: int(6.10 * 2**30)}
+FIXED_PROMPT_TOKENS = 2800  # прежняя грубая оценка подсказки и инструментов (если точнее не посчитать)
+TEMPLATE_TOKENS = 300       # разметка шаблона чата: роли, обёртка описаний инструментов
+TIGHT_ROOM_TOKENS = 1500    # меньше этого под разговор — модель помнит лишь пару последних реплик
 THINK_SINCE = (0, 9, 0)    # с этой версии Ollama понимает параметр think
 PROBE_TIMEOUT = 5          # проверка версии и модели не должна задерживать ответ
 MODES = ("fast", "smart")  # FAST — без размышлений; SMART — с размышлениями и моделью побольше
@@ -389,6 +392,20 @@ def parse_ollama_param(name: str, value: Any) -> Any:
     return int(num) if typ is int else round(num, 3)
 
 
+def estimate_tokens(text: str) -> int:
+    """Оценка токенов без словаря модели, с запасом вверх: кириллица — около 2,7 символа на токен,
+    латиница, цифры и разметка JSON — около 3,5. Точное число Ollama сообщает после ответа (prompt_eval_count)."""
+    cyr = sum(1 for ch in text if "\u0400" <= ch <= "\u04ff")
+    return int(cyr / 2.7 + (len(text) - cyr) / 3.5) + 1
+
+
+def fixed_prompt_tokens(system: str, message: str = "", tools: bool = True) -> int:
+    """Сколько займёт в num_ctx всё, кроме прошлого разговора: подсказка, описания инструментов
+    и новое сообщение хозяина вместе с блоком <context>."""
+    text = system + message + (json.dumps(openai_tools(), ensure_ascii=False) if tools else "")
+    return estimate_tokens(text) + TEMPLATE_TOKENS
+
+
 @dataclass
 class OllamaSettings:
     """Настройки своей модели. Начальные значения подобраны под RTX 4060 8 ГБ и 16 ГБ памяти."""
@@ -396,7 +413,7 @@ class OllamaSettings:
     model: str = ""
     smart_model: str = ""          # необязательная модель побольше для режима SMART
     mode: str = "fast"
-    num_ctx: int = 4096
+    num_ctx: int = 8192
     num_predict: int = 400
     num_predict_smart: int = 2048
     temperature: float = 0.3
@@ -418,12 +435,17 @@ class OllamaSettings:
             opts["top_p"] = self.top_p
         return opts
 
-    def history_chars(self, smart: bool | None = None) -> int:
-        """Сколько символов прошлого разговора отдать модели. Подсказка и описания инструментов
-        занимают около 2800 токенов, ещё нужно место под ответ; кириллица — примерно 2,5 символа на токен."""
+    def room_tokens(self, smart: bool | None = None, fixed_tokens: int | None = None) -> int:
+        """Сколько токенов num_ctx остаётся прошлому разговору. fixed_tokens — подсказка, описания
+        инструментов и новое сообщение (оценка fixed_prompt_tokens); не задано — около 2800."""
         predict = self.options(smart)["num_predict"]
         predict = self.num_ctx // 4 if predict < 0 else predict
-        return max(1200, int((self.num_ctx - predict - 2800) * 2.5))
+        return self.num_ctx - predict - (FIXED_PROMPT_TOKENS if fixed_tokens is None else fixed_tokens)
+
+    def history_chars(self, smart: bool | None = None, fixed_tokens: int | None = None) -> int:
+        """Сколько символов прошлого разговора отдать модели (кириллица — примерно 2,5 символа на токен).
+        Не меньше 1200: последнюю реплику модель должна видеть, даже если окно слишком мало."""
+        return max(1200, int(self.room_tokens(smart, fixed_tokens) * 2.5))
 
     def public(self) -> dict:
         return asdict(self)
@@ -676,7 +698,7 @@ def _tool_args(raw: Any) -> Any:
 
 
 def ollama_turn(*, url: str, model: str, key: str, system: str, transcript: list[dict], tctx: ToolContext,
-                num_ctx: int = 4096, options: dict | None = None, keep_alive: int | str | None = None,
+                num_ctx: int = 8192, options: dict | None = None, keep_alive: int | str | None = None,
                 think: bool | None = None, stream: Stream = stream_ndjson) -> Iterator[dict]:
     """Ход разговора своей моделью в Ollama (/api/chat, ответ потоком).
 

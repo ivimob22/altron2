@@ -18,6 +18,7 @@ import datetime as dt
 import json
 import logging
 import os
+import re
 import threading
 import time
 import traceback
@@ -75,6 +76,7 @@ class Brain:
         self._stops: set[str] = set()  # разговоры, в которых хозяин нажал «Стоп»
         self._probe_cache: dict[tuple[str, str], tuple[float, dict]] = {}
         self._fit_cache: dict[tuple[str, str, int], tuple[float, hardware.Fit]] = {}
+        self._ctx_warned: set[tuple[str, int]] = set()  # о малом num_ctx говорим один раз на модель и окно
         # Что сейчас со своей моделью: idle, checking, loading, ready, missing, offline, error (для окна).
         self.ollama_state: dict[str, str] = {"state": "idle", "message": ""}
         self.confirmations = Confirmations(bus)  # «Разрешить?» в окне Альтрона для опасных действий
@@ -409,15 +411,23 @@ class Brain:
             except Exception:  # noqa: BLE001 — не вышло — продолжаем с полной историей
                 pass
 
+        # «Запомни …» — в долгую память сразу, кто бы ни отвечал: не зависит от того, вызовет ли модель remember.
+        saved: dict | None = None
+        fact = remember_request(text)
+        if fact:
+            fid, _ = self.store.add_fact(fact)
+            saved = {"id": fid, "text": fact}
+
         # Важные факты — всегда; остальные — найденные по словам просьбы.
         important = self.store.important_facts(limit=5)
-        seen = {m["id"] for m in important}
-        memories = important + [m for m in self.store.search_facts(text, limit=MEMORIES_IN_CONTEXT)
-                                if m["id"] not in seen][:MEMORIES_IN_CONTEXT]
+        seen = {m["id"] for m in important} | ({saved["id"]} if saved else set())
+        memories = [m for m in important if not saved or m["id"] != saved["id"]]
+        memories += [m for m in self.store.search_facts(text, limit=MEMORIES_IN_CONTEXT)
+                     if m["id"] not in seen][:MEMORIES_IN_CONTEXT]
         self.store.mark_used([m["id"] for m in memories])
         profile = self.store.profile()
         ctx_text = context_block(now=now_local(), channel=channel, profile=profile,
-                                 memories=memories, summary=summary if not history else "")
+                                 memories=memories, summary=summary if not history else "", saved=saved)
         # История Claude дописывается всегда, кто бы ни ответил: так разговор продолжится с любым мозгом.
         history.append({"role": "user", "content": [{"type": "text", "text": ctx_text},
                                                     {"type": "text", "text": text}]})
@@ -436,6 +446,9 @@ class Brain:
         answered_by: str | None = None
         stopped = False
 
+        if saved:
+            used.append(BY_NAME["remember"].label)
+            yield {"type": "tool", "name": "remember", "label": BY_NAME["remember"].label}
         if note:
             yield {"type": "tool", "name": "brain", "label": note}
         if not brains:
@@ -451,7 +464,7 @@ class Brain:
                 steps = self._claude_turn(cid, history, tctx)
             else:
                 ctx_full = context_block(now=now_local(), channel=channel, profile=profile,
-                                         memories=memories, summary=summary)
+                                         memories=memories, summary=summary, saved=saved)
                 steps = self._other_turn(brain, earlier, f"{ctx_full}\n\n{text}", tctx)
             try:
                 for ev in steps:
@@ -496,10 +509,11 @@ class Brain:
         yield {"type": "done", "text": answer, **({"brain": answered_by} if answered_by else {})}
 
     # ---------- Gemini, Grok и Ollama ----------
-    def _ollama_budget(self, s: providers.OllamaSettings) -> int:
-        """Сколько символов истории передать своей модели. Если прошлый ответ показал, что подсказка
+    def _ollama_budget(self, s: providers.OllamaSettings, fixed_tokens: int | None = None) -> int:
+        """Сколько символов истории передать своей модели. fixed_tokens — оценка подсказки, инструментов
+        и нового сообщения (providers.fixed_prompt_tokens). Если прошлый ответ показал, что подсказка
         почти заняла весь num_ctx (Ollama тогда молча обрезает начало), история урезается сильнее."""
-        budget = s.history_chars()
+        budget = s.history_chars(fixed_tokens=fixed_tokens)
         last = monitor.METRICS.last_generation(s.model)
         if last and last.prompt_tokens and last.num_ctx == s.num_ctx:
             predict = s.options()["num_predict"]
@@ -514,8 +528,17 @@ class Brain:
         settings = self.ollama_settings() if brain == "ollama" else None
         if settings:
             # У своей модели «память» короче: берём столько последних сообщений, сколько влезет
-            # в num_ctx вместе с подсказкой, инструментами и местом под ответ.
-            recent = trim_history(recent, self._ollama_budget(settings))
+            # в num_ctx вместе с подсказкой, инструментами, новым сообщением и местом под ответ.
+            fixed = providers.fixed_prompt_tokens(SYSTEM_PROMPT + providers.web_note(tctx.cfg), message)
+            room = settings.room_tokens(fixed_tokens=fixed)
+            warn = (settings.model, settings.num_ctx)
+            if room < providers.TIGHT_ROOM_TOKENS and warn not in self._ctx_warned:
+                self._ctx_warned.add(warn)
+                yield {"type": "tool", "name": "notice",
+                       "label": f"Окно модели мало (num_ctx {settings.num_ctx}): подсказка и инструменты занимают его "
+                                "почти целиком, и я буду забывать начало разговора. Поставь num_ctx 8192 "
+                                "в ⚙️ → Ollama → «Параметры модели»"}
+            recent = trim_history(recent, self._ollama_budget(settings, fixed))
         for m in recent:
             role = "user" if m.get("role") == "user" else "assistant"
             text = (m.get("text") or "").strip()
@@ -712,6 +735,29 @@ def describe_due(rem: dict) -> str:
     except (KeyError, ValueError):
         when = ""
     return f"⏰ Напоминание{(' (' + when + ')') if when else ''}: {rem['text']}"
+
+
+_REMEMBER = re.compile(
+    r"^\W*(?:альтрон\W+)?(?:пожалуйста\W+)?запомни(?:те)?(?:\W+пожалуйста)?[\s,:—–-]+"
+    r"(?:(?:то|вот)?,?\s*что\s+)?(?P<fact>.+)$", re.IGNORECASE | re.DOTALL)
+# Пароли, карты, документы и коды не сохраняются (так же велит SYSTEM_PROMPT): решать и объяснять — модели.
+_SECRET = re.compile(r"парол|пин-?код|\bpin\b|cvv|cvc|карт[аыуе]\b|паспорт|снилс|\bинн\b|код\w* доступ|"
+                     r"токен|api[- ]?key|ключ\w* (?:api|от)|сид-?фраз|seed", re.IGNORECASE)
+_PRONOUN_ONLY = {"это", "это всё", "это все", "его", "её", "ее", "их", "так", "вот это", "всё это", "все это"}
+
+
+def remember_request(text: str) -> str | None:
+    """«Запомни, что …» → факт для долгой памяти, который сохраняется сразу, не дожидаясь модели:
+    маленькие модели часто отвечают «запомнил», так и не вызвав remember. None — не просьба запомнить,
+    просьба без самого факта («запомни это» — что именно, решает модель по разговору) или в ней секрет."""
+    m = _REMEMBER.match(text.strip())
+    if not m:
+        return None
+    fact = " ".join(m.group("fact").split()).strip(" .!")
+    if (len(fact) < 6 or fact.endswith("?") or fact.lower() in _PRONOUN_ONLY or _SECRET.search(fact)
+            or re.search(r"\d(?:[\s-]?\d){11,}", fact)):  # 12+ цифр подряд — похоже на номер карты или документа
+        return None
+    return f"Хозяин просил запомнить: {fact}"
 
 
 def trim_history(messages: list[dict], budget: int, *, keep_whole: int = KEEP_WHOLE,

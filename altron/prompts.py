@@ -58,7 +58,7 @@ CHANNELS = {
 
 
 def context_block(*, now: dt.datetime, channel: str, profile: dict[str, str],
-                  memories: list[dict], summary: str = "") -> str:
+                  memories: list[dict], summary: str = "", saved: dict | None = None) -> str:
     tz = now.astimezone().strftime("UTC%z")
     tz = f"{tz[:-2]}:{tz[-2:]}" if len(tz) > 5 else tz
     lines = [
@@ -74,6 +74,9 @@ def context_block(*, now: dt.datetime, channel: str, profile: dict[str, str],
     if memories:
         lines.append("Из долгой памяти (может пригодиться, а может и нет):")
         lines += [f"- #{m['id']}: {m['text']}" for m in memories]
+    if saved:
+        lines.append(f"По просьбе хозяина уже сохранено в долгую память: #{saved['id']}: {saved['text']}. "
+                     "Повторно через remember не сохраняй — коротко подтверди, что запомнил.")
     if summary:
         lines.append("Краткое содержание предыдущей части этого разговора:")
         lines.append(summary)

@@ -178,8 +178,9 @@ def recommend(gpu_list: list[hardware.Gpu], mem: hardware.Memory | None) -> dict
                "why": "видеокарта от 12 ГБ: 4B для FAST и 9B для SMART помещаются целиком"}
     elif vram >= 7.5 * hardware.GiB:
         rec = {"model": OLLAMA_RECOMMENDED, "smart_model": OLLAMA_SMART_RECOMMENDED if ram >= 15 * hardware.GiB else "",
-               "num_ctx": 4096,
-               "why": "видеокарта 8 ГБ: 4B целиком в видеокарте; 9B для SMART — по желанию, часть пойдёт на процессор"}
+               "num_ctx": 8192,
+               "why": "видеокарта 8 ГБ: 4B целиком в видеокарте даже с окном 8192 (иначе подсказка и инструменты "
+                      "оставляют разговору слишком мало места); 9B для SMART — по желанию, часть пойдёт на процессор"}
     elif vram >= 5.5 * hardware.GiB:
         rec = {"model": OLLAMA_RECOMMENDED, "smart_model": "", "num_ctx": 4096,
                "why": "видеокарта 6 ГБ: 4B помещается, модель побольше — нет"}

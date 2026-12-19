@@ -7,8 +7,10 @@ import urllib.error
 import pytest
 from fastapi.testclient import TestClient
 
-from altron.brain import Brain
+from altron.brain import Brain, remember_request
 from altron.events import EventBus
+from altron import providers
+from altron.prompts import SYSTEM_PROMPT
 from altron.providers import HttpError, ProviderError, ThinkFilter, ollama_base
 from altron.server import create_app
 
@@ -85,7 +87,7 @@ def test_ollama_streams_answer_and_uses_tools(ollama_brain, store):
         call("remember", {"fact": "Хозяин любит чай"}),
         say("<think>надо ответить коротко</think>", "Запомнил: ", "ты любишь чай."),
     ])
-    evs = list(brain.run(None, "Запомни, что я люблю чай", "web"))
+    evs = list(brain.run(None, "Я люблю чай, сохрани это себе", "web"))  # без «запомни»: сохраняет модель
     assert [e["text"] for e in evs if e["type"] == "text"] == ["Запомнил: ", "ты любишь чай."]  # по кусочкам
     assert [e["label"] for e in evs if e["type"] == "tool"] == ["Запоминаю"]
     assert evs[-1] == {"type": "done", "text": "Запомнил: ты любишь чай.", "brain": "ollama"}
@@ -96,7 +98,7 @@ def test_ollama_streams_answer_and_uses_tools(ollama_brain, store):
     body = first["body"]
     assert body["model"] == "altron" and body["stream"] is True
     # FAST по умолчанию: настройки под RTX 4060, размышления выключены (модель и Ollama их понимают)
-    assert body["options"] == {"num_ctx": 4096, "num_predict": 400, "temperature": 0.3}
+    assert body["options"] == {"num_ctx": 8192, "num_predict": 400, "temperature": 0.3}
     assert body["keep_alive"] == "10m" and body["think"] is False
     assert body["messages"][0]["role"] == "system" and "поиска в интернете" in body["messages"][0]["content"]
     assert body["messages"][1]["content"].startswith("<context>")
@@ -204,11 +206,11 @@ def thinks(*pieces):
 def test_settings_have_defaults_for_rtx_4060_and_window_wins(cfg, store):
     brain = Brain(cfg, store, EventBus(), http=FakeHttp([]), stream=FakeStream([]))
     s = brain.ollama_settings()
-    assert (s.mode, s.num_ctx, s.num_predict, s.temperature, s.keep_alive, s.top_p) == ("fast", 4096, 400, 0.3, "10m", None)
-    assert s.options() == {"num_ctx": 4096, "num_predict": 400, "temperature": 0.3}
+    assert (s.mode, s.num_ctx, s.num_predict, s.temperature, s.keep_alive, s.top_p) == ("fast", 8192, 400, 0.3, "10m", None)
+    assert s.options() == {"num_ctx": 8192, "num_predict": 400, "temperature": 0.3}
     cfg.data["ollama_temperature"] = 0           # ноль из config.yaml — тоже значение, а не «пусто»
     cfg.data["ollama_num_ctx"] = "много"         # ошибка в config.yaml не ломает Альтрона
-    assert brain.ollama_settings().temperature == 0 and brain.ollama_settings().num_ctx == 4096
+    assert brain.ollama_settings().temperature == 0 and brain.ollama_settings().num_ctx == 8192
     s = brain.set_ollama_params(mode="smart", num_ctx="8192", temperature="0,5", top_p="0.9", keep_alive="1h")
     assert (s.mode, s.num_ctx, s.temperature, s.top_p, s.keep_alive) == ("smart", 8192, 0.5, 0.9, "1h")
     assert s.options() == {"num_ctx": 8192, "num_predict": 2048, "temperature": 0.5, "top_p": 0.9}
@@ -236,7 +238,7 @@ def test_keep_alive_and_think_rules():
     assert think_param("0.30.2", None, True) is None                  # Ollama не сказала, что умеет модель
     assert think_param(None, caps, True) is None
     # чем больше контекст и короче ответ, тем больше прошлого разговора видит модель
-    assert OllamaSettings(num_ctx=8192).history_chars() > OllamaSettings().history_chars() >= 1200
+    assert OllamaSettings(num_ctx=16384).history_chars() > OllamaSettings().history_chars() > OllamaSettings(num_ctx=4096).history_chars() >= 1200
 
 
 def test_smart_mode_thinks_and_shows_it(ollama_brain, store):
@@ -338,7 +340,7 @@ def test_prepare_checks_model_and_loads_it_without_downloading(cfg, store):
     assert [c["url"].rsplit("/", 1)[1] for c in http.calls] == ["tags", "generate", "ps"]
     # num_ctx тот же, что в разговоре: иначе Ollama перезагрузит модель на первом вопросе
     assert http.calls[1]["body"] == {"model": "altron", "keep_alive": "10m", "stream": False,
-                                     "options": {"num_ctx": 4096}}
+                                     "options": {"num_ctx": 8192}}
     assert brain.ollama_state == {"state": "ready", "message": "altron загружена в память (100% в видеокарте)"}
     assert [q.get_nowait()["state"] for _ in range(3)] == ["checking", "loading", "ready"]
 
@@ -401,3 +403,65 @@ def test_stop_cuts_ollama_answer_and_keeps_partial_text(ollama_brain, store):
     assert chat["display"][-1]["text"] == "Раз. Два." and "Остановлено" in chat["display"][-1]["tools"]
     assert "остановил" in chat["api_messages"][-1]["content"][0]["text"]
     assert not brain._stops                                       # отметка «Стоп» не переходит на следующий ход
+
+
+# ---------- память своей модели ----------
+@pytest.mark.parametrize("text,fact", [
+    ("Запомни, что я люблю кофе без сахара", "Хозяин просил запомнить: я люблю кофе без сахара"),
+    ("Альтрон, запомни: мою собаку зовут Рекс", "Хозяин просил запомнить: мою собаку зовут Рекс"),
+    ("запомни, пожалуйста, что у мамы день рождения 5 мая.", "Хозяин просил запомнить: у мамы день рождения 5 мая"),
+    ("запомни это", None),                               # что именно — решает модель по разговору
+    ("Запомнил?", None),
+    ("Запомни, как меня зовут?", None),
+    ("не запоминай это", None),
+    ("Запомни мой пароль qwerty123", None),              # секреты не сохраняются никогда
+    ("запомни номер 4276 1234 5678 9012", None),
+    ("Как меня зовут?", None),
+])
+def test_remember_request(text, fact):
+    assert remember_request(text) == fact
+
+
+def test_remember_is_saved_even_if_the_model_does_not_call_the_tool(ollama_brain, store):
+    brain, stream = ollama_brain([say("Запомнил!")])     # маленькая модель ответила, но remember не вызвала
+    evs = list(brain.run(None, "Запомни, что мою собаку зовут Рекс", "web"))
+    assert texts(evs) == "Запомнил!"
+    assert [e["label"] for e in evs if e["type"] == "tool"] == ["Запоминаю"]
+    assert [f["text"] for f in store.list_facts()] == ["Хозяин просил запомнить: мою собаку зовут Рекс"]
+    sent = stream.calls[0]["body"]["messages"][-1]["content"]
+    assert "уже сохранено в долгую память: #1" in sent and "Повторно через remember не сохраняй" in sent
+
+    brain2, stream2 = ollama_brain([say("Рекс.")])        # новый разговор: факт находится по словам вопроса
+    list(brain2.run(None, "Как зовут мою собаку?", "web"))
+    assert "#1: Хозяин просил запомнить: мою собаку зовут Рекс" in stream2.calls[0]["body"]["messages"][-1]["content"]
+
+
+def test_history_budget_counts_the_real_prompt_and_warns_about_small_window(ollama_brain, store):
+    cid = store.create_chat("t")
+    store.save_chat(cid, display=[m for i in range(30) for m in (
+        {"role": "user", "text": f"вопрос {i} " + "слово " * 40}, {"role": "assistant", "text": f"ответ {i} " + "текст " * 80})])
+
+    def history_sent(num_ctx):
+        brain, stream = ollama_brain([say("ок")])
+        brain.set_ollama_params(num_ctx=num_ctx)
+        store.save_chat(cid, display=store.get_chat(cid)["display"][:60])  # каждый раз та же история
+        evs = list(brain.run(cid, "ещё", "web"))
+        notices = [e["label"] for e in evs if e["type"] == "tool" and e["name"] == "notice"]
+        msgs = stream.calls[0]["body"]["messages"]
+        return sum(len(m["content"]) for m in msgs[1:-1]), notices, brain
+
+    small, notices, brain = history_sent(4096)
+    assert len(notices) == 1 and "num_ctx 4096" in notices[0] and "8192" in notices[0]
+    big, notices_big, _ = history_sent(8192)
+    assert not notices_big and big > 3 * small
+    # подсказка, инструменты и сообщение вместе с местом под ответ не выходят за окно
+    s = brain.ollama_settings()
+    fixed = providers.fixed_prompt_tokens(SYSTEM_PROMPT + providers.web_note(brain.cfg), "ещё")
+    assert fixed > 3000                                   # прежняя оценка 2800 была занижена
+    assert providers.estimate_tokens("x" * big) + fixed + s.num_predict <= s.num_ctx
+    # о малом окне говорим один раз, а не в каждом ответе
+    brain.store.save_chat(cid, display=store.get_chat(cid)["display"][:60])
+    stream = FakeStream([say("ок")])
+    brain._stream = stream
+    evs = list(brain.run(cid, "и ещё", "web"))
+    assert not [e for e in evs if e["type"] == "tool" and e["name"] == "notice"]

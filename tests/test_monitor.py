@@ -41,7 +41,7 @@ def test_generation_speed_is_recorded(brain):
     evs = list(b.run(None, "Привет", "web"))
     assert evs[-1]["type"] == "done"
     g = monitor.METRICS.last_generation("altron")
-    assert (g.load_ms, g.prompt_tokens, g.tokens, g.tokens_per_s, g.num_ctx) == (12.0, 900, 120, 60.0, 4096)
+    assert (g.load_ms, g.prompt_tokens, g.tokens, g.tokens_per_s, g.num_ctx) == (12.0, 900, 120, 60.0, 8192)
     assert g.ttft_ms is not None and g.ttft_ms >= 0
     summary = monitor.METRICS.summary()
     assert summary["avg_tokens_per_s"] == 60.0 and summary["last"]["model"] == "altron"
@@ -86,7 +86,7 @@ def test_history_drops_errors_and_shortens_old_answers():
 
 
 def test_history_shrinks_when_prompt_nearly_filled_context(brain, store):
-    b, stream = brain([[piece("ok"), final(prompt_tokens=3600)], [piece("ok"), final()]])
+    b, stream = brain([[piece("ok"), final(prompt_tokens=7400)], [piece("ok"), final()]])
     long = "ответ " * 400
     cid = store.create_chat("t")
     store.save_chat(cid, display=[m for i in range(6) for m in (
@@ -137,4 +137,4 @@ def test_recommendation_for_this_pc(vram, ram, model, smart):
     gpus = [hardware.Gpu("GPU", vram * GiB, 0, vram * GiB)] if vram else []
     rec = monitor.recommend(gpus, hardware.Memory(ram * GiB, ram * GiB))
     assert (rec["model"], rec["smart_model"]) == (model, smart)
-    assert rec["num_ctx"] == 4096 and "9B" in rec["why"] if vram == 8 and ram == 16 else True
+    assert rec["num_ctx"] == 8192 and "9B" in rec["why"] if vram == 8 and ram == 16 else True
