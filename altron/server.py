@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import __version__, autostart, hardware, monitor, providers, websearch
+from . import __version__, apps, autostart, hardware, monitor, providers, websearch
 from . import tray as tray_mod
 from . import voice as voice_mod
 from .brain import SPEEDS, Brain
@@ -79,6 +79,10 @@ class ModelIn(BaseModel):
     model: str = Field(min_length=1, max_length=40)
 
 
+class PiperVoiceIn(BaseModel):
+    voice: str = Field(min_length=1, max_length=80)
+
+
 class KeyIn(BaseModel):
     key: str = Field(min_length=1, max_length=500)
     provider: str = "claude"
@@ -136,7 +140,8 @@ def _hostname(host_header: str) -> str:
 
 def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAPI:
     app = FastAPI(title="Jarvis", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
-    voice = voice_mod.Voice(cfg, store)
+    # Whisper подсказывается названиями уже найденных программ (новый поиск ради этого не запускается).
+    voice = voice_mod.Voice(cfg, store, app_names=lambda: [a.name for a in apps.cached_apps()])
     app.state.voice = voice
 
     @app.middleware("http")
@@ -222,9 +227,11 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
     @app.post("/api/chat")
     def chat(body: ChatIn) -> StreamingResponse:
         channel = "voice" if body.voice else "web"
+        # Сказанное голосом: «клод код» → «Claude Code» по словарю из ⚙️ «Голос».
+        text = voice_mod.apply_fixes(body.text, voice.settings().fixes) if body.voice else body.text
 
         def stream() -> Iterator[str]:
-            for ev in brain.run(body.chat_id, body.text, channel):
+            for ev in brain.run(body.chat_id, text, channel):
                 yield _sse(ev)
 
         return StreamingResponse(stream(), media_type="text/event-stream",
@@ -668,6 +675,17 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
         """Скачать модель Whisper — только по нажатию кнопки (модели весят от 75 МБ до 3 ГБ)."""
         try:
             voice.download_whisper(body.model)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        except voice_mod.VoiceError as e:
+            raise HTTPException(409, str(e)) from None
+        return {"ok": True, "available": voice_mod.availability(cfg.data_dir)}
+
+    @app.post("/api/voice/piper/download")
+    def voice_piper_download(body: PiperVoiceIn) -> dict:
+        """Скачать русский голос Piper из списка — только по нажатию кнопки (≈63 МБ)."""
+        try:
+            voice.download_piper(body.voice)
         except ValueError as e:
             raise HTTPException(400, str(e)) from None
         except voice_mod.VoiceError as e:

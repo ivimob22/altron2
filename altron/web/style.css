@@ -256,6 +256,9 @@ dialog h3 { font-size: 14px; color: var(--muted); text-transform: uppercase; let
 .voice-row { display: grid; grid-template-columns: minmax(10rem, 14rem) 1fr; gap: .25rem .75rem; align-items: center; }
 .voice-row small { grid-column: 2; }
 .voice-row input[type="range"] { width: 100%; }
+.voice-text { width: 100%; box-sizing: border-box; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font: inherit; resize: vertical; }
+.voice-text:focus { outline: none; border-color: var(--accent); }
+.voice-downloads { display: flex; flex-wrap: wrap; gap: .4rem; margin: .25rem 0; }
 .voice-box .warn { color: #ffcf5c; }
 .voice-box .btn { justify-self: start; }
 @media (max-width: 560px) { .voice-row { grid-template-columns: 1fr; } .voice-row small { grid-column: 1; } }

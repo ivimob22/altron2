@@ -38,7 +38,7 @@
     pendingFollow: false,
     voice: { wake_words: ["джарвис"], follow_up_seconds: 8, lang: "ru-RU" },
     // Голос на этом компьютере: движки распознавания и озвучки (⚙️ «Голос»)
-    engines: { stt_engine: "browser", tts_engine: "browser", piper_voice: "", browser_voice: "", rate: 1, volume: 1,
+    engines: { stt_engine: "browser", tts_engine: "browser", piper_voice: "", browser_voice: "", rate: 1, pitch: 1, volume: 1,
                stream_sentences: true, vad_silence_ms: 900, vad_threshold: 0.015 },
     // Своё окно Джарвиса (pywebview) — не браузер: ссылки, масштаб и голос там работают чуть иначе.
     desktop: !!window.pywebview,
@@ -403,6 +403,7 @@
     u.lang = state.voice.lang || "ru-RU";
     if (ruVoice) u.voice = ruVoice;
     u.rate = 1.05 * (state.engines.rate || 1);
+    u.pitch = state.engines.pitch || 1;
     u.volume = state.engines.volume ?? 1;
     u.onboundary = () => core.kick(0.4);       // каждое слово — вспышка ядра
     u.onstart = speechStarted;
@@ -434,6 +435,10 @@
     const url = URL.createObjectURL(blob);
     const audio = new Audio(url);
     audio.volume = state.engines.volume ?? 1;
+    // Высота голоса: сервер растянул фразу в pitch раз, здесь она играет в pitch раз быстрее без
+    // сохранения высоты — длительность та же, голос ниже или выше.
+    const pitch = state.engines.pitch || 1;
+    if (pitch !== 1) { audio.preservesPitch = false; audio.webkitPreservesPitch = false; audio.playbackRate = pitch; }
     piper.playing = audio;
     const kick = setInterval(() => core.kick(0.25), 250);
     const next = () => {
@@ -954,20 +959,59 @@
     if (!av.piper.installed) note(`Piper — по желанию (ставится отдельно, с вашего согласия): ${av.piper.install}.`);
     if (s.tts_engine === "piper") {
       const voices = av.piper.voices;
-      row("Голос Piper", select("piper_voice", [["", voices.length ? "— выберите —" : "— нет голосов —"], ...voices.map((v) => [v, v.replace(/\.onnx$/, "")])], s.piper_voice));
-      note(`Голоса Piper (.onnx вместе с .onnx.json) положите в ${av.piper.folder}.`);
+      const about = Object.fromEntries((av.piper.catalog || []).map((c) => [c.name + ".onnx", c.about]));
+      row("Голос Piper", select("piper_voice", [["", voices.length ? "— выберите —" : "— нет голосов —"],
+        ...voices.map((v) => [v, about[v] ? `${about[v]} (${v.replace(/\.onnx$/, "")})` : v.replace(/\.onnx$/, "")])], s.piper_voice));
+      // Русские голоса Piper — кнопкой, с согласия: каждый ≈63 МБ с huggingface.co.
+      const missing = (av.piper.catalog || []).filter((c) => !voices.includes(c.name + ".onnx"));
+      if (missing.length) {
+        const wrap = document.createElement("div"); wrap.className = "voice-downloads";
+        for (const c of missing) {
+          const b = document.createElement("button"); b.type = "button"; b.className = "btn";
+          b.textContent = `⬇ ${c.about} (${c.mb} МБ)`;
+          b.addEventListener("click", async () => {
+            if (!confirm(`Скачать голос Piper «${c.about}» (≈${c.mb} МБ) с huggingface.co?`)) return;
+            b.disabled = true; b.textContent = "Скачиваю…";
+            try {
+              await postJSON("/api/voice/piper/download", { voice: c.name });
+              if (!s.piper_voice) await postJSON("/api/voice/settings", { piper_voice: c.name + ".onnx" });
+              toast("Голос скачан."); loadVoice();
+            } catch (e) { toast("Не скачался: " + e.message); b.disabled = false; b.textContent = `⬇ Повторить: ${c.about}`; }
+          });
+          wrap.append(b);
+        }
+        box.append(wrap);
+      }
+      note(`Свои голоса Piper (.onnx вместе с .onnx.json) можно положить в ${av.piper.folder}.`);
     } else if ("speechSynthesis" in window) {
-      const vs = speechSynthesis.getVoices();
+      const lang = (state.voice.lang || "ru-RU").slice(0, 2).toLowerCase();
+      const vs = speechSynthesis.getVoices().slice().sort((a, b) =>
+        (b.lang.toLowerCase().startsWith(lang) - a.lang.toLowerCase().startsWith(lang)) || a.name.localeCompare(b.name));
       row("Голос браузера", select("browser_voice", [["", "Лучший русский"], ...vs.map((v) => [v.name, `${v.name} (${v.lang})`])], s.browser_voice));
+      note("Голосов мало? В Windows: Параметры → Время и язык → Речь → «Добавить голоса» → русский. " +
+           "Живее всего звучат голоса Piper на этом компьютере (выберите «Озвучка: Piper»).");
     }
     const range = (name, min, max, step, value) => {
       const el = document.createElement("input"); el.type = "range"; el.min = min; el.max = max; el.step = step; el.value = value; el.dataset.name = name; return el;
     };
     row("Скорость речи", range("rate", 0.5, 2, 0.05, s.rate), `${s.rate}×`);
+    row("Высота голоса", range("pitch", 0.5, 1.5, 0.05, s.pitch ?? 1),
+        `${s.pitch ?? 1}× — меньше 1 ниже и глуше, больше 1 выше`);
     row("Громкость", range("volume", 0, 1, 0.05, s.volume), `${Math.round(s.volume * 100)}%`);
     if (s.stt_engine !== "browser") row("Пауза — конец фразы, мс", range("vad_silence_ms", 300, 3000, 100, s.vad_silence_ms), `${s.vad_silence_ms} мс`);
     const stream = document.createElement("input"); stream.type = "checkbox"; stream.checked = s.stream_sentences; stream.dataset.name = "stream_sentences";
     row("Говорить по предложениям, пока ответ печатается", stream);
+
+    // Английские слова в русской речи: распознавание пишет «клод код» — словарь превращает в «Claude Code».
+    const fixes = document.createElement("textarea"); fixes.dataset.name = "fixes"; fixes.rows = 6; fixes.value = s.fixes || "";
+    fixes.className = "voice-text"; fixes.spellcheck = false;
+    row("Словарь: что слышится = что имелось в виду", fixes,
+        "По строке на замену, например «дискорд = Discord». Работает для всего, что сказано голосом.");
+    if (s.stt_engine === "whisper") {
+      const hot = document.createElement("input"); hot.type = "text"; hot.dataset.name = "hotwords"; hot.value = s.hotwords || "";
+      hot.placeholder = "Claude Code, Discord, Python"; hot.className = "voice-text";
+      row("Подсказать Whisper слова", hot, "Через запятую: имена, названия, термины — Whisper будет писать их правильно.");
+    }
 
     const test = document.createElement("button"); test.type = "button"; test.className = "btn"; test.textContent = "🔊 Проверить голос";
     test.addEventListener("click", () => { const was = state.speakOn; state.speakOn = true; say("Привет! Я Джарвис. Так звучит мой голос."); state.speakOn = was; });

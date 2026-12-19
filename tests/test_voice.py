@@ -75,8 +75,9 @@ class FakeEngine:
         self.key, self.heard = key, []
         FakeEngine.made.append(self)
 
-    def transcribe(self, samples, lang):
+    def transcribe(self, samples, lang, prompt=""):
         self.heard.append((len(samples), lang))
+        self.prompts = getattr(self, "prompts", []) + [prompt]
         return "привет джарвис"
 
 
@@ -151,3 +152,99 @@ def test_speak_needs_piper_voice(client):
 def test_whisper_download_only_known_models(client):
     c, _ = client
     assert c.post("/api/voice/whisper/download", json={"model": "../evil"}).status_code == 400
+
+
+# ---------- английские слова в русской речи ----------
+def test_fixes_turn_spoken_english_into_spelling():
+    fixes = voice.DEFAULT_FIXES + "\nдискорд = Discord\n# заметка\n"
+    assert voice.apply_fixes("Открой клод код, пожалуйста", fixes) == "Открой Claude Code, пожалуйста"
+    assert voice.apply_fixes("Спроси КЛОД про погоду", fixes) == "Спроси Claude про погоду"     # «клод» отдельно
+    assert voice.apply_fixes("включи Дискорд и гитхаб", fixes) == "включи Discord и GitHub"
+    assert voice.apply_fixes("клодик и наклодил", fixes) == "клодик и наклодил"                 # только целые слова
+    assert voice.apply_fixes("клод код", "сломано") == "клод код"
+    with pytest.raises(ValueError, match="строка 2"):
+        voice._check("fixes", "клод = Claude\nбез знака")
+
+
+def test_whisper_prompt_lists_how_words_are_spelled():
+    s = voice.VoiceSettings(hotwords="Альфа-банк, Kubernetes", fixes="дискорд = Discord")
+    p = voice.whisper_prompt(s, ["Steam", "Блокнот (Notepad)", "Discord"])
+    assert p.startswith("Джарвис, открой Claude Code.")
+    assert "Альфа-банк" in p and "Kubernetes" in p and "Steam" in p
+    assert p.count("Discord") == 1 and "Блокнот" not in p
+    assert len(voice.whisper_prompt(s, [f"App{i}" for i in range(500)])) <= voice.MAX_PROMPT
+
+
+def test_whisper_gets_prompt_with_app_names(client, store):
+    c, app = client
+    app.state.voice._app_names = lambda: ["Claude Code", "Discord"]
+    c.post("/api/voice/settings", json={"stt_engine": "whisper", "whisper_model": "tiny", "hotwords": "Ollama"})
+    c.post("/api/voice/transcribe", content=tone(0.2))
+    prompt = FakeEngine.made[0].prompts[0]
+    assert "Discord" in prompt and "Ollama" in prompt
+
+
+def test_voice_messages_use_the_dictionary(client, monkeypatch):
+    c, app = client
+    heard = []
+    import altron.brain as brain_mod
+    monkeypatch.setattr(brain_mod.Brain, "run", lambda self, chat_id, text, channel: heard.append((text, channel)) or iter(()))
+    c.post("/api/chat", json={"text": "открой клод код", "voice": True})
+    c.post("/api/chat", json={"text": "открой клод код"})
+    assert heard == [("открой Claude Code", "voice"), ("открой клод код", "web")]   # напечатанное не меняется
+
+
+# ---------- смена голоса ----------
+def test_pitch_stretches_piper_phrase(tmp_path, monkeypatch):
+    monkeypatch.setattr(voice, "piper_module", lambda: None)
+    model = tmp_path / "voice" / "piper" / "ru_RU-dmitri-medium.onnx"
+    model.parent.mkdir(parents=True)
+    model.write_bytes(b"onnx")
+    (tmp_path / "voice" / "piper" / ("piper.exe" if voice.sys.platform == "win32" else "piper")).write_bytes(b"")
+    calls = []
+
+    def run(cmd, input, capture_output, timeout):
+        calls.append(cmd)
+        open(cmd[cmd.index("--output_file") + 1], "wb").write(tone(0.1))
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+    voice.piper_synthesize("Привет", model, rate=1.0, data_dir=tmp_path, run=run, pitch=0.8)
+    assert calls[0][calls[0].index("--length_scale") + 1] == "0.8"     # окно проиграет в 0,8 раза медленнее — ниже
+    with pytest.raises(ValueError):
+        voice._check("pitch", 3)
+
+
+class FakeResponse:
+    def __init__(self, data):
+        self.data = data
+
+    def read(self, n=-1):
+        out, self.data = self.data[:n if n > 0 else None], self.data[n if n > 0 else len(self.data):]
+        return out
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_piper_voice_downloads_only_from_catalog(client, cfg):
+    c, app = client
+    urls = []
+
+    def opener(url, timeout):
+        urls.append(url)
+        return FakeResponse(b"{}" if url.split("?")[0].endswith(".json") else b"onnx")
+    app.state.voice.download_piper("ru_RU-dmitri-medium", opener=opener)
+    assert all(u.startswith("https://huggingface.co/rhasspy/piper-voices/") for u in urls) and len(urls) == 2
+    assert voice.piper_voices(cfg.data_dir) == ["ru_RU-dmitri-medium.onnx"]
+    assert not list((cfg.data_dir / "voice" / "piper").glob("*.part"))
+    assert c.post("/api/voice/piper/download", json={"voice": "../../evil"}).status_code == 400
+    catalog = c.get("/api/voice").json()["available"]["piper"]["catalog"]
+    assert {x["name"] for x in catalog} == set(voice.PIPER_CATALOG)
+
+    def broken(url, timeout):
+        raise OSError("нет сети")
+    with pytest.raises(voice.VoiceError, match="нет сети"):
+        app.state.voice.download_piper("ru_RU-irina-medium", opener=broken)
+    assert "ru_RU-irina-medium.onnx" not in voice.piper_voices(cfg.data_dir)

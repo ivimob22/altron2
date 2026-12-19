@@ -7,7 +7,14 @@
   sherpa  — sherpa-onnx: папка с моделью (transducer или whisper в ONNX) в data/voice/sherpa.
 Озвучка (TTS):
   browser — SpeechSynthesis браузера;
-  piper   — Piper: голос .onnx + .onnx.json в data/voice/piper.
+  piper   — Piper: голос .onnx + .onnx.json в data/voice/piper (русские голоса из PIPER_CATALOG
+            скачиваются кнопкой). Высота голоса (pitch) у Piper — растяжка фразы и ускоренное
+            проигрывание в окне без сохранения высоты: длительность та же, голос ниже или выше.
+
+Английские слова в русской речи: распознавание пишет их кириллицей («клод код»). Поэтому
+есть словарь замен (fixes, «что слышится = что имелось в виду») для всего, что сказано голосом,
+а Whisper получает подсказку (initial_prompt) с этими словами, своими словами хозяина (hotwords)
+и названиями программ на компьютере.
 
 Локальные движки — необязательные пакеты, а модели к ним весят от десятков мегабайт до гигабайтов:
 ничего не скачивается само. Whisper качается только кнопкой (download_whisper), модели sherpa-onnx
@@ -21,11 +28,13 @@ import io
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+import urllib.request
 import wave
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
@@ -45,6 +54,26 @@ WHISPER_MODELS = {
     "large-v3": (4.2, 2.5), "large-v3-turbo": (2.4, 1.5),
 }
 SETTING = "voice_engines"
+# Русские голоса Piper (rhasspy/piper-voices), качаются только кнопкой: имя → (папка, описание, МБ).
+PIPER_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/{path}/{name}{ext}?download=true"
+PIPER_CATALOG = {
+    "ru_RU-dmitri-medium": ("ru/ru_RU/dmitri/medium", "Дмитрий — мужской, спокойный", 63),
+    "ru_RU-denis-medium": ("ru/ru_RU/denis/medium", "Денис — мужской, бодрый", 63),
+    "ru_RU-ruslan-medium": ("ru/ru_RU/ruslan/medium", "Руслан — мужской, низкий", 63),
+    "ru_RU-irina-medium": ("ru/ru_RU/irina/medium", "Ирина — женский", 63),
+}
+# Как распознавание обычно записывает английские названия, сказанные по-русски. Хозяин правит список в ⚙️ «Голос».
+DEFAULT_FIXES = """клод код = Claude Code
+клауд код = Claude Code
+клод = Claude
+вс код = VS Code
+ви эс код = VS Code
+гитхаб = GitHub
+ютуб = YouTube
+чат гпт = ChatGPT
+джемини = Gemini
+оллама = Ollama"""
+MAX_PROMPT = 800   # подсказка Whisper — не больше ~224 токенов
 
 
 @dataclass
@@ -57,11 +86,14 @@ class VoiceSettings:
     piper_voice: str = ""             # имя файла .onnx в data/voice/piper
     browser_voice: str = ""           # имя голоса SpeechSynthesis (пусто — лучший русский)
     rate: float = 1.0                 # скорость речи 0.5…2
+    pitch: float = 1.0                # высота голоса 0.5…1.5 (ниже 1 — ниже голос)
     volume: float = 1.0               # громкость 0…1
     lang: str = "ru-RU"
     stream_sentences: bool = True     # говорить по предложениям, пока ответ печатается
     vad_silence_ms: int = 900         # сколько тишины считается концом фразы (локальные движки)
     vad_threshold: float = 0.015      # громкость, выше которой звук считается речью
+    fixes: str = DEFAULT_FIXES        # «что слышится = что имелось в виду», по строке на замену
+    hotwords: str = ""                # свои слова для Whisper через запятую: имена, названия, термины
 
     def public(self) -> dict:
         return asdict(self)
@@ -90,6 +122,16 @@ def _check(name: str, value: Any) -> Any:
         value = float(str(value).replace(",", "."))
         if not 0.5 <= value <= 2:
             raise ValueError("rate: от 0,5 до 2")
+    elif name == "pitch":
+        value = float(str(value).replace(",", "."))
+        if not 0.5 <= value <= 1.5:
+            raise ValueError("pitch: от 0,5 до 1,5")
+    elif name in ("fixes", "hotwords"):
+        value = str(value or "").replace("\r", "")
+        if len(value) > (4000 if name == "fixes" else 1000):
+            raise ValueError(f"{name}: слишком длинно")
+        if name == "fixes":
+            parse_fixes(value)
     elif name == "volume":
         value = float(str(value).replace(",", "."))
         if not 0 <= value <= 1:
@@ -145,6 +187,55 @@ def save_settings(store: Any, values: dict, cfg: Any = None) -> VoiceSettings:
     current = asdict(s)
     store.set_setting(SETTING, json.dumps(current, ensure_ascii=False))
     return s
+
+
+# ---------- английские слова в русской речи ----------
+def parse_fixes(text: str) -> list[tuple[str, str]]:
+    """«клод код = Claude Code» по строке → [(что слышится, что имелось в виду)], длинные первыми."""
+    out = []
+    for n, line in enumerate(text.splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        heard, sep, meant = (line.partition("=") if "=" in line else line.partition("→"))
+        heard, meant = " ".join(heard.split()), meant.strip()
+        if not sep or not heard or not meant:
+            raise ValueError(f"fixes: строка {n} — нужно «что слышится = что имелось в виду»")
+        out.append((heard, meant))
+    return sorted(out, key=lambda x: -len(x[0]))
+
+
+def apply_fixes(text: str, fixes: str) -> str:
+    """Заменить в сказанном слова из словаря целиком, без учёта регистра и разницы ё/е."""
+    try:
+        pairs = parse_fixes(fixes)
+    except ValueError:
+        return text
+    for heard, meant in pairs:
+        pattern = r"\s+".join(re.escape(w).replace("е", "[её]").replace("ё", "[её]") for w in heard.lower().split())
+        text = re.sub(rf"(?<!\w){pattern}(?!\w)", lambda _m, m=meant: m, text, flags=re.IGNORECASE)
+    return text
+
+
+def whisper_prompt(s: VoiceSettings, app_names: list[str] = ()) -> str:
+    """Подсказка Whisper: как пишутся слова, которые хозяин говорит. Сначала свои слова, потом словарь,
+    потом программы с латинскими названиями."""
+    words: list[str] = []
+    try:
+        meant = [m for _h, m in parse_fixes(s.fixes)]
+    except ValueError:
+        meant = []
+    for w in [*re.split(r"[,;\n]+", s.hotwords), *meant, *app_names]:
+        w = " ".join(w.split())
+        if w and w not in words and (w in s.hotwords or not re.search(r"[а-яё]", w, re.I)):
+            words.append(w)
+    head = "Джарвис, открой Claude Code. "
+    out = ""
+    for w in words:
+        if len(head) + len(out) + len(w) + 2 > MAX_PROMPT:
+            break
+        out += (", " if out else "") + w
+    return head + (out + "." if out else "")
 
 
 # ---------- что установлено ----------
@@ -226,6 +317,7 @@ def availability(data_dir: Path) -> dict:
                    "folder": str(voice_dir(data_dir) / "sherpa"), "install": hint["sherpa"]},
         "piper": {"installed": piper_module() is not None or piper_binary(data_dir) is not None,
                   "voices": piper_voices(data_dir), "folder": str(voice_dir(data_dir) / "piper"),
+                  "catalog": [{"name": n, "about": about, "mb": mb} for n, (_p, about, mb) in PIPER_CATALOG.items()],
                   "install": hint["piper"]},
     }
 
@@ -321,11 +413,13 @@ class WhisperEngine:
                 raise VoiceError(f"Модель Whisper «{model}» не скачана. Скачайте её в ⚙️ «Голос».") from None
             raise VoiceError(f"Whisper не запустился ({device}): {type(e).__name__}: {e}") from None
 
-    def transcribe(self, samples: list[float], lang: str) -> str:
+    def transcribe(self, samples: list[float], lang: str, prompt: str = "") -> str:
         import numpy as np  # noqa: PLC0415 — приходит вместе с faster-whisper
 
+        # initial_prompt подсказывает написание: «Claude Code», а не «клод код»
         segments, _ = self.model.transcribe(np.asarray(samples, dtype=np.float32), language=lang[:2] or None,
-                                            beam_size=1, vad_filter=False, condition_on_previous_text=False)
+                                            beam_size=1, vad_filter=False, condition_on_previous_text=False,
+                                            initial_prompt=prompt or None)
         return " ".join(seg.text.strip() for seg in segments).strip()
 
 
@@ -352,7 +446,7 @@ class SherpaEngine:
         else:
             raise VoiceError(f"Не понял, что за модель в {folder.name}: нужны encoder, decoder, joiner и tokens.txt.")
 
-    def transcribe(self, samples: list[float], lang: str) -> str:
+    def transcribe(self, samples: list[float], lang: str, prompt: str = "") -> str:
         stream = self.rec.create_stream()
         stream.accept_waveform(SAMPLE_RATE, samples)
         self.rec.decode_stream(stream)
@@ -360,11 +454,13 @@ class SherpaEngine:
 
 
 def piper_synthesize(text: str, voice_path: Path, rate: float = 1.0, data_dir: Path | None = None,
-                     run: Callable = subprocess.run) -> bytes:
-    """Озвучить текст голосом Piper → WAV. Пакет piper-tts, а если его нет — программа piper."""
+                     run: Callable = subprocess.run, pitch: float = 1.0) -> bytes:
+    """Озвучить текст голосом Piper → WAV. Пакет piper-tts, а если его нет — программа piper.
+    pitch: фраза растягивается во столько раз, а окно проигрывает её во столько же раз быстрее
+    без сохранения высоты — длительность прежняя, а голос ниже (pitch < 1) или выше."""
     if not voice_path.exists():
         raise VoiceError(f"Нет голоса Piper {voice_path.name}.")
-    length = round(1 / rate, 3)
+    length = round(pitch / rate, 3)
     module = piper_module()
     if module is not None:
         voice = _piper_voice(module, voice_path)
@@ -401,9 +497,11 @@ class Voice:
     """Движки голоса с ленивой загрузкой: модель грузится при первой фразе и остаётся в памяти."""
 
     def __init__(self, cfg: Any, store: Any, *, gpus: Callable[[], list] = lambda: hardware.gpus(),
-                 engine_factory: Callable[..., Any] | None = None):
+                 engine_factory: Callable[..., Any] | None = None,
+                 app_names: Callable[[], list[str]] = lambda: []):
         self.cfg, self.store = cfg, store
         self._gpus = gpus
+        self._app_names = app_names
         self._factory = engine_factory
         self._lock = threading.Lock()
         self._engine: tuple[tuple, Any] | None = None
@@ -442,7 +540,8 @@ class Voice:
                 self._engine = None
                 self._engine = self._make(s)
             engine = self._engine[1]
-            return engine.transcribe(samples, s.lang)
+            prompt = whisper_prompt(s, self._app_names()) if s.stt_engine == "whisper" else ""
+            return engine.transcribe(samples, s.lang, prompt)
 
     def _key(self, s: VoiceSettings) -> tuple:
         if s.stt_engine == "whisper":
@@ -461,7 +560,29 @@ class Voice:
         root = voice_dir(self.data_dir) / "piper"
         path = next((p for p in _piper_files(root) if p.name == s.piper_voice), root / s.piper_voice)
         with self._speak_lock:  # один голос Piper в памяти — фразы озвучиваются по очереди
-            return piper_synthesize(text, path, s.rate, self.data_dir)
+            return piper_synthesize(text, path, s.rate, self.data_dir, pitch=s.pitch)
+
+    def download_piper(self, name: str, opener: Callable = urllib.request.urlopen) -> None:
+        """Скачать голос Piper из PIPER_CATALOG — только по нажатию кнопки, с согласия человека."""
+        if name not in PIPER_CATALOG:
+            raise ValueError("Такого голоса нет в списке.")
+        if not self.download_lock.acquire(blocking=False):
+            raise VoiceError("Уже что-то скачивается.")
+        folder = voice_dir(self.data_dir) / "piper"
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            for ext in (".onnx.json", ".onnx"):        # .onnx последним: голос виден, только когда скачан целиком
+                url = PIPER_URL.format(path=PIPER_CATALOG[name][0], name=name, ext=ext)
+                part = folder / f"{name}{ext}.part"
+                with opener(url, timeout=60) as r, open(part, "wb") as f:
+                    shutil.copyfileobj(r, f, 1 << 20)
+                part.replace(folder / f"{name}{ext}")
+        except OSError as e:
+            for leftover in folder.glob(f"{name}*.part"):
+                leftover.unlink(missing_ok=True)
+            raise VoiceError(f"Не удалось скачать голос {name}: {e}") from None
+        finally:
+            self.download_lock.release()
 
     def download_whisper(self, model: str) -> None:
         """Скачать модель Whisper — только по нажатию кнопки, с согласия человека."""

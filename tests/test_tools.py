@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import datetime as dt
 
+import pytest
+
 from altron.events import EventBus
 from altron.scheduler import ReminderLoop
 from altron.storage import now_local
@@ -121,9 +123,46 @@ def test_find_app_by_name():
     assert find(CATALOG, "telegram")[0].name == "Telegram Desktop"
     assert find(CATALOG, "БЛОКНОТ")[0].target == "notepad.exe"
     app, similar = find(CATALOG, "word")
-    assert app is None and {a.name for a in similar} == {"Microsoft Word", "WordPad"}
+    assert app.name == "Microsoft Word" and [a.name for a in similar] == ["Microsoft Word", "WordPad"]
     assert find(CATALOG, "wordpad")[0].name == "WordPad"
     assert find(CATALOG, "photoshop") == (None, [])
+
+
+SPOKEN = [App(n, n, "appid") for n in (
+    "Claude", "Claude Code", "Telegram Desktop", "Google Chrome", "Discord", "Steam", "Spotify", "Microsoft Word",
+    "WordPad", "Visual Studio Code", "Adobe Photoshop 2024", "WhatsApp", "Minecraft Launcher", "Python 3.12 (64-bit)",
+    "Notepad++", "Блокнот (Notepad)", "Yandex", "Яндекс Музыка", "Counter-Strike 2")]
+
+
+@pytest.mark.parametrize("heard, name", [
+    ("клод код", "Claude Code"), ("клауд код", "Claude Code"), ("cloud code", "Claude Code"), ("клод", "Claude"),
+    ("телеграм", "Telegram Desktop"), ("хром", "Google Chrome"), ("дискорд", "Discord"), ("стим", "Steam"),
+    ("спотифай", "Spotify"), ("ворд", "Microsoft Word"), ("вс код", "Visual Studio Code"), ("фотошоп", "Adobe Photoshop 2024"),
+    ("ватсап", "WhatsApp"), ("майнкрафт", "Minecraft Launcher"), ("питон", "Python 3.12 (64-bit)"),
+    ("нотепад плюс плюс", "Notepad++"), ("notepad", "Блокнот (Notepad)"), ("яндекс", "Yandex"), ("кс", "Counter-Strike 2"),
+])
+def test_find_app_by_sound(heard, name):
+    """Русская речь пишет английские названия кириллицей — программа всё равно находится."""
+    app, similar = find(SPOKEN, heard)
+    assert app is not None and app.name == name, (heard, [a.name for a in similar])
+
+
+def test_unsure_match_offers_choices_best_first():
+    app, similar = find([App("Яндекс Браузер", "yb", "appid"), App("Яндекс Музыка", "ym", "appid"),
+                         App("Steam", "steam", "appid")], "яндекс")
+    assert app is None and {a.name for a in similar} == {"Яндекс Браузер", "Яндекс Музыка"}
+    assert find(SPOKEN, "фортнайт") == (None, [])
+
+
+def test_console_apps_are_found_only_from_known_list(tmp_path, monkeypatch):
+    from altron import apps as apps_mod
+    exe = tmp_path / "claude.exe"
+    exe.write_bytes(b"")
+    found = apps_mod.console_apps(which=lambda cmd: str(exe) if cmd == "claude" else None)
+    assert found == [App("Claude Code", str(exe), "console")]
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "nobody"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "nobody"))
+    assert apps_mod.console_apps(which=lambda cmd: None) == []
 
 
 def test_open_app_and_list_apps(cfg, store):
@@ -131,8 +170,12 @@ def test_open_app_and_list_apps(cfg, store):
     c = apps_ctx(cfg, store, launched)
     out, err = run_tool(c, "open_app", {"name": "Telegram"})
     assert not err and out == "Открыл Telegram Desktop" and launched == [CATALOG[0]]
-    out, err = run_tool(c, "open_app", {"name": "word"})
-    assert err and "Microsoft Word" in out and "WordPad" in out and len(launched) == 1
+    out, err = run_tool(c, "open_app", {"name": "ворд"})                       # сказано по-русски
+    assert not err and out == "Открыл Microsoft Word" and launched[-1] == CATALOG[2]
+    two = ctx(cfg, store, list_apps=lambda: [App("Яндекс Браузер", "yb", "appid"), App("Яндекс Музыка", "ym", "appid")],
+              launch_app=launched.append)
+    out, err = run_tool(two, "open_app", {"name": "яндекс"})
+    assert err and "Яндекс Браузер" in out and "Яндекс Музыка" in out and len(launched) == 2
     out, err = run_tool(c, "open_app", {"name": "Photoshop"})
     assert err and "list_apps" in out
     out, err = run_tool(c, "list_apps", {"query": "google"})
