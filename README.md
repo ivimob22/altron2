@@ -389,7 +389,7 @@ pip install -r requirements-dev.txt pyinstaller
 python packaging/build.py --voice          # основная сборка: папка dist/Altron
 python packaging/build.py --onefile        # один файл dist/Altron.exe
 python packaging/build.py --console        # для разработчика: с консолью (dist/Altron-console)
-iscc /DAppVersion=2.0.0 packaging\altron.iss   # установщик Inno Setup 6 → dist/Altron-Setup-2.0.0.exe
+iscc /DAppVersion=2.0.1 packaging\altron.iss   # установщик Inno Setup 6 → dist/Altron-Setup-2.0.1.exe
 ```
 
 `--voice` кладёт в сборку sherpa-onnx и Piper, если они установлены (только программы, без моделей).

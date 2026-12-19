@@ -1,11 +1,11 @@
 ; Установщик Альтрона (Inno Setup 6). Собирается в CI после PyInstaller:
-;   iscc /DAppVersion=2.0.0 /DSourceDir=dist\Altron packaging\altron.iss
+;   iscc /DAppVersion=2.0.1 /DSourceDir=dist\Altron packaging\altron.iss
 ; Ставит в профиль пользователя без прав администратора: %LOCALAPPDATA%\Programs\Altron.
 ; Настройки, ключи и память создаются рядом с Altron.exe (config, data) и при удалении НЕ стираются.
 ; Веса моделей Ollama и голосовые модели в установщик не входят — их человек ставит сам и по согласию.
 
 #ifndef AppVersion
-  #define AppVersion "2.0.0"
+  #define AppVersion "2.0.1"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\dist\Altron"
