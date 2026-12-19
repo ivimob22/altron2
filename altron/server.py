@@ -695,12 +695,12 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
         if not data or len(data) > 8 * 2**20:
             raise HTTPException(400, "Нужна запись WAV до 8 МБ.")
         try:
-            text = await run_in_threadpool(voice.transcribe, data)
+            heard = await run_in_threadpool(voice.recognize, data)
         except ValueError as e:
             raise HTTPException(400, f"Не разобрал запись: {e}") from None
         except voice_mod.VoiceError as e:
             raise HTTPException(409, str(e)) from None
-        return {"text": text}
+        return heard
 
     @app.post("/api/voice/speak")
     def voice_speak(body: SpeakIn) -> Response:

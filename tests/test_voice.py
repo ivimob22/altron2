@@ -97,7 +97,7 @@ def test_transcribe_with_local_engine(client, store, cfg):
     assert r.status_code == 409 and "браузере" in r.json()["detail"]   # движок не выбран — честно говорим
     assert c.post("/api/voice/settings", json={"stt_engine": "whisper", "whisper_model": "tiny"}).status_code == 200
     r = c.post("/api/voice/transcribe", content=tone(0.5, 48_000), headers={"Content-Type": "audio/wav"})
-    assert r.json() == {"text": "привет джарвис"}
+    assert r.json() == {"text": "привет джарвис", "lang": "ru"}
     c.post("/api/voice/transcribe", content=tone(0.2))
     assert len(FakeEngine.made) == 1                                      # модель грузится один раз
     assert FakeEngine.made[0].key == ("whisper", "tiny", "cpu", "int8")
@@ -248,3 +248,30 @@ def test_piper_voice_downloads_only_from_catalog(client, cfg):
     with pytest.raises(voice.VoiceError, match="нет сети"):
         app.state.voice.download_piper("ru_RU-irina-medium", opener=broken)
     assert "ru_RU-irina-medium.onnx" not in voice.piper_voices(cfg.data_dir)
+
+
+def test_auto_language_and_voice_modes(client, store):
+    c, app = client
+    c.post("/api/voice/settings", json={"stt_engine": "whisper", "whisper_model": "tiny", "lang_mode": "auto"})
+
+    class English(FakeEngine):
+        def transcribe(self, samples, lang, prompt=""):
+            self.heard.append((len(samples), lang))
+            self.last_lang = "en"
+            return "open the browser"
+    app.state.voice._factory = English
+    r = c.post("/api/voice/transcribe", content=tone(0.3)).json()
+    assert r == {"text": "open the browser", "lang": "en"}
+    assert FakeEngine.made[-1].heard[0][1] == ""            # язык не задан — Whisper определяет сам
+    s = c.post("/api/voice/settings", json={"mode": "dialog", "barge_in": False, "barge_ratio": 3,
+                                            "dialog_idle_s": 30, "adaptive_vad": True}).json()["settings"]
+    assert s["mode"] == "dialog" and s["barge_in"] is False and s["barge_ratio"] == 3.0
+    for bad in ({"mode": "always"}, {"barge_ratio": 100}, {"dialog_idle_s": 1}, {"lang_mode": "x"}):
+        assert c.post("/api/voice/settings", json=bad).status_code == 400
+    assert voice.load_settings(store).mode == "dialog"          # сохранено в базе
+
+
+@pytest.mark.parametrize("text,lang", [("Привет, как дела?", "ru"), ("Open the door please", "en"),
+                                       ("Сәлем, қалайсың?", "kk"), ("Їжак і ґанок", "uk"), ("123 !!", "")])
+def test_guess_lang(text, lang):
+    assert voice.guess_lang(text) == lang
