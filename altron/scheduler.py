@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import sys
 import threading
+import time
 from typing import Any
 
 from .brain import describe_due
@@ -32,10 +33,22 @@ class ReminderLoop(threading.Thread):
             })
         return fired
 
+    def maintenance(self) -> list[dict]:
+        """Раз в час: факты, у которых истёк срок хранения (хозяин или Джарвис задали «хранить до»), удаляются."""
+        removed = self.store.purge_expired_facts()
+        if removed:
+            log.info("память: удалено фактов с истёкшим сроком: %d", len(removed))
+            self.bus.publish({"type": "memory_changed", "removed": [f["id"] for f in removed]})
+        return removed
+
     def run(self) -> None:
+        last_maintenance = 0.0
         while not self._stop.wait(self.interval):
             try:
                 self.tick()
+                if time.monotonic() - last_maintenance > 3600:
+                    last_maintenance = time.monotonic()
+                    self.maintenance()
             except Exception:  # noqa: BLE001 — сбой одной проверки не должен останавливать напоминания
                 pass
 

@@ -195,7 +195,7 @@ def _propose_memories(ctx: ToolContext, facts: list, reason: str = "") -> str:
             continue
         secret = memory.find_secret(text)
         if secret:
-            skipped.append(f"«{text[:40]}…» — {secret}")
+            skipped.append(f"один факт — {secret}, не предлагаю")
             continue
         known = [f for f in mem.search(text, limit=1) if memory.semantic.similarity(text, f["text"]) >= memory.DUPLICATE]
         if known:
@@ -974,7 +974,7 @@ TOPIC_TOOLS: dict[str, tuple[tuple[str, ...], str]] = {
              r"конспект|краткое содержание|\.md\b|\.txt\b|markdown|экспорт|сохрани\w* (?:в|как) |абзац|глав[аеуы]"),
     "vision": (("look_at_screen", "analyze_image"),
                r"экран|скрин|снимок|картин|изображ|фото|посмотри|что видишь|ошибк|график|диаграм|png|jpe?g"),
-    "tasks": (("task",), r"задач|список дел|\bдела\b|\bдело\b|todo|сделать|выполнил|выполнен"),
+    "tasks": (("task",), r"задач|список дел|мои дела|по делам|todo|to-do|надо сделать|нужно сделать|выполнил|выполнен"),
     "windows": (("list_windows", "active_window", "window_action", "window_controls", "click_control",
                  "open_windows_settings"),
                 r"окн|сверн|разверн|закрой|кнопк|нажми|нажать|параметр|настройк|bluetooth|блютуз|wi-?fi|вайфай|звук|"

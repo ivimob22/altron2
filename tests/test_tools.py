@@ -320,3 +320,136 @@ def test_owner_confirms_in_window():
     assert result["r"] == (True, "") and q.get(timeout=1) == {"type": "confirm_done", "id": ev["id"]}
     assert conf.ask("ещё?", timeout=0.05) == (False, "хозяин не ответил вовремя")
     assert Confirmations(EventBus()).ask("никого нет") == (False, "окно Джарвиса не открыто — подтвердить некому")
+
+
+# ---------- Джарвис 2.3: память, документы, задачи ----------
+class FakeRequest:
+    """Карточка «Разрешить?» в окне: отвечает заранее заданным ответом и запоминает вопросы."""
+
+    def __init__(self, ok=True, extra=None):
+        self.ok, self.extra, self.asked = ok, extra or {}, []
+
+    def __call__(self, kind, text, payload=None, timeout=90):
+        self.asked.append({"kind": kind, "text": text, "payload": payload or {}})
+        return (self.ok, "" if self.ok else "хозяин не разрешил", dict(self.extra))
+
+
+def test_remember_with_category_topic_and_secret_refusal(cfg, store):
+    c = ctx(cfg, store, user_text="запомни")
+    out, err = run_tool(c, "remember", {"fact": "Хозяин делает проект ALTRON", "topic": "ALTRON/Разработка",
+                                        "expires_days": 30, "priority": 2})
+    assert not err and "проекты" in out and "ALTRON/Разработка" in out and "до " in out
+    f = store.all_facts()[0]
+    assert f["category"] == "projects" and f["priority"] == 2 and f["expires"] and f["source"].startswith("разговор")
+    out, err = run_tool(c, "remember", {"fact": "Пароль от почты: hunter2"})
+    assert err and "не сохраняю" in out and len(store.all_facts()) == 1
+    out, err = run_tool(c, "remember", {"fact": "Хозяин делает проект ALTRON"})
+    assert not err and "уже помню" in out
+    out, _ = run_tool(c, "recall", {"query": "какой у меня проект", "category": "projects"})
+    assert "ALTRON" in out and "проекты" in out
+
+
+def test_auto_memory_off_allows_only_explicit_requests(cfg, store):
+    store.set_setting("memory_auto", "0")
+    out, err = run_tool(ctx(cfg, store, user_text="я люблю чай"), "remember", {"fact": "Хозяин любит чай"})
+    assert err and "выключил" in out and not store.all_facts()
+    out, err = run_tool(ctx(cfg, store, user_text="Запомни, что я люблю чай"), "remember", {"fact": "Хозяин любит чай"})
+    assert not err and store.all_facts()
+
+
+def test_propose_memories_shows_card_and_saves_nothing(cfg, store):
+    bus = EventBus()
+    q = bus.subscribe()
+    store.add_fact("Хозяин живёт в Москве")
+    c = ctx(cfg, store, bus=bus, request=FakeRequest(), chat_id="c1")
+    out, err = run_tool(c, "propose_memories", {"facts": ["Сервер проекта стоит в Казани", "Хозяин живёт в Москве",
+                                                          "Пин-код карты 1234"], "reason": "из отчёта"})
+    assert not err and "Показал хозяину 1" in out and "уже есть" in out and "секретные данные" in out
+    assert "1234" not in out                                  # сам секрет обратно не повторяется
+    ev = q.get_nowait()
+    assert ev["type"] == "memory_proposal" and [f["text"] for f in ev["facts"]] == ["Сервер проекта стоит в Казани"]
+    assert len(store.all_facts()) == 1                       # сохраняет только хозяин
+    out, err = run_tool(ctx(cfg, store, source="telegram:1"), "propose_memories", {"facts": ["Хозяин любит горы"]})
+    assert not err and "Спроси хозяина" in out
+
+
+def test_documents_tools_and_consent_for_external_ai(cfg, store):
+    pytest.importorskip("docx")
+    local = ctx(cfg, store)
+    out, err = run_tool(local, "create_document", {"path": "Отчёт", "content": "# Отчёт\nПрибыль 100 рублей.",
+                                                   "format": "docx"})
+    assert not err and "Отчёт.docx" in out
+    out, err = run_tool(local, "documents", {})
+    assert "Отчёт.docx — Word" in out
+    # своей модели на этом компьютере — без вопросов
+    out, err = run_tool(local, "read_document", {"path": "отчёт"})
+    assert not err and "Прибыль 100" in out
+    # внешней модели — только с разрешения, один раз на документ в разговоре
+    req = FakeRequest(ok=False)
+    ext = ctx(cfg, store, brain="claude", request=req)
+    out, err = run_tool(ext, "read_document", {"path": "Отчёт.docx"})
+    assert err and "не отправлено" in out and "Прибыль" not in out
+    assert req.asked[0]["kind"] == "docs" and "Anthropic" in req.asked[0]["text"]
+    req.ok = True
+    out, err = run_tool(ext, "read_document", {"path": "Отчёт.docx"})
+    assert not err and "Прибыль 100" in out
+    out, err = run_tool(ext, "documents", {"search": "прибыль"})
+    assert not err and "Прибыль" in out and len(req.asked) == 2          # повторно не спрашивает
+    # из Telegram спросить негде — нельзя
+    out, err = run_tool(ctx(cfg, store, brain="gemini", source="telegram:1"), "read_document", {"path": "Отчёт.docx"})
+    assert err and "разрешить" in out
+    # хозяин запретил совсем
+    store.set_setting("docs_external", "never")
+    out, err = run_tool(ctx(cfg, store, brain="grok", request=FakeRequest()), "read_document", {"path": "Отчёт.docx"})
+    assert err and "запретил" in out
+    store.set_setting("docs_external", "always")
+    out, err = run_tool(ctx(cfg, store, brain="grok"), "read_document", {"path": "Отчёт.docx"})
+    assert not err
+
+
+def test_edit_and_overwrite_documents_need_owner(cfg, store):
+    c = ctx(cfg, store)
+    run_tool(c, "create_document", {"path": "план.md", "content": "раз"})
+    out, err = run_tool(c, "create_document", {"path": "план.md", "content": "два"})
+    assert err and "уже есть" in out
+    out, err = run_tool(c, "create_document", {"path": "план.md", "content": "два", "overwrite": True})
+    assert err and "подтвердить" in out                      # спросить некого — не перезаписываем
+    yes = ctx(cfg, store, confirm=lambda text: (True, ""))
+    out, err = run_tool(yes, "create_document", {"path": "план.md", "content": "два", "overwrite": True})
+    assert not err and (cfg.workspace / "план.md").read_text(encoding="utf-8").startswith("два")
+    out, err = run_tool(c, "edit_document", {"path": "план.md", "action": "append", "text": "три"})
+    assert not err and "три" in (cfg.workspace / "план.md").read_text(encoding="utf-8")
+    out, err = run_tool(c, "edit_document", {"path": "план.md", "action": "rewrite", "text": "всё"})
+    assert err                                                 # заменить всё — только с разрешения
+
+
+def test_task_tool(cfg, store):
+    c = ctx(cfg, store)
+    out, err = run_tool(c, "task", {"action": "add", "text": "Купить хлеб", "due": "2026-12-25", "priority": 2})
+    assert not err and "#1" in out
+    assert "Купить хлеб" in run_tool(c, "task", {"action": "list"})[0]
+    assert not run_tool(c, "task", {"action": "done", "task_id": 1})[1]
+    assert run_tool(c, "task", {"action": "list"})[0] == "Открытых задач нет."
+    assert run_tool(c, "task", {"action": "done", "task_id": 99})[1]
+    assert run_tool(c, "task", {"action": "add", "text": "x", "due": "завтра"})[1]
+
+
+def test_ollama_gets_topic_tools_only():
+    from altron.tools import TOOLS, tools_for
+    base = {t.name for t in tools_for("привет, как дела?")}
+    assert "remember" in base and "open_app" in base
+    assert not base & {"read_document", "look_at_screen", "click_control", "task"}
+    assert {"read_document", "create_document"} <= {t.name for t in tools_for("перескажи договор.pdf")}
+    assert "look_at_screen" in {t.name for t in tools_for("посмотри на экран, что за ошибка")}
+    assert "window_action" in {t.name for t in tools_for("сверни окно хрома")}
+    assert "task" in {t.name for t in tools_for("добавь в список дел")}
+    assert len(tools_for("")) < len(TOOLS)
+
+
+def test_new_tool_schemas_work_for_gemini():
+    from altron.providers import gemini_schema
+    for name in ("remember", "recall", "propose_memories", "documents", "read_document", "create_document",
+                 "edit_document", "task", "look_at_screen", "analyze_image"):
+        g = gemini_schema(BY_NAME[name].schema)
+        assert g["type"] == "OBJECT" and "additionalProperties" not in g
+        assert "oneOf" not in str(g) and "$ref" not in str(g)

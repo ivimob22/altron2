@@ -605,7 +605,7 @@ class DocLibrary:
             if p.is_file():
                 return p
         except DocError:
-            if Path(name).is_absolute():
+            if Path(name).is_absolute() or ".." in Path(name.replace("\\", "/")).parts:
                 raise
         key = Path(name.replace("\\", "/")).name.lower().replace("ё", "е")
         stem = Path(key).stem
