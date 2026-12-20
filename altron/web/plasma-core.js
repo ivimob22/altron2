@@ -122,6 +122,9 @@ uniform vec4 uB;        // ribbon, wave, crack, glitch
 uniform vec4 uC;        // rim, flare, pulse, gas
 uniform vec4 uU;        // плотность, свечение, турбулентность, энергия
 uniform vec4 uM;        // фаза импульса 0..1, зерно сбоя, мерцание, число октав
+uniform vec3 uCol1;     // цвет плазмы
+uniform vec3 uCol2;     // цвет самых ярких мест
+uniform vec3 uCol3;     // цвет ореола
 
 float tex1(vec2 c) { return texture2D(uNoise, (mod(c, 256.0) + 0.5) / 256.0).b; }
 vec2 tex2(vec2 c) { return texture2D(uNoise, (mod(c, 256.0) + 0.5) / 256.0).ba; }
@@ -280,10 +283,10 @@ void main() {
   I = (I * disk + lines * smoothstep(0.0, 0.22, min(e.x, e.y))) * uM.z;
   H *= disk * uM.z;
 
-  // цвета Джарвиса: голубая плазма, золотистые самые яркие места, синий ореол
-  vec3 col = vec3(0.05, 0.5, 1.0) * I
-           + vec3(0.95, 0.75, 0.35) * max(I - 0.8, 0.0) * max(I - 0.8, 0.0) * 0.6
-           + vec3(0.0, 0.14, 0.6) * H;
+  // цвета палитры (Джарвис: голубая плазма, золотистые самые яркие места, синий ореол)
+  vec3 col = uCol1 * I
+           + uCol2 * max(I - 0.8, 0.0) * max(I - 0.8, 0.0) * 0.6
+           + uCol3 * H;
   col = 1.0 - exp(-col * 1.4);
   col = max(col + (tex1(floor(gl_FragCoord.xy)) - 0.5) / 255.0 * step(0.004, I + H), 0.0);  // без полос в ореоле
   gl_FragColor = vec4(col, max(col.r, max(col.g, col.b)));
@@ -297,6 +300,7 @@ uniform vec2 uRes;
 uniform float uRadius;
 uniform vec4 uP;        // x фаза движения, y фаза мерцания (углы), z размер точки, w энергия
 uniform vec4 uP2;       // x разлёт, y яркость
+uniform vec3 uSpark;    // цвет искр
 varying float vA;
 void main() {
   float k = 1.0 + floor(aSeed.w * 3.0);          // целое число оборотов за цикл фазы — движение без скачков
@@ -315,11 +319,12 @@ void main() {
 
   const FS_PART = `
 precision mediump float;
+uniform vec3 uSpark;
 varying float vA;
 void main() {
   vec2 d = gl_PointCoord - 0.5;
   float a = exp(-dot(d, d) * 18.0) * vA;
-  gl_FragColor = vec4(vec3(1.0, 0.72, 0.18) * a, a);   // золотые искры
+  gl_FragColor = vec4(uSpark * a, a);   // искры (у Джарвиса — золотые)
 }`;
 
   // ---------- общие настройки ----------
@@ -336,7 +341,15 @@ void main() {
     return out;
   }
 
-  const shared = { state: "idle", impulse: 0, params: loadParams(), renderer: "auto", fps: 30, adaptive: true, scale: 1 };
+  const shared = { state: "idle", impulse: 0, params: loadParams(), renderer: "auto", fps: 30, adaptive: true, scale: 1,
+                   palette: "jarvis" };
+  // Палитры ядра: plasma — плазма, hot — самые яркие места, halo — ореол, spark — искры.
+  // Джарвис — голубое ядро с золотыми искрами (по умолчанию); «Альтрон» — красное на графите.
+  const PALETTES = {
+    jarvis: { plasma: [0.05, 0.5, 1.0], hot: [0.95, 0.75, 0.35], halo: [0.0, 0.14, 0.6], spark: [1.0, 0.72, 0.18] },
+    altron: { plasma: [1.0, 0.1, 0.07], hot: [1.0, 0.78, 0.55], halo: [0.5, 0.0, 0.03], spark: [1.0, 0.36, 0.2] },
+  };
+  const pal = () => PALETTES[shared.palette] || PALETTES.jarvis;
   const speedMul = (s) => Math.pow(2, (s - 0.5) * 3);           // 0 → ×0,35; 0,5 → ×1; 1 → ×2,8
   const cores = [];
 
@@ -474,6 +487,10 @@ void main() {
       gl.uniform4f(u.uC, cur[L.rim], cur[L.flare], cur[L.pulse], cur[L.gas]);
       gl.uniform4f(u.uU, core.density(), core.glow(), core.turbulence(), core.energy);
       gl.uniform4f(u.uM, ph.pulse, core.seed, core.flicker, core.octaves);
+      const pc = pal();
+      gl.uniform3f(u.uCol1, pc.plasma[0], pc.plasma[1], pc.plasma[2]);
+      gl.uniform3f(u.uCol2, pc.hot[0], pc.hot[1], pc.hot[2]);
+      gl.uniform3f(u.uCol3, pc.halo[0], pc.halo[1], pc.halo[2]);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
       const n = core.particleCount();
@@ -491,6 +508,8 @@ void main() {
         gl.uniform1f(v.uRadius, core.radius);
         gl.uniform4f(v.uP, ph.part, ph.flick, Math.min(this.maxPoint, core.pointSize()), core.energy);
         gl.uniform4f(v.uP2, core.spread(), cur[L.pbright] * core.flicker, 0, 0);
+        const S = pal().spark;
+        gl.uniform3f(v.uSpark, S[0], S[1], S[2]);
         gl.drawArrays(gl.POINTS, 0, n);
       }
     }
@@ -513,14 +532,18 @@ void main() {
   }
 
   // ---------- canvas 2D: то же ядро без WebGL ----------
-  let sprite = null;
+  let sprite = null, spritePalette = "";
   function particleSprite() {
-    if (sprite) return sprite;
+    if (sprite && spritePalette === shared.palette) return sprite;
+    spritePalette = shared.palette;
     sprite = document.createElement("canvas");
     sprite.width = sprite.height = 32;
     const c = sprite.getContext("2d");
     const g = c.createRadialGradient(16, 16, 0, 16, 16, 16);
-    g.addColorStop(0, "rgba(255,200,90,1)"); g.addColorStop(0.35, "rgba(255,170,40,0.45)"); g.addColorStop(1, "rgba(255,150,0,0)");
+    const [sr, sg, sb] = pal().spark.map((v) => Math.round(v * 255));
+    const lift = (v, k) => Math.min(255, Math.round(v + (255 - v) * k));
+    g.addColorStop(0, `rgba(${lift(sr, 0.3)},${lift(sg, 0.3)},${lift(sb, 0.3)},1)`);
+    g.addColorStop(0.35, `rgba(${sr},${sg},${sb},0.45)`); g.addColorStop(1, `rgba(${sr},${sg},${sb},0)`);
     c.fillStyle = g;
     c.fillRect(0, 0, 32, 32);
     return sprite;
@@ -583,6 +606,7 @@ void main() {
     const ring2 = ring * ring, ringN = Math.sqrt(Math.max(1 - ring2, 0.01));
     const minSide = Math.min(bw, bh);
     const bandH = Math.max(1, unit * 0.045);
+    const P = pal(), C1 = P.plasma, C2 = P.hot, C3 = P.halo;
     for (let y = 0; y < bh; y++) {
       let shift = 0;
       if (glitch > 0.01) {
@@ -653,9 +677,9 @@ void main() {
         I = (I * disk + lines * smooth(0, 0.22, Math.min(ex, ey))) * core.flicker;
         H *= disk * core.flicker;
         const hot = Math.max(I - 0.8, 0) ** 2 * 0.6;
-        const cr = 1 - Math.exp(-(0.05 * I + 0.95 * hot) * 1.4);           // те же цвета, что в шейдере
-        const cg = 1 - Math.exp(-(0.5 * I + 0.75 * hot + 0.14 * H) * 1.4);
-        const cb = 1 - Math.exp(-(I + 0.35 * hot + 0.6 * H) * 1.4);
+        const cr = 1 - Math.exp(-(C1[0] * I + C2[0] * hot + C3[0] * H) * 1.4);   // те же цвета, что в шейдере
+        const cg = 1 - Math.exp(-(C1[1] * I + C2[1] * hot + C3[1] * H) * 1.4);
+        const cb = 1 - Math.exp(-(C1[2] * I + C2[2] * hot + C3[2] * H) * 1.4);
         const o = (y * bw + x) * 4;
         px[o] = cr * 255; px[o + 1] = cg * 255; px[o + 2] = cb * 255; px[o + 3] = Math.max(cr, cg, cb) * 255;
       }
@@ -964,6 +988,14 @@ void main() {
       redrawStill();
     },
     get params() { return { ...shared.params }; },
+    // Палитра ядра: "jarvis" (голубая, по умолчанию) или "altron" (красная) — тема главной панели.
+    setPalette(name) {
+      if (!PALETTES[name] || name === shared.palette) return;
+      shared.palette = name;
+      redrawStill();
+    },
+    get palette() { return shared.palette; },
+    palettes: Object.keys(PALETTES),
     defaults: DEFAULTS,
     save() { try { localStorage.setItem(STORE_KEY, JSON.stringify(shared.params)); return true; } catch { return false; } },
     setRenderer(mode) {

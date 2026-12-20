@@ -11,6 +11,7 @@ from altron.brain import Brain, remember_request
 from altron.events import EventBus
 from altron import providers
 from altron.prompts import SYSTEM_PROMPT
+from altron.tools import BY_NAME
 from altron.providers import HttpError, ProviderError, ThinkFilter, ollama_base
 from altron.server import create_app
 
@@ -448,15 +449,17 @@ def test_history_budget_counts_the_real_prompt_and_warns_about_small_window(olla
         evs = list(brain.run(cid, "ещё", "web"))
         notices = [e["label"] for e in evs if e["type"] == "tool" and e["name"] == "notice"]
         msgs = stream.calls[0]["body"]["messages"]
+        history_sent.tools = [t["function"]["name"] for t in stream.calls[0]["body"]["tools"]]
         return sum(len(m["content"]) for m in msgs[1:-1]), notices, brain
 
     small, notices, brain = history_sent(4096)
     assert len(notices) == 1 and "num_ctx 4096" in notices[0] and "8192" in notices[0]
     big, notices_big, _ = history_sent(8192)
     assert not notices_big and big > 3 * small
-    # подсказка, инструменты и сообщение вместе с местом под ответ не выходят за окно
+    # подсказка, инструменты (те, что ушли модели) и сообщение вместе с местом под ответ не выходят за окно
     s = brain.ollama_settings()
-    fixed = providers.fixed_prompt_tokens(SYSTEM_PROMPT + providers.web_note(brain.cfg), "ещё")
+    sent = [BY_NAME[n] for n in history_sent.tools]
+    fixed = providers.fixed_prompt_tokens(SYSTEM_PROMPT + providers.web_note(brain.cfg), "ещё", sent)
     assert fixed > 3000                                   # прежняя оценка 2800 была занижена
     assert providers.estimate_tokens("x" * big) + fixed + s.num_predict <= s.num_ctx
     # о малом окне говорим один раз, а не в каждом ответе

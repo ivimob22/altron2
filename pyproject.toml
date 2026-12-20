@@ -4,19 +4,20 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "altron"
-version = "2.2.0"
+version = "2.3.0"
 description = "Джарвис — личный ИИ-помощник с голосом, памятью и напоминаниями на Claude, Gemini, Grok или своей модели в Ollama"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
 dependencies = ["anthropic>=2.22,<3", "fastapi>=0.115", "uvicorn>=0.30", "PyYAML>=6.0", "psutil>=5.9",
                 "pywebview>=5.3; sys_platform == 'win32'",
-                "pystray>=0.19; sys_platform == 'win32'", "Pillow>=10; sys_platform == 'win32'",
+                "pystray>=0.19; sys_platform == 'win32'", "Pillow>=10",
+                "pypdf>=4", "python-docx>=1.1", "openpyxl>=3.1", "fpdf2>=2.7",
                 "pywinauto>=0.6.8; sys_platform == 'win32'"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "httpx>=0.27"]
-window = ["pywebview>=5.3", "pystray>=0.19", "Pillow>=10"]  # своё окно на macOS и Linux (нужен ещё GTK или Qt)
+window = ["pywebview>=5.3", "pystray>=0.19"]  # своё окно на macOS и Linux (нужен ещё GTK или Qt)
 # Голос на этом компьютере (по желанию; модели скачиваются отдельно и только с согласия)
 voice = ["faster-whisper>=1.1", "sherpa-onnx>=1.10", "piper-tts>=1.3"]
 

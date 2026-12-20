@@ -34,7 +34,7 @@ from .events import EventBus
 from .prompts import SUMMARY_PROMPT, SYSTEM_PROMPT, context_block
 from .providers import NAMES, ProviderError
 from .storage import Store, now_local
-from .tools import BY_NAME, ToolContext, api_tools, run_tool
+from .tools import BY_NAME, ToolContext, api_tools, run_tool, tools_for
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 BINDING_BETA = "thinking-binding-controls-2026-08-01"
@@ -74,6 +74,8 @@ class Brain:
         self._guard = threading.Lock()
         self._locks: dict[str, threading.Lock] = defaultdict(threading.Lock)
         self._stops: set[str] = set()  # разговоры, в которых хозяин нажал «Стоп»
+        # Документы, которые хозяин разрешил отправлять внешней модели, по разговорам ("*" — все).
+        self._doc_grants: dict[str, set[str]] = defaultdict(set)
         self._probe_cache: dict[tuple[str, str], tuple[float, dict]] = {}
         self._fit_cache: dict[tuple[str, str, int], tuple[float, hardware.Fit]] = {}
         self._ctx_warned: set[tuple[str, int]] = set()  # о малом num_ctx говорим один раз на модель и окно
@@ -338,6 +340,16 @@ class Brain:
         kwargs["betas"] = betas
         return kwargs
 
+    @property
+    def memory(self) -> Any:
+        """Умная память (memory.Memory): поиск по смыслу, повторы, секреты не сохраняются."""
+        from .memory import Memory  # noqa: PLC0415
+
+        mem = getattr(self, "_memory", None)
+        if mem is None or mem.store is not self.store:
+            mem = self._memory = Memory(self.cfg, self.store, self._http)
+        return mem
+
     # ---------- «Стоп» ----------
     def stop(self, chat_id: str) -> bool:
         """Остановить ответ в разговоре. Действует со следующего события ответа: начатый инструмент
@@ -368,8 +380,11 @@ class Brain:
                 {"type": "text", "text": (answer + "\n\n" if answer else "") + "(Хозяин остановил ответ.)"}]})
 
     # ---------- один ход разговора ----------
-    def run(self, chat_id: str | None, text: str, channel: str = "web") -> Iterator[dict]:
-        """Ответить на сообщение. Отдаёт события: chat, text, tool, done, error."""
+    def run(self, chat_id: str | None, text: str, channel: str = "web",
+            allow_docs: list[str] | None = None) -> Iterator[dict]:
+        """Ответить на сообщение. Отдаёт события: chat, text, tool, done, error.
+        allow_docs — документы, которые хозяин сам отдал этому сообщению (кнопка «Анализировать»
+        в разделе «Документы»): их содержимое можно отправить модели без повторного вопроса."""
         text = text.strip()
         cid = chat_id or self.store.create_chat()
         if self.store.get_chat(cid) is None:
@@ -383,6 +398,8 @@ class Brain:
             yield {"type": "error", "message": "Я ещё отвечаю на предыдущее сообщение в этом разговоре."}
             return
         self._stops.discard(cid)
+        if allow_docs and channel in ("web", "voice"):
+            self._doc_grants[cid].update(str(p) for p in allow_docs[:20])
         try:
             yield from self._turn(cid, text, channel)
         except Exception as e:  # noqa: BLE001 — сбой одного ответа не должен ронять окно чата или бота
@@ -412,22 +429,31 @@ class Brain:
                 pass
 
         # «Запомни …» — в долгую память сразу, кто бы ни отвечал: не зависит от того, вызовет ли модель remember.
+        mem = self.memory
         saved: dict | None = None
         fact = remember_request(text)
         if fact:
-            fid, _ = self.store.add_fact(fact)
-            saved = {"id": fid, "text": fact}
+            try:
+                r = mem.add(fact, source=f"{'голос' if channel == 'voice' else 'разговор'}, {now_local():%d.%m.%Y}")
+                saved = {"id": r["id"], "text": r["fact"]["text"]}
+            except ValueError:  # секрет или пустое — решать и объяснять будет модель
+                saved = None
 
-        # Важные факты — всегда; остальные — найденные по словам просьбы.
-        important = self.store.important_facts(limit=5)
-        seen = {m["id"] for m in important} | ({saved["id"]} if saved else set())
-        memories = [m for m in important if not saved or m["id"] != saved["id"]]
-        memories += [m for m in self.store.search_facts(text, limit=MEMORIES_IN_CONTEXT)
-                     if m["id"] not in seen][:MEMORIES_IN_CONTEXT]
+        # Важные факты — всегда; остальные — найденные по смыслу просьбы.
+        try:
+            memories = [m for m in mem.context(text, limit=MEMORIES_IN_CONTEXT) if not saved or m["id"] != saved["id"]]
+        except Exception:  # noqa: BLE001 — поиск по смыслу сломался — как раньше, по словам
+            log.exception("поиск в памяти")
+            important = self.store.important_facts(limit=5)
+            seen = {m["id"] for m in important}
+            memories = important + [m for m in self.store.search_facts(text, limit=MEMORIES_IN_CONTEXT)
+                                    if m["id"] not in seen][:MEMORIES_IN_CONTEXT]
         self.store.mark_used([m["id"] for m in memories])
         profile = self.store.profile()
+        auto_memory = mem.auto_enabled()
         ctx_text = context_block(now=now_local(), channel=channel, profile=profile,
-                                 memories=memories, summary=summary if not history else "", saved=saved)
+                                 memories=memories, summary=summary if not history else "", saved=saved,
+                                 auto_memory=auto_memory)
         # История Claude дописывается всегда, кто бы ни ответил: так разговор продолжится с любым мозгом.
         history.append({"role": "user", "content": [{"type": "text", "text": ctx_text},
                                                     {"type": "text", "text": text}]})
@@ -439,7 +465,9 @@ class Brain:
         tctx = ToolContext(cfg=self.cfg, store=self.store, bus=self.bus, source="web" if local else channel,
                            # опасные действия подтверждаются в окне Джарвиса; из Telegram и терминала — нет
                            confirm=self.confirmations.ask if local else None,
-                           stopped=lambda: self._stopped(cid))
+                           request=self.confirmations.request if local else None,
+                           stopped=lambda: self._stopped(cid), brain_obj=self, chat_id=cid, user_text=text,
+                           grants=self._doc_grants[cid])
         answer_parts: list[str] = []
         used: list[str] = []
         failures: list[str] = []
@@ -460,11 +488,12 @@ class Brain:
                 stopped = True
                 break
             acted = False
+            tctx.brain = brain   # кто отвечает: от этого зависит, спрашивать ли согласие на отправку документов
             if brain == "claude":
                 steps = self._claude_turn(cid, history, tctx)
             else:
                 ctx_full = context_block(now=now_local(), channel=channel, profile=profile,
-                                         memories=memories, summary=summary, saved=saved)
+                                         memories=memories, summary=summary, saved=saved, auto_memory=auto_memory)
                 steps = self._other_turn(brain, earlier, f"{ctx_full}\n\n{text}", tctx)
             try:
                 for ev in steps:
@@ -529,7 +558,10 @@ class Brain:
         if settings:
             # У своей модели «память» короче: берём столько последних сообщений, сколько влезет
             # в num_ctx вместе с подсказкой, инструментами, новым сообщением и местом под ответ.
-            fixed = providers.fixed_prompt_tokens(SYSTEM_PROMPT + providers.web_note(tctx.cfg), message)
+            # тематические инструменты — по сообщению и двум последним репликам
+            topic = " ".join([tctx.user_text or message] + [str(m.get("text") or "")[:400] for m in recent[-2:]])
+            chosen = tools_for(topic)
+            fixed = providers.fixed_prompt_tokens(SYSTEM_PROMPT + providers.web_note(tctx.cfg), message, chosen)
             room = settings.room_tokens(fixed_tokens=fixed)
             warn = (settings.model, settings.num_ctx)
             if room < providers.TIGHT_ROOM_TOKENS and warn not in self._ctx_warned:
@@ -555,13 +587,14 @@ class Brain:
         else:
             transcript.append({"role": "user", "text": message})
         if settings:
-            yield from self._ollama_turn(settings, transcript, tctx)
+            yield from self._ollama_turn(settings, transcript, tctx, chosen)
             return
         turn = providers.gemini_turn if brain == "gemini" else providers.grok_turn
         yield from turn(key=self.cfg.provider_key(brain), model=str(self.cfg.get(f"{brain}_model")),
                         system=SYSTEM_PROMPT, transcript=transcript, tctx=tctx, request=self._http)
 
-    def _ollama_turn(self, s: providers.OllamaSettings, transcript: list[dict], tctx: ToolContext) -> Iterator[dict]:
+    def _ollama_turn(self, s: providers.OllamaSettings, transcript: list[dict], tctx: ToolContext,
+                     tools: list | None = None) -> Iterator[dict]:
         """FAST — основная модель без размышлений. SMART — с размышлениями (если модель и Ollama умеют)
         и моделью побольше, если она задана и помещается в память; иначе отвечает основная."""
         models = [s.model]
@@ -582,7 +615,7 @@ class Brain:
                 for ev in providers.ollama_turn(
                         url=s.url, model=model, key=self._ollama_key(), system=SYSTEM_PROMPT, transcript=transcript,
                         tctx=tctx, num_ctx=s.num_ctx, options=s.options(), keep_alive=s.keep_alive, think=think,
-                        stream=self._stream):
+                        stream=self._stream, tools=tools):
                     produced = produced or ev["type"] == "text" or (ev["type"] == "tool" and ev.get("name") != "notice")
                     yield ev
                 return

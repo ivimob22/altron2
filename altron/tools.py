@@ -8,9 +8,11 @@ from __future__ import annotations
 import datetime as dt
 import json
 import platform
+import re
 import time
 import urllib.parse
 import urllib.request
+import uuid
 import webbrowser
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -52,6 +54,14 @@ class ToolContext:
     confirm: Callable[[str], tuple[bool, str]] | None = None
     # Хозяин нажал «Стоп»: инструменты этого ответа больше не запускаются.
     stopped: Callable[[], bool] = lambda: False
+    # Вопрос с карточкой в окне (документ внешней модели, снимок экрана): (разрешил ли, почему нет, выбор хозяина).
+    request: Callable[..., tuple[bool, str, dict]] | None = None
+    brain: str = ""             # кто сейчас отвечает: claude, gemini, grok, ollama ("" — без модели)
+    brain_obj: Any = None       # Brain — для анализа картинок той же моделью
+    chat_id: str = ""
+    user_text: str = ""         # последнее сообщение хозяина (явная ли просьба запомнить)
+    # Документы, которые хозяин разрешил отправлять внешней модели в этом разговоре ("*" — все).
+    grants: set = field(default_factory=set)
 
 
 @dataclass
@@ -114,19 +124,95 @@ def validate(schema: dict, args: Any) -> str | None:
 
 
 # ---------- память и профиль ----------
-def _remember(ctx: ToolContext, fact: str, important: bool = False) -> str:
-    fid, new = ctx.store.add_fact(fact)
+_ASKED_TO_REMEMBER = re.compile(r"запомн|запиш\w* в память|сохрани\w*\b.*(?:памят|факт)|не забудь|remember|"
+                                r"сохрани это|сохрани решение|сохраните", re.IGNORECASE)
+
+
+def _memory(ctx: ToolContext) -> Any:
+    from . import memory  # noqa: PLC0415
+
+    return memory.Memory(ctx.cfg, ctx.store)
+
+
+def _remember(ctx: ToolContext, fact: str, important: bool = False, category: str = "", topic: str = "",
+              expires_days: int = 0, priority: int = 1) -> str:
+    from . import memory  # noqa: PLC0415
+
+    mem = _memory(ctx)
+    if not mem.auto_enabled() and not _ASKED_TO_REMEMBER.search(ctx.user_text or ""):
+        raise ToolError("хозяин выключил автоматическое запоминание: сохраняю только по явной просьбе "
+                        "(«запомни …»). Можно предложить сохранить через propose_memories")
+    if expires_days < 0:
+        raise ToolError("expires_days — число дней, больше нуля (0 — хранить всегда)")
+    try:
+        r = mem.add(fact, category=category, topic=topic, source=_source_name(ctx), priority=priority,
+                    expires=memory.expires_in(expires_days), important=important)
+    except memory.MemoryRefused as e:
+        raise ToolError(str(e)) from None
+    except ValueError as e:
+        raise ToolError(str(e)) from None
+    f = r["fact"]
+    if not r["new"]:
+        return f"Это я уже помню (#{r['id']}: {f['text']})." + (" Отметил как важное." if important else "")
+    out = f"Запомнил (#{r['id']}, {memory.CATEGORIES[f['category']].lower()}" + \
+        (f", тема {f['topic']}" if f["topic"] else "") + (f", до {f['expires']}" if f["expires"] else "") + ")."
     if important:
-        ctx.store.update_fact(fid, important=True)
-    return (f"Запомнил (#{fid})." if new else f"Это я уже помню (#{fid}).") + (" Отметил как важное." if important else "")
+        out += " Отметил как важное."
+    if r["conflicts"]:
+        out += " Возможно, заменяет старое: " + "; ".join(f"#{c['id']} «{c['text']}»" for c in r["conflicts"][:3]) + \
+            ". Спроси хозяина, забыть ли старое (forget)."
+    elif r["similar"]:
+        out += " Похожее уже есть: " + "; ".join(f"#{c['id']} «{c['text']}»" for c in r["similar"][:3]) + "."
+    return out
 
 
-def _recall(ctx: ToolContext, query: str, limit: int = 8) -> str:
-    facts = ctx.store.search_facts(query, limit=max(1, min(limit, 30)))
+def _source_name(ctx: ToolContext) -> str:
+    where = {"web": "разговор в окне", "voice": "голос", "cli": "терминал"}.get(ctx.source.split(":")[0], ctx.source)
+    if ctx.source.startswith("telegram"):
+        where = "Telegram"
+    return f"{where}, {now_local():%d.%m.%Y}"
+
+
+def _recall(ctx: ToolContext, query: str, limit: int = 8, category: str = "") -> str:
+    from . import memory  # noqa: PLC0415
+
+    facts = _memory(ctx).search(query, limit=max(1, min(limit, 30)), category=category)
     if not facts:
         return "В памяти ничего не нашлось."
     ctx.store.mark_used([f["id"] for f in facts])
-    return "\n".join(f"#{f['id']} ({f['created'][:10]}): {f['text']}" for f in facts)
+    return "\n".join(memory.describe(f) for f in facts)
+
+
+def _propose_memories(ctx: ToolContext, facts: list, reason: str = "") -> str:
+    """Предложить хозяину сохранить факты: он отмечает нужные в окне, сохраняет только он."""
+    from . import memory  # noqa: PLC0415
+
+    mem = _memory(ctx)
+    items, skipped = [], []
+    for raw in facts[:10]:
+        text = " ".join(str(raw).split()).strip()
+        if not text:
+            continue
+        secret = memory.find_secret(text)
+        if secret:
+            skipped.append(f"один факт — {secret}, не предлагаю")
+            continue
+        known = [f for f in mem.search(text, limit=1) if memory.semantic.similarity(text, f["text"]) >= memory.DUPLICATE]
+        if known:
+            skipped.append(f"«{text[:60]}» — уже есть (#{known[0]['id']})")
+            continue
+        items.append({"text": text, "category": memory.classify(text), "topic": memory.guess_topic(text)})
+    if not items:
+        return "Предлагать нечего: " + ("; ".join(skipped) if skipped else "список пуст") + "."
+    note = (" Не сохранено (секреты и повторы): " + "; ".join(skipped) + ".") if skipped else ""
+    if ctx.bus is not None and ctx.request is not None:
+        ctx.bus.publish({"type": "memory_proposal", "id": uuid.uuid4().hex[:10], "chat_id": ctx.chat_id,
+                         "reason": reason[:300], "facts": items, "source": _source_name(ctx)})
+        return (f"Показал хозяину {len(items)} факт(ов) с галочками «Сохранить в память». Сохранит только он — "
+                "не говори, что уже запомнил; скажи, что можно отметить нужные." + note)
+    return ("Окна Джарвиса здесь нет. Спроси хозяина, сохранить ли: " +
+            "; ".join(f"{i + 1}) {x['text']}" for i, x in enumerate(items)) +
+            ". Если согласится — вызови remember для выбранных." + note)
 
 
 def _forget(ctx: ToolContext, fact_id: int) -> str:
@@ -195,12 +281,10 @@ WMO = {
 }
 
 
-def _weather(ctx: ToolContext, city: str = "") -> str:
-    city = city.strip() or ctx.store.profile().get("city", "")
-    if not city:
-        raise ToolError("не знаю город — спроси у хозяина или передай city")
+def weather_data(http_get: Callable[[str], Any], city: str) -> dict:
+    """Погода (Open-Meteo, без ключа): {place, current: {...}, days: [...]}. ToolError — город не найден."""
     q = urllib.parse.urlencode({"name": city, "count": 1, "language": "ru", "format": "json"})
-    geo = ctx.http_get(f"https://geocoding-api.open-meteo.com/v1/search?{q}")
+    geo = http_get(f"https://geocoding-api.open-meteo.com/v1/search?{q}")
     places = (geo or {}).get("results") or []
     if not places:
         raise ToolError(f"город «{city}» не найден")
@@ -211,20 +295,31 @@ def _weather(ctx: ToolContext, city: str = "") -> str:
         "current": "temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code",
         "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code",
     })
-    w = ctx.http_get(f"https://api.open-meteo.com/v1/forecast?{q}")
+    w = http_get(f"https://api.open-meteo.com/v1/forecast?{q}") or {}
     cur = w.get("current", {})
-    place = ", ".join(x for x in (p.get("name"), p.get("admin1"), p.get("country")) if x)
-    lines = [
-        f"{place}: сейчас {cur.get('temperature_2m')}°C (ощущается как {cur.get('apparent_temperature')}°C), "
-        f"{WMO.get(cur.get('weather_code'), 'погода')}, ветер {cur.get('wind_speed_10m')} м/с, "
-        f"влажность {cur.get('relative_humidity_2m')}%."
-    ]
     d = w.get("daily", {})
-    for i, day in enumerate(d.get("time", [])):
-        lines.append(
-            f"{day}: {d['temperature_2m_min'][i]}…{d['temperature_2m_max'][i]}°C, "
-            f"{WMO.get(d['weather_code'][i], '')}, осадки {d['precipitation_probability_max'][i]}%"
-        )
+    days = [{"date": day, "min": d["temperature_2m_min"][i], "max": d["temperature_2m_max"][i],
+             "code": d["weather_code"][i], "text": WMO.get(d["weather_code"][i], ""),
+             "rain": d["precipitation_probability_max"][i]} for i, day in enumerate(d.get("time", []))]
+    return {"place": ", ".join(x for x in (p.get("name"), p.get("admin1"), p.get("country")) if x),
+            "current": {"temp": cur.get("temperature_2m"), "feels": cur.get("apparent_temperature"),
+                        "humidity": cur.get("relative_humidity_2m"), "wind": cur.get("wind_speed_10m"),
+                        "code": cur.get("weather_code"), "text": WMO.get(cur.get("weather_code"), "погода")},
+            "days": days}
+
+
+def _weather(ctx: ToolContext, city: str = "") -> str:
+    city = city.strip() or ctx.store.profile().get("city", "")
+    if not city:
+        raise ToolError("не знаю город — спроси у хозяина или передай city")
+    data = weather_data(ctx.http_get, city)
+    cur = data["current"]
+    lines = [
+        f"{data['place']}: сейчас {cur['temp']}°C (ощущается как {cur['feels']}°C), "
+        f"{cur['text']}, ветер {cur['wind']} м/с, влажность {cur['humidity']}%."
+    ]
+    for day in data["days"]:
+        lines.append(f"{day['date']}: {day['min']}…{day['max']}°C, {day['text']}, осадки {day['rain']}%")
     return "\n".join(lines)
 
 
@@ -452,18 +547,297 @@ def _click_control(ctx: ToolContext, window: str, control: str) -> str:
     return f"Нажал «{control}» в окне «{w.title}»"
 
 
+# ---------- документы рабочей папки ----------
+def _docs(ctx: ToolContext) -> Any:
+    from . import documents  # noqa: PLC0415
+
+    return documents.library(ctx.cfg, ctx.store)
+
+
+def brain_external(ctx: ToolContext) -> bool:
+    """Уходит ли то, что прочитает инструмент, за пределы компьютера (Claude, Gemini, Grok, чужая Ollama)."""
+    if ctx.brain in ("claude", "gemini", "grok"):
+        return True
+    if ctx.brain == "ollama" and ctx.brain_obj is not None:
+        from .providers import is_local_url  # noqa: PLC0415
+
+        return not is_local_url(ctx.brain_obj.ollama_url())
+    return False
+
+
+def _brain_title(ctx: ToolContext) -> str:
+    from .providers import NAMES  # noqa: PLC0415
+
+    company = {"claude": "Anthropic", "gemini": "Google", "grok": "xAI"}.get(ctx.brain)
+    return f"{NAMES.get(ctx.brain, ctx.brain)} ({company})" if company else f"Ollama ({ctx.brain_obj.ollama_url()})"
+
+
+DOCS_EXTERNAL = "docs_external"   # ask — спрашивать; always — разрешено; never — только своя модель
+
+
+def _doc_consent(ctx: ToolContext, paths: list[str], what: str) -> None:
+    """Содержимое документов уходит внешней модели только с согласия хозяина (раз на документ в разговоре)."""
+    if not paths or not brain_external(ctx):
+        return
+    mode = ctx.store.get_setting(DOCS_EXTERNAL, "ask")
+    title = _brain_title(ctx)
+    if mode == "never":
+        raise ToolError(f"хозяин запретил отправлять содержимое документов внешним ИИ (раздел «Документы»). "
+                        f"Сейчас отвечает {title}. С документами можно работать через свою модель в Ollama")
+    if mode == "always" or "*" in ctx.grants:
+        return
+    need = [p for p in dict.fromkeys(paths) if p not in ctx.grants]
+    if not need:
+        return
+    if ctx.request is None:
+        raise ToolError(f"чтобы отправить содержимое документа в {title}, хозяин должен разрешить это в окне "
+                        "Джарвиса на компьютере (или в разделе «Документы» включить «Разрешать всегда»)")
+    names = ", ".join(need[:6]) + (f" и ещё {len(need) - 6}" if len(need) > 6 else "")
+    ok, why, extra = ctx.request("docs", f"Отправить {what} ({names}) в {title}? Текст уйдёт во внешний сервис.",
+                                 {"paths": need, "brain": title})
+    if not ok:
+        raise ToolError(f"не отправлено: {why}. Без разрешения хозяина содержимое документов во внешний ИИ не уходит")
+    ctx.grants.update(need)
+    if extra.get("all"):
+        ctx.grants.add("*")
+
+
+def _doc_call(fn: Callable[[], str]) -> str:
+    from .documents import DocError  # noqa: PLC0415
+
+    try:
+        return fn()
+    except DocError as e:
+        raise ToolError(str(e)) from None
+
+
+def _documents(ctx: ToolContext, query: str = "", search: str = "", paths: list | None = None, limit: int = 8) -> str:
+    lib = _docs(ctx)
+
+    def run() -> str:
+        if search.strip():
+            targets = [lib.rel(lib.find(p)) for p in (paths or [])] or None
+            # сначала решаем, какие документы нашлись, и только потом (с согласия) отдаём фрагменты
+            hits = lib.search(search, targets, limit=max(1, min(limit, 15)))
+            if not hits:
+                return f"В документах ничего не нашлось по «{search}»."
+            _doc_consent(ctx, [h["path"] for h in hits], "найденные фрагменты документов")
+            lib.log(", ".join(dict.fromkeys(h["path"] for h in hits))[:300], "search", search[:200], ctx.source)
+            return "\n\n".join(f"[{h['path']}, часть {h['n']} из {h['parts']}{', ' + h['loc'] if h['loc'] else ''}]\n"
+                                f"{h['text']}" for h in hits)
+        docs = lib.scan()
+        if query.strip():
+            low = query.lower().replace("ё", "е")
+            docs = [d for d in docs if low in d["path"].lower().replace("ё", "е")]
+        if not docs:
+            return ("Документов не нашлось." if query else
+                    f"В рабочей папке ({ctx.cfg.workspace}) нет документов PDF, DOCX, XLSX, TXT или MD.")
+        lines = [f"{d['path']} — {d['format']}, {_size(d['size'])}, изменён {d['mtime'][:16].replace('T', ' ')}"
+                 + (f", ошибка: {d['error']}" if d["status"] == "error" else "") for d in docs[:MAX_LIST_ENTRIES]]
+        return "\n".join(lines)
+    return _doc_call(run)
+
+
+def _size(n: int) -> str:
+    return f"{n / 2**20:.1f} МБ" if n >= 2**20 else f"{max(1, n // 1024)} КБ"
+
+
+def _read_document(ctx: ToolContext, path: str, part: int = 0, query: str = "", mode: str = "") -> str:
+    lib = _docs(ctx)
+
+    def run() -> str:
+        target = lib.find(path)
+        _doc_consent(ctx, [lib.rel(target)], "содержимое документа")
+        out = lib.read(lib.rel(target), part=part, query=query, mode=mode,
+                       max_chars=int(ctx.cfg.get("doc_read_chars", 8000)))
+        lib.log(lib.rel(target), "read", query or mode or (f"часть {part}" if part else ""), ctx.source)
+        return out
+    return _doc_call(run)
+
+
+def _create_document(ctx: ToolContext, path: str, content: str, format: str = "", title: str = "",
+                     overwrite: bool = False) -> str:
+    lib = _docs(ctx)
+
+    def run() -> str:
+        target = lib.target_for(path, format)
+        if target.exists():
+            if not overwrite:
+                raise ToolError(f"файл {lib.rel(target)} уже есть. Выбери другое имя или передай overwrite=true "
+                                "(хозяин подтвердит)")
+            _ask(ctx, f"Перезаписать документ {lib.rel(target)}? Старая версия сохранится в data/doc_backups.")
+        doc = lib.create(lib.rel(target), content, title=title, overwrite=overwrite, source=ctx.source)
+        if ctx.bus is not None:
+            ctx.bus.publish({"type": "documents_changed", "path": doc["path"]})
+        return (f"Сохранил {doc['path']} ({lib.root / doc['path']}). Хозяин может открыть его в разделе «Документы» "
+                "или попросить открыть файл.")
+    return _doc_call(run)
+
+
+def _edit_document(ctx: ToolContext, path: str, action: str, text: str = "", find: str = "", replace: str = "",
+                   sheet: str = "", cells: str = "") -> str:
+    lib = _docs(ctx)
+
+    def run() -> str:
+        target = lib.find(path)
+        rel = lib.rel(target)
+        if action == "rewrite":
+            _ask(ctx, f"Заменить всё содержимое документа {rel}? Старая версия сохранится в data/doc_backups.")
+        out = lib.edit(rel, action, text=text, find=find, replace=replace, sheet=sheet, cells=cells, source=ctx.source)
+        if ctx.bus is not None:
+            ctx.bus.publish({"type": "documents_changed", "path": rel})
+        return f"{rel}: {out}"
+    return _doc_call(run)
+
+
+# ---------- задачи ----------
+def _task(ctx: ToolContext, action: str, text: str = "", task_id: int = 0, due: str = "", priority: int = 1) -> str:
+    st = ctx.store
+    if action == "add":
+        if not text.strip():
+            raise ToolError("text: что за задача")
+        if due:
+            try:
+                dt.date.fromisoformat(due[:10])
+            except ValueError:
+                raise ToolError("due — дата ГГГГ-ММ-ДД") from None
+        tid = st.add_task(text.strip(), due=due[:10], priority=max(0, min(priority, 2)), source=ctx.source)
+        _changed(ctx, "tasks")
+        return f"Задача #{tid} добавлена: {text.strip()}" + (f" (срок {due[:10]})" if due else "")
+    if action == "list":
+        items = st.list_tasks(include_done=False)
+        if not items:
+            return "Открытых задач нет."
+        return "\n".join(f"#{t['id']}{' ❗' if t['priority'] >= 2 else ''} {t['text']}"
+                         + (f" (срок {t['due']})" if t["due"] else "") for t in items)
+    if not task_id:
+        raise ToolError("task_id: номер задачи из list")
+    if action == "done":
+        ok = st.set_task_done(task_id, True)
+    elif action == "undo":
+        ok = st.set_task_done(task_id, False)
+    elif action == "delete":
+        ok = st.delete_task(task_id)
+    else:
+        raise ToolError("action: add, list, done, undo или delete")
+    if not ok:
+        raise ToolError(f"задачи #{task_id} нет")
+    _changed(ctx, "tasks")
+    return {"done": f"Задача #{task_id} выполнена.", "undo": f"Задача #{task_id} снова открыта.",
+            "delete": f"Задача #{task_id} удалена."}[action]
+
+
+def _changed(ctx: ToolContext, what: str) -> None:
+    if ctx.bus is not None:
+        ctx.bus.publish({"type": "dashboard", "what": what})
+
+
+# ---------- зрение ----------
+def _vision_call(fn: Callable[[], str]) -> str:
+    from .vision import VisionError  # noqa: PLC0415
+
+    try:
+        return fn()
+    except VisionError as e:
+        raise ToolError(str(e)) from None
+
+
+def _look_at_screen(ctx: ToolContext, question: str = "", mode: str = "general") -> str:
+    from . import vision  # noqa: PLC0415
+
+    if ctx.request is None or ctx.brain_obj is None:
+        raise ToolError("на экран можно посмотреть только по просьбе в окне Джарвиса на этом компьютере "
+                        "(из Telegram и терминала — нельзя)")
+
+    def run() -> str:
+        provider, model = vision.pick(ctx.brain_obj, ctx.brain)
+        where = vision.where(ctx.brain_obj, provider, model)
+        ok, why, extra = ctx.request(
+            "screenshot", f"Джарвис просит посмотреть на экран: «{question or 'что на экране'}». Снимок увидите до "
+                          f"отправки и сможете выделить область. Анализ: {where}.",
+            {"question": question, "mode": mode, "where": where}, timeout=240)
+        if not ok:
+            raise ToolError(f"снимок не сделан: {why}")
+        shot = vision.SHOTS.get(str(extra.get("shot_id") or ""))
+        return _analyze_shot(ctx, shot, extra.get("crop"), question, mode, provider, model)
+    return _vision_call(run)
+
+
+def _analyze_shot(ctx: ToolContext, shot: Any, crop: Any, question: str, mode: str, provider: str, model: str) -> str:
+    from . import vision  # noqa: PLC0415
+
+    vs = vision.settings(ctx.store)
+    jpeg, w, h = vision.prepare(shot.data, crop if isinstance(crop, list) else None, vs["max_side"], vs["quality"])
+    saved = ""
+    try:
+        if vs["save_shots"] and shot.source in ("screen", "browser"):
+            saved = vision.save_shot(ctx.cfg, shot)        # хозяин сам включил «Сохранять снимки»
+        answer, provider, model = vision.analyze(ctx.brain_obj, jpeg, question, mode, provider, model)
+    except vision.VisionError as e:
+        vision.record(ctx.store, question=question, mode=mode, brain=provider, model=model, width=w, height=h,
+                      source=shot.source, chat_id=ctx.chat_id, error=str(e), saved_path=saved)
+        raise
+    finally:
+        vision.SHOTS.drop(shot.id)                           # снимок не остаётся в памяти после анализа
+    vision.record(ctx.store, question=question, mode=mode, answer=answer, brain=provider, model=model, width=w,
+                  height=h, source=shot.source, chat_id=ctx.chat_id, saved_path=saved)
+    return (f"Снимок {w}×{h} посмотрел {provider} ({model})" + (f", сохранён: {saved}" if saved else "")
+            + f". Что увидел:\n{answer}")
+
+
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
+
+
+def _analyze_image(ctx: ToolContext, path: str, question: str = "", mode: str = "general") -> str:
+    from . import vision  # noqa: PLC0415
+
+    if ctx.brain_obj is None:
+        raise ToolError("анализ картинок доступен в разговоре с Джарвисом")
+
+    def run() -> str:
+        target = _safe_path(ctx, path)
+        if not target.is_file():
+            raise ToolError(f"нет такого файла: {path}")
+        if target.suffix.lower() not in IMAGE_EXT:
+            raise ToolError("это не картинка: нужен PNG, JPG, WEBP, BMP или GIF из рабочей папки")
+        provider, model = vision.pick(ctx.brain_obj, ctx.brain)
+        rel = target.relative_to(ctx.cfg.workspace).as_posix()
+        if vision.is_external(ctx.brain_obj, provider):
+            saved = ctx.brain
+            ctx.brain = provider           # согласие спрашивается про ту модель, что увидит картинку
+            try:
+                _doc_consent(ctx, [rel], "изображение")
+            finally:
+                ctx.brain = saved
+        shot = vision.SHOTS.add(target.read_bytes(), "file", name=rel)
+        return _analyze_shot(ctx, shot, None, question, mode, provider, model)
+    return _vision_call(run)
+
+
 # ---------- реестр ----------
 TOOLS: list[Tool] = [
-    Tool("remember", "Запомнить надолго факт о хозяине или его делах (предпочтения, люди, планы, договорённости). "
-         "Пиши факт одной законченной фразой от третьего лица, например «Хозяин не ест острое».",
+    Tool("remember", "Запомнить надолго факт о хозяине или его делах одной законченной фразой от третьего лица "
+         "(«Хозяин не ест острое»). Пароли, ключи, номера карт и документов не сохраняются.",
          _obj({"fact": {"type": "string", "description": "Факт одной фразой"},
-               "important": {"type": "boolean", "description": "true — важное, что нужно помнить всегда "
-                                                              "(аллергия, имена близких, главные правила хозяина)"}},
+               "important": {"type": "boolean", "description": "true — помнить всегда (аллергия, имена близких)"},
+               "category": {"type": "string", "enum": ["personal", "preferences", "interests", "projects", "tasks",
+                                                       "events", "tech", ""],
+                            "description": "Категория; пусто — определю сам"},
+               "topic": {"type": "string", "description": "Тема через /, например «ALTRON/Разработка»"},
+               "expires_days": {"type": "integer", "description": "Сколько дней хранить (0 — всегда)"},
+               "priority": {"type": "integer", "description": "0 низкий, 1 обычный, 2 высокий"}},
               ["fact"]), _remember, "Запоминаю"),
-    Tool("recall", "Найти в долгой памяти факты по словам запроса. Используй, когда нужен контекст о хозяине, "
+    Tool("recall", "Найти в долгой памяти факты по смыслу запроса. Используй, когда нужен контекст о хозяине, "
          "которого нет в разговоре.",
-         _obj({"query": {"type": "string"}, "limit": {"type": "integer", "description": "Сколько фактов, по умолчанию 8"}},
+         _obj({"query": {"type": "string"}, "limit": {"type": "integer", "description": "Сколько фактов, по умолчанию 8"},
+               "category": {"type": "string", "enum": ["personal", "preferences", "interests", "projects", "tasks",
+                                                       "events", "tech", ""]}},
               ["query"]), _recall, "Вспоминаю"),
+    Tool("propose_memories", "Предложить хозяину сохранить в память полезные факты (из документа, решение ошибки "
+         "и т. п.): он отметит нужные галочками в окне. Используй вместо remember, когда хозяин сам не просил запомнить.",
+         _obj({"facts": {"type": "array", "items": {"type": "string"}, "description": "До 10 фактов, каждый — фраза"},
+               "reason": {"type": "string", "description": "Откуда факты, коротко"}}, ["facts"]),
+         _propose_memories, "Предлагаю запомнить"),
     Tool("forget", "Удалить факт из памяти по номеру (номер даёт recall).",
          _obj({"fact_id": {"type": "integer"}}, ["fact_id"]), _forget, "Забываю"),
     Tool("update_profile", "Сохранить основные данные хозяина: имя, город, язык общения, обращение «ты» или «вы», "
@@ -496,6 +870,49 @@ TOOLS: list[Tool] = [
          "Подходит для заметок, списков, черновиков, HTML-страниц.",
          _obj({"path": {"type": "string"}, "content": {"type": "string"}, "append": {"type": "boolean"}},
               ["path", "content"]), _write_file, "Пишу файл"),
+    Tool("documents", "Документы рабочей папки (PDF, DOCX, XLSX, TXT, MD): без search — список с форматом и датой; "
+         "с search — найти нужные места внутри документов (paths — только в этих файлах).",
+         _obj({"query": {"type": "string", "description": "Часть имени файла для списка"},
+               "search": {"type": "string", "description": "Что найти внутри документов"},
+               "paths": {"type": "array", "items": {"type": "string"}, "description": "Файлы для поиска"},
+               "limit": {"type": "integer"}}), _documents, "Смотрю документы"),
+    Tool("read_document", "Прочитать документ из рабочей папки (PDF, DOCX, XLSX, TXT, MD). Большой документ читается "
+         "частями: part — с какой части; query — только места про это; mode=overview — обзор для пересказа. "
+         "path — путь или часть имени.",
+         _obj({"path": {"type": "string"}, "part": {"type": "integer"}, "query": {"type": "string"},
+               "mode": {"type": "string", "enum": ["", "overview"]}}, ["path"]), _read_document, "Читаю документ"),
+    Tool("create_document", "Создать документ в рабочей папке: md, txt, docx, pdf или xlsx (таблица Excel). "
+         "content — Markdown (# заголовки, - списки, | таблицы |); для xlsx — строки таблицы через | или ;, "
+         "«## Имя» начинает лист, «=SUM(B2:B9)» — формула. Подходит и чтобы сохранить ответ в PDF/DOCX.",
+         _obj({"path": {"type": "string", "description": "Имя файла, например «Отчёты/Итоги мая»"},
+               "content": {"type": "string"},
+               "format": {"type": "string", "enum": ["md", "txt", "docx", "pdf", "xlsx", ""]},
+               "title": {"type": "string"}, "overwrite": {"type": "boolean"}}, ["path", "content"]),
+         _create_document, "Создаю документ"),
+    Tool("edit_document", "Изменить документ (txt, md, docx, xlsx; копия до правки сохраняется): append — дописать text; "
+         "replace — заменить find на replace; rewrite — заменить всё на text; set_cells — ячейки Excel "
+         "(cells «A1=Итого; B2=42», sheet — лист).",
+         _obj({"path": {"type": "string"},
+               "action": {"type": "string", "enum": ["append", "replace", "rewrite", "set_cells"]},
+               "text": {"type": "string"}, "find": {"type": "string"}, "replace": {"type": "string"},
+               "sheet": {"type": "string"}, "cells": {"type": "string"}}, ["path", "action"]),
+         _edit_document, "Правлю документ"),
+    Tool("task", "Список дел хозяина: add — добавить (text, due ГГГГ-ММ-ДД, priority 0–2), list — открытые, "
+         "done/undo — отметить, delete — удалить (task_id).",
+         _obj({"action": {"type": "string", "enum": ["add", "list", "done", "undo", "delete"]},
+               "text": {"type": "string"}, "task_id": {"type": "integer"}, "due": {"type": "string"},
+               "priority": {"type": "integer"}}, ["action"]), _task, "Работаю с задачами"),
+    Tool("look_at_screen", "Посмотреть на экран хозяина, когда он сам просит («посмотри на экран», «что за ошибка»). "
+         "Хозяин разрешает снимок, видит его и может выделить область. mode: ui — элементы интерфейса, ocr — текст, "
+         "error — объяснить ошибку, chart — график, help — помощь по программе.",
+         _obj({"question": {"type": "string", "description": "Что нужно понять на экране"},
+               "mode": {"type": "string", "enum": ["general", "ui", "ocr", "error", "chart", "help"]}}),
+         _look_at_screen, "Смотрю на экран"),
+    Tool("analyze_image", "Разобрать картинку из рабочей папки (PNG, JPG, WEBP): описать, прочитать текст, объяснить "
+         "ошибку или график. mode как у look_at_screen.",
+         _obj({"path": {"type": "string"}, "question": {"type": "string"},
+               "mode": {"type": "string", "enum": ["general", "ui", "ocr", "error", "chart", "help"]}}, ["path"]),
+         _analyze_image, "Смотрю картинку"),
     Tool("system_info", "Состояние этого компьютера: система, процессор, память, видеокарта, диск, батарея.",
          _obj({}), _system_info, "Смотрю компьютер"),
     Tool("open_url", "Открыть сайт или ссылку в браузере на компьютере хозяина. Если хозяин назвал сайт "
@@ -545,6 +962,34 @@ TOOLS: list[Tool] = [
 ]
 
 BY_NAME = {t.name: t for t in TOOLS}
+
+
+# Своя модель в Ollama работает с небольшим окном (num_ctx): описания всех инструментов заняли бы
+# его почти целиком, и модель забывала бы разговор. Поэтому ей передаются основные инструменты
+# всегда, а тематические — когда тема есть в сообщении хозяина или в последних репликах.
+# У Claude набор постоянный (кэш подсказки), Gemini и Grok получают все.
+TOPIC_TOOLS: dict[str, tuple[tuple[str, ...], str]] = {
+    "docs": (("documents", "read_document", "create_document", "edit_document"),
+             r"документ|файл|pdf|docx|word|ворд|excel|эксел|xlsx|таблиц|отч[её]т|договор|прочитай|перескаж|резюм|"
+             r"конспект|краткое содержание|\.md\b|\.txt\b|markdown|экспорт|сохрани\w* (?:в|как) |абзац|глав[аеуы]"),
+    "vision": (("look_at_screen", "analyze_image"),
+               r"экран|скрин|снимок|картин|изображ|фото|посмотри|что видишь|ошибк|график|диаграм|png|jpe?g"),
+    "tasks": (("task",), r"задач|список дел|мои дела|по делам|todo|to-do|надо сделать|нужно сделать|выполнил|выполнен"),
+    "windows": (("list_windows", "active_window", "window_action", "window_controls", "click_control",
+                 "open_windows_settings"),
+                r"окн|сверн|разверн|закрой|кнопк|нажми|нажать|параметр|настройк|bluetooth|блютуз|wi-?fi|вайфай|звук|"
+                r"дисплей|экран|переключ|уведомлен|обновлен|питани|микрофон|камер|меню"),
+    "memory": (("propose_memories",), r"запомн|памят|сохрани|факт|решени|не забудь"),
+}
+_TOPIC_RX = {k: re.compile(rx, re.IGNORECASE) for k, (_, rx) in TOPIC_TOOLS.items()}
+_TOPICAL = {name for names, _ in TOPIC_TOOLS.values() for name in names}
+
+
+def tools_for(text: str) -> list[Tool]:
+    """Инструменты для своей модели: основные + тематические по тексту (сообщение и недавние реплики)."""
+    wanted = {name for key, (names, _) in TOPIC_TOOLS.items() if _TOPIC_RX[key].search(text or "")
+              for name in names}
+    return [t for t in TOOLS if t.name not in _TOPICAL or t.name in wanted]
 
 
 CLAUDE_SKIP = {"internet_search"}  # у Claude поиск свой (web_search) — всегда без этого инструмента

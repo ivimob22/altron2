@@ -156,6 +156,26 @@ async function main() {
   const idleAndReady = () => page.waitForFunction(() => document.documentElement.dataset.state === "idle" &&
     !document.querySelector("#send").disabled, null, { timeout: 20000 }).then(() => true, () => false);
 
+  // ---------- 0. Главная панель — домашняя страница ----------
+  {
+    await page.waitForFunction(() => document.querySelectorAll("#widgets .widget .widget-body").length >= 5 &&
+      !document.querySelector("#widgets .widget .w-err")?.textContent.includes("Загружаю"), null, { timeout: 15000 }).catch(() => {});
+    const home = await page.evaluate(() => ({
+      view: document.documentElement.dataset.view,
+      homeVisible: !!document.querySelector("#home").offsetParent,
+      chatHidden: !document.querySelector("#chatView").offsetParent,
+      widgets: [...document.querySelectorAll("#widgets .widget")].map((w) => w.dataset.id),
+      clock: document.querySelector("#homeClock").textContent,
+      model: document.querySelector("#homeModel").textContent,
+    }));
+    check("Старт: главная панель, разговор скрыт", home.view === "home" && home.homeVisible && home.chatHidden, home.view);
+    check("Главная: виджеты на месте", ["weather", "reminders", "tasks", "chats", "documents", "pc", "model"].every((w) => home.widgets.includes(w)),
+      home.widgets.join(", "));
+    check("Главная: часы и модель", /^\d\d:\d\d$/.test(home.clock) && /fake/.test(home.model), `${home.clock} · ${home.model}`);
+    await page.click('[data-section="chat"]');
+    await sleep(300);
+  }
+
   // ---------- 1. Подключение ядра ----------
   {
     const info = await page.evaluate(() => ({
@@ -166,7 +186,7 @@ async function main() {
       state: window.PlasmaCore.state, dom: document.documentElement.dataset.state,
     }));
     check("Окно грузит plasma-core.js, AltronCore — то же ядро", info.api && !info.oldScript);
-    check("Каждое .orb окна получило ядро", info.cores.length === 4, `ядер ${info.cores.length}`);
+    check("Каждое .orb окна получило ядро", info.cores.length === 5, `ядер ${info.cores.length}`);
     check("Ядро рисует", info.renderer === "webgl" || info.renderer === "2d", info.renderer);
     check("Старт: окно и ядро idle", info.state === "idle" && info.dom === "idle");
   }
@@ -198,8 +218,10 @@ async function main() {
   await idleAndReady();
   {
     const s = await statesSince("tool");
-    check("Инструмент: processing → thinking → executing → thinking → idle",
-      seq(s) === "processing → thinking → executing → thinking → idle", seq(s));
+    // «Запомни …» сохраняется сразу: чип приходит через миллисекунды после начала, и короткое thinking
+    // перед executing браузер может не успеть показать — оба порядка верны.
+    check("Инструмент: processing → (thinking →) executing → thinking → idle",
+      ["processing → thinking → executing → thinking → idle", "processing → executing → thinking → idle"].includes(seq(s)), seq(s));
     check("Инструмент: ядро совпадает", coreMatches(s));
     const chip = await page.evaluate(() => document.querySelector("#messages").textContent.includes("Запоминаю"));
     check("Инструмент: чип «Запоминаю» показан", chip);
@@ -318,6 +340,25 @@ async function main() {
   // ответ ещё печатается — останавливаем, чтобы не мешал дальше
   if (await page.isVisible("#stopBtn")) await page.click("#stopBtn");
   await idleAndReady();
+
+  // Перебивание: Джарвис говорит, человек говорит своё — речь и ответ обрываются, новая просьба уходит.
+  await sleep(500);
+  await page.evaluate(() => window.__say("Джарвис, расскажи долго"));
+  await waitState("speaking", 20000);
+  await mark("barge");
+  const users0 = await page.evaluate(() => document.querySelectorAll(".msg.user").length);
+  await page.evaluate(() => window.__say("нет лучше скажи как дела", false));
+  await sleep(250);
+  const bargeQuiet = await page.evaluate(() => !speechSynthesis.speaking);
+  await page.evaluate(() => window.__say("нет лучше скажи как дела"));
+  const bargeSent = await page.waitForFunction((n) => document.querySelectorAll(".msg.user").length > n &&
+    [...document.querySelectorAll(".msg.user")].pop().textContent.includes("скажи как дела"), users0, { timeout: 15000 })
+    .then(() => true, () => false);
+  check("Перебивание: речь оборвалась на полуслове, новая просьба отправлена", bargeQuiet && bargeSent,
+    seq(await statesSince("barge")));
+  await waitState("speaking", 15000);
+  await page.evaluate(() => window.__say("стоп"));
+  await idleAndReady();
   await sleep(9000);                                            // окно продолжения разговора закрывается само
 
   await mark("micoff");
@@ -353,7 +394,20 @@ async function main() {
   }
   await page.evaluate(() => document.querySelector("#aboutDialog").close());
 
-  // ---------- 9. Без лишнего ----------
+  // ---------- 9. Раскладка главной переживает перезагрузку ----------
+  {
+    await page.click('[data-section="home"]');
+    await page.click("#homeEdit");
+    await page.click('#widgets .widget[data-id="tasks"] .w-tools button[title="Во всю ширину"]');
+    await sleep(600);
+    await page.reload({ waitUntil: "load" });
+    await page.waitForFunction(() => document.querySelector('#widgets .widget[data-id="tasks"]'), null, { timeout: 15000 }).catch(() => {});
+    const size = await page.evaluate(() => document.querySelector('#widgets .widget[data-id="tasks"]')?.dataset.size);
+    check("Главная: размер виджета сохранился после перезагрузки", size === "l", size);
+    await page.evaluate(() => fetch("/api/dashboard/reset", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }));
+  }
+
+  // ---------- 10. Без лишнего ----------
   {
     const cnt = await page.evaluate(() => ({ s: window.PlasmaCore.stats(), canvases: document.querySelectorAll("canvas").length }));
     check("Нет ошибок в консоли", errors.length === 0, errors.slice(0, 3).join(" | "));

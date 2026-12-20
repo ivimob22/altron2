@@ -76,6 +76,25 @@ DEFAULT_FIXES = """клод код = Claude Code
 MAX_PROMPT = 800   # подсказка Whisper — не больше ~224 токенов
 
 
+VOICE_MODES = ("button", "dialog", "wake")
+
+
+def guess_lang(text: str) -> str:
+    """Язык фразы по буквам: ru, uk, kk, en или "" (не понять). Для озвучки ответа нужным голосом."""
+    letters = [ch for ch in text.lower() if ch.isalpha()]
+    if not letters:
+        return ""
+    cyr = sum(1 for ch in letters if "а" <= ch <= "я" or ch in "ёіїєґәғқңөұүһ")
+    if cyr >= len(letters) * 0.5:
+        if any(ch in "әғқңөұүһ" for ch in letters):
+            return "kk"
+        if any(ch in "їєґ" for ch in letters):
+            return "uk"
+        return "ru"
+    lat = sum(1 for ch in letters if "a" <= ch <= "z")
+    return "en" if lat >= len(letters) * 0.5 else ""
+
+
 @dataclass
 class VoiceSettings:
     stt_engine: str = "browser"
@@ -94,6 +113,13 @@ class VoiceSettings:
     vad_threshold: float = 0.015      # громкость, выше которой звук считается речью
     fixes: str = DEFAULT_FIXES        # «что слышится = что имелось в виду», по строке на замену
     hotwords: str = ""                # свои слова для Whisper через запятую: имена, названия, термины
+    # Голос 2.0
+    mode: str = "wake"                # button — по кнопке; dialog — разговор без имени; wake — по имени «Джарвис»
+    barge_in: bool = True             # перебить Джарвиса голосом, пока он говорит
+    barge_ratio: float = 2.5          # во сколько раз голос должен быть громче фона, чтобы перебить
+    dialog_idle_s: int = 60           # в режиме диалога микрофон выключается сам после такой тишины (сек)
+    lang_mode: str = "fixed"          # fixed — язык из lang; auto — Whisper сам определяет язык фразы
+    adaptive_vad: bool = True         # порог речи подстраивается под шум комнаты
 
     def public(self) -> dict:
         return asdict(self)
@@ -136,8 +162,22 @@ def _check(name: str, value: Any) -> Any:
         value = float(str(value).replace(",", "."))
         if not 0 <= value <= 1:
             raise ValueError("volume: от 0 до 1")
-    elif name == "stream_sentences":
+    elif name in ("stream_sentences", "barge_in", "adaptive_vad"):
         value = value if isinstance(value, bool) else str(value).lower() in ("1", "true", "on", "да")
+    elif name == "mode":
+        if value not in VOICE_MODES:
+            raise ValueError(f"mode: одно из {', '.join(VOICE_MODES)}")
+    elif name == "lang_mode":
+        if value not in ("fixed", "auto"):
+            raise ValueError("lang_mode: fixed или auto")
+    elif name == "barge_ratio":
+        value = float(str(value).replace(",", "."))
+        if not 1.2 <= value <= 8:
+            raise ValueError("barge_ratio: от 1,2 до 8")
+    elif name == "dialog_idle_s":
+        value = int(value)
+        if not 10 <= value <= 900:
+            raise ValueError("dialog_idle_s: от 10 до 900 секунд")
     elif name == "vad_silence_ms":
         value = int(value)
         if not 300 <= value <= 5000:
@@ -416,11 +456,13 @@ class WhisperEngine:
     def transcribe(self, samples: list[float], lang: str, prompt: str = "") -> str:
         import numpy as np  # noqa: PLC0415 — приходит вместе с faster-whisper
 
-        # initial_prompt подсказывает написание: «Claude Code», а не «клод код»
-        segments, _ = self.model.transcribe(np.asarray(samples, dtype=np.float32), language=lang[:2] or None,
-                                            beam_size=1, vad_filter=False, condition_on_previous_text=False,
-                                            initial_prompt=prompt or None)
-        return " ".join(seg.text.strip() for seg in segments).strip()
+        # initial_prompt подсказывает написание: «Claude Code», а не «клод код»; lang "" — язык определит Whisper
+        segments, info = self.model.transcribe(np.asarray(samples, dtype=np.float32), language=lang[:2] or None,
+                                               beam_size=1, vad_filter=False, condition_on_previous_text=False,
+                                               initial_prompt=prompt or None)
+        text = " ".join(seg.text.strip() for seg in segments).strip()
+        self.last_lang = str(getattr(info, "language", "") or "") or guess_lang(text)
+        return text
 
 
 class SherpaEngine:
@@ -532,6 +574,10 @@ class Voice:
         raise VoiceError("Распознавание идёт в браузере: локальный движок не выбран.")
 
     def transcribe(self, wav: bytes) -> str:
+        return self.recognize(wav)["text"]
+
+    def recognize(self, wav: bytes) -> dict:
+        """Фраза (WAV) → {"text", "lang"}: текст и язык фразы (ru, en, kk…), чтобы ответить и озвучить на нём."""
         s = self.settings()
         samples, rate = read_wav(wav)
         samples = resample(samples, rate)
@@ -541,7 +587,11 @@ class Voice:
                 self._engine = self._make(s)
             engine = self._engine[1]
             prompt = whisper_prompt(s, self._app_names()) if s.stt_engine == "whisper" else ""
-            return engine.transcribe(samples, s.lang, prompt)
+            auto = s.lang_mode == "auto" and s.stt_engine == "whisper"
+            text = engine.transcribe(samples, "" if auto else s.lang, prompt)
+            # язык фразы: от Whisper (сам определил) или по буквам
+            lang = (getattr(engine, "last_lang", "") if auto else "") or guess_lang(text) or s.lang[:2]
+        return {"text": text, "lang": lang}
 
     def _key(self, s: VoiceSettings) -> tuple:
         if s.stt_engine == "whisper":

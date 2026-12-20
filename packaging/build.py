@@ -50,6 +50,12 @@ def pyinstaller_args(onefile: bool = False, console: bool = False, voice: bool =
     for pkg in ("pywinauto", "comtypes"):
         if available(pkg):
             args += ["--collect-submodules", pkg]
+    # Документы и зрение подключаются внутри функций; у python-docx в пакете ещё и шаблон документа.
+    for pkg in ("pypdf", "openpyxl", "fpdf", "PIL"):
+        if available(pkg):
+            args += ["--collect-submodules", pkg]
+    if available("docx"):
+        args += ["--collect-all", "docx"]
     if available("webview"):
         args += ["--collect-submodules", "webview"]
     # faster-whisper (CTranslate2, PyAV, токенизаторы — сотни МБ) в exe не кладём: распознавание Whisper —

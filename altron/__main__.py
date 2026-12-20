@@ -242,6 +242,15 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             line(True, f"пакет {mod}")
         except ImportError:
             line(False, f"пакет {mod}", "выполните ./install.sh (или pip install -r requirements.txt)")
+    # Документы и зрение: без этих пакетов Джарвис работает, но не читает и не пишет эти форматы.
+    for mod, pip, what in (("pypdf", "pypdf", "чтение PDF"), ("docx", "python-docx", "Word"),
+                           ("openpyxl", "openpyxl", "Excel"), ("fpdf", "fpdf2", "запись PDF"),
+                           ("PIL", "Pillow", "снимки экрана и картинки")):
+        try:
+            __import__(mod)
+            line(True, f"пакет {pip} ({what})")
+        except ImportError:
+            line(False, f"пакет {pip} ({what})", f"pip install {pip} (или ./install.sh)", soft=True)
     try:
         cfg = config_mod.load(args.home)
         cfg_file = cfg.home / "config" / "config.yaml"
