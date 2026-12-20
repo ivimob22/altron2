@@ -26,6 +26,12 @@
     return n;
   }
   const btn = (text, onclick, cls = "btn", title = "") => el("button", { type: "button", class: cls, text, onclick, title: title || null });
+  // Кнопка-значок: SVG из набора index.html, подпись — во всплывающей подсказке и для экранного диктора.
+  const ibtn = (name, onclick, cls = "", title = "") => {
+    const b = el("button", { type: "button", class: cls, onclick, title: title || null, "aria-label": title || null });
+    b.innerHTML = J.icon(name);
+    return b;
+  };
   const MONTHS = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
   function fmtDate(iso, withTime = true) {
     if (!iso) return "";
@@ -66,13 +72,21 @@
   const fail = (what) => (e) => J.toast(`${what}: ${e.message}`);
 
   // ================= тема =================
+  let themeTimer = null;
   function applyTheme(theme) {
     const t = theme === "altron" ? "altron" : "jarvis";
-    document.documentElement.dataset.theme = t;
+    const html = document.documentElement;
+    if (html.dataset.theme !== t && document.body.dataset.ready) {      // плавная смена цветов, только при переключении
+      html.classList.add("theme-switching");
+      clearTimeout(themeTimer);
+      themeTimer = setTimeout(() => html.classList.remove("theme-switching"), 650);
+    }
+    html.dataset.theme = t;
     if (J.core.setPalette) J.core.setPalette(t);
     try { localStorage.setItem("altron.theme", t); } catch {}
     $("homeLogo").textContent = t === "altron" ? "ALTRON" : (J.els.assistantName.textContent || "Джарвис").toUpperCase();
-    document.querySelector('meta[name="theme-color"]').content = t === "altron" ? "#050506" : "#01060d";
+    document.querySelector('meta[name="theme-color"]').content = t === "altron" ? "#040404" : "#02060c";
+    J.emit("theme", t);
   }
   applyTheme(localStorage.getItem("altron.theme") || "jarvis");
 
@@ -147,30 +161,36 @@
     const pc = dash.data.pc;
     const linkOk = J.els.linkChip.dataset.on === "1";
     if (!linkOk) { sys.textContent = "Система: нет связи с Джарвисом"; sys.dataset.kind = "bad"; }
-    else if (pc && !pc.error && (pc.warnings || []).length) { sys.textContent = "⚠ " + pc.warnings[0]; sys.dataset.kind = "busy"; }
+    else if (pc && !pc.error && (pc.warnings || []).length) { sys.textContent = pc.warnings[0]; sys.dataset.kind = "busy"; }
     else if (pc && !pc.error) {
       const bits = [pc.cpu ? `ЦП ${Math.round(pc.cpu.percent)}%` : "", pc.ram ? `ОЗУ ${Math.round(pc.ram.percent)}%` : "",
         pc.vram && pc.vram.percent != null ? `VRAM ${Math.round(pc.vram.percent)}%` : ""].filter(Boolean);
       sys.textContent = "Система: в норме" + (bits.length ? " · " + bits.join(" · ") : ""); sys.dataset.kind = "on";
     } else { sys.textContent = "Система: на связи"; sys.dataset.kind = "on"; }
     const mode = J.voiceMode();
-    $("homeHint").textContent = mode === "wake" ? "Скажите «Джарвис, …» (включите 🎙 вверху) или нажмите «Сказать»."
-      : mode === "dialog" ? "Режим диалога: включите микрофон 🎙 вверху и говорите без имени." : "Нажмите «Сказать» и произнесите просьбу.";
+    $("homeHint").textContent = mode === "wake" ? "Скажите «Джарвис, …» — включите микрофон вверху — или нажмите кнопку микрофона в строке команды."
+      : mode === "dialog" ? "Режим диалога: включите микрофон вверху и говорите без имени." : "Нажмите кнопку микрофона в строке команды (Alt+V) и произнесите просьбу.";
   }
 
+  const WIDGET_ICON = { weather: "weather", reminders: "bell", tasks: "tasks", chats: "chat", documents: "docs",
+                        pc: "monitor", cpu: "chip", ram: "ram", vram: "gpu", model: "ai" };
+  let widgetsShown = false;           // плавное появление карточек — только при первом показе панели
   function renderWidgets() {
     grid.innerHTML = "";
+    let n = 0;
     for (const w of dash.layout.widgets) {
       if (w.hidden) continue;
-      const card = el("section", { class: "widget", dataset: { id: w.id, size: w.size }, "aria-label": dash.titles[w.id] || w.id });
+      const card = el("section", { class: "widget" + (widgetsShown ? "" : " enter"), dataset: { id: w.id, size: w.size }, "aria-label": dash.titles[w.id] || w.id });
+      card.style.setProperty("--i", n++);
       const tools = el("div", { class: "w-tools" },
         btn("◀", () => moveWidget(w.id, -1), "", "Раньше"),
         btn("▶", () => moveWidget(w.id, 1), "", "Позже"),
         ...["s", "m", "l"].map((sz) => el("button", { type: "button", text: sz.toUpperCase(), "aria-pressed": String(w.size === sz),
           title: { s: "Маленький", m: "Средний", l: "Во всю ширину" }[sz], onclick: () => { w.size = sz; saveLayout(); } })),
-        btn("✕", () => { w.hidden = true; saveLayout(); }, "", "Скрыть"));
-      card.append(el("div", { class: "widget-head" }, el("h4", { text: dash.titles[w.id] || w.id }), tools),
-        el("div", { class: "widget-body" }));
+        ibtn("close", () => { w.hidden = true; saveLayout(); }, "", "Скрыть"));
+      const head = el("div", { class: "widget-head" }, el("h4", { text: dash.titles[w.id] || w.id }), tools);
+      head.insertAdjacentHTML("afterbegin", J.icon(WIDGET_ICON[w.id] || "info"));
+      card.append(head, el("div", { class: "widget-body" }));
       card.draggable = dash.editing;
       card.addEventListener("dragstart", (e) => { dash.drag = w.id; card.classList.add("dragging"); e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", w.id); });
       card.addEventListener("dragend", () => { dash.drag = null; card.classList.remove("dragging"); for (const c of grid.children) c.classList.remove("drop-before"); });
@@ -180,7 +200,8 @@
       grid.append(card);
       renderBody(w.id);
     }
-    if (!grid.children.length) grid.append(el("p", { class: "muted small", text: "Все виджеты скрыты — «✎ Настроить панель» → «Добавить»." }));
+    if (!grid.children.length) grid.append(el("p", { class: "muted small", text: "Все виджеты скрыты — «Настроить панель» → «Добавить»." }));
+    if (n) setTimeout(() => { widgetsShown = true; }, 50);
   }
   function moveWidget(id, dir) {
     const list = dash.layout.widgets, vis = list.filter((w) => !w.hidden);
@@ -202,14 +223,23 @@
     const b = body(id);
     if (!b) return;
     const d = dash.data[id];
+    // Показатели ПК обновляются на месте: цифры и графики сдвигаются, карточка не перерисовывается.
+    if (d && !d.error && LIVE[id] && b.dataset.live === "1") { LIVE[id](b, d); return; }
     b.innerHTML = "";
-    if (!d) { b.append(el("p", { class: "w-err", text: "Загружаю…" })); return; }
+    delete b.dataset.live;
+    if (!d) {
+      b.setAttribute("aria-busy", "true");
+      b.append(el("div", { class: "skel", style: "width:62%" }), el("div", { class: "skel", style: "width:88%" }), el("div", { class: "skel", style: "width:45%" }));
+      return;
+    }
+    b.removeAttribute("aria-busy");
     if (d.error) {
       b.append(el("p", { class: "w-err", text: d.error }));
       if (id === "weather" && d.need_city) b.append(cityForm());
       return;
     }
     (WIDGET_RENDER[id] || (() => {}))(b, d);
+    if (LIVE[id]) { b.dataset.live = "1"; LIVE[id](b, d); }
   }
   function cityForm() {
     const input = el("input", { placeholder: "Ваш город", maxLength: 80, "aria-label": "Город" });
@@ -232,7 +262,7 @@
       for (const day of (d.days || []).slice(0, 3)) {
         const dt = new Date(day.date + "T12:00:00");
         days.append(el("div", {}, el("b", { text: dt.toLocaleDateString("ru-RU", { weekday: "short" }) }), " ",
-          `${Math.round(day.min)}…${Math.round(day.max)}°`, el("br"), day.text || "", day.rain != null ? ` · ☂ ${day.rain}%` : ""));
+          `${Math.round(day.min)}…${Math.round(day.max)}°`, el("br"), day.text || "", day.rain != null ? ` · осадки ${day.rain}%` : ""));
       }
       b.append(days);
     },
@@ -240,8 +270,8 @@
       if (!d.items.length) { b.append(emptyLine("Напоминаний нет. Скажите: «напомни завтра в 9 позвонить врачу».")); return; }
       const ul = el("ul");
       for (const r of d.items) {
-        ul.append(el("li", {}, el("span", { class: "when", text: fmtDate(r.due) }), el("span", { class: "grow", text: r.text + (r.repeat !== "none" ? " 🔁" : ""), title: r.text }),
-          btn("✕", async () => { try { await del(`/api/reminders/${r.id}`); refreshData(["reminders"]); } catch (e) { fail("Не удалилось")(e); } }, "x", "Удалить напоминание")));
+        ul.append(el("li", {}, el("span", { class: "when", text: fmtDate(r.due) }), el("span", { class: "grow", text: r.text + (r.repeat !== "none" ? " · повтор" : ""), title: r.text }),
+          ibtn("close", async () => { try { await del(`/api/reminders/${r.id}`); refreshData(["reminders"]); } catch (e) { fail("Не удалилось")(e); } }, "x", "Удалить напоминание")));
       }
       b.append(ul);
       if (d.total > d.items.length) b.append(el("div", { class: "muted small", text: `и ещё ${d.total - d.items.length}` }));
@@ -251,9 +281,9 @@
       for (const t of d.items) {
         const box = el("input", { type: "checkbox", title: "Сделано", "aria-label": "Сделано: " + t.text });
         box.addEventListener("change", async () => { try { await patch(`/api/tasks/${t.id}`, { done: true }); refreshData(["tasks"]); } catch (e) { fail("Не получилось")(e); } });
-        ul.append(el("li", {}, box, el("span", { class: "grow", text: (t.priority === 2 ? "❗ " : "") + t.text, title: t.text }),
+        ul.append(el("li", {}, box, el("span", { class: "grow" + (t.priority === 2 ? " prio" : ""), text: t.text, title: t.priority === 2 ? "Важно: " + t.text : t.text }),
           t.due ? el("span", { class: "when", text: fmtDate(t.due, false) }) : null,
-          btn("✕", async () => { try { await del(`/api/tasks/${t.id}`); refreshData(["tasks"]); } catch (e) { fail("Не удалилось")(e); } }, "x", "Удалить задачу")));
+          ibtn("close", async () => { try { await del(`/api/tasks/${t.id}`); refreshData(["tasks"]); } catch (e) { fail("Не удалилось")(e); } }, "x", "Удалить задачу")));
       }
       if (!d.items.length) b.append(emptyLine("Задач нет."));
       else b.append(ul);
@@ -262,7 +292,7 @@
         e.preventDefault();
         if (!input.value.trim()) return;
         try { await J.postJSON("/api/tasks", { text: input.value.trim() }); input.value = ""; refreshData(["tasks"]); } catch (err) { fail("Не добавилось")(err); }
-      } }, input, el("button", { class: "btn", type: "submit", text: "＋" })));
+      } }, input, (() => { const b = el("button", { class: "btn", type: "submit", title: "Добавить задачу", "aria-label": "Добавить задачу" }); b.innerHTML = J.icon("plus"); return b; })()));
     },
     chats(b, d) {
       if (!d.items.length) { b.append(emptyLine("Разговоров ещё не было.")); return; }
@@ -276,7 +306,7 @@
     documents(b, d) {
       const ul = el("ul");
       for (const x of d.items) {
-        ul.append(el("li", {}, el("span", { class: "fmt", text: (x.ext || "").replace(".", "").toUpperCase() }),
+        ul.append(el("li", {}, el("span", { class: "fmt", dataset: { ext: (x.ext || "").replace(".", "").toLowerCase() }, text: (x.ext || "").replace(".", "").toUpperCase() }),
           el("button", { type: "button", class: "link grow", text: x.name, title: x.path, onclick: () => openDocs(x.path) }),
           el("span", { class: "when", text: fmtDate(x.opened > x.mtime ? x.opened : x.mtime) })));
       }
@@ -285,19 +315,9 @@
       b.append(el("div", { class: "row-form" }, btn("Все документы", () => J.openSection("docs"), "btn ghost small-btn")));
     },
     pc(b, d) {
-      if (d.cpu) b.append(J.meter("Процессор", d.cpu.percent, pct(d.cpu.percent)));
-      if (d.ram) b.append(J.meter("Память", d.ram.percent, `${J.GB(d.ram.used)} / ${J.GB(d.ram.total)} ГБ`));
-      if (d.vram) b.append(J.meter("Видеопамять", d.vram.percent, `${J.GB(d.vram.used)} / ${J.GB(d.vram.total)} ГБ`));
-      if (!d.cpu && !d.ram) b.append(emptyLine("Нет пакета psutil — процессор и память не видны."));
-      for (const w of d.warnings || []) b.append(el("div", { class: "warn small", text: "⚠ " + w }));
-      if ((d.models || []).length) b.append(el("div", { class: "muted small", text: "В памяти: " + d.models.map((m) => `${m.name} (${m.gpu_percent ?? 100}% в видеокарте)`).join(", ") }));
+      b.append(el("div", { class: "w-meters" }), el("div", { class: "w-extra" }));
     },
-    cpu(b, d) { b.append(el("div", { class: "big", text: pct(d.cpu.percent) }), el("div", { class: "muted small", text: `${d.cpu.threads || "?"} потоков` })); },
-    ram(b, d) { b.append(el("div", { class: "big", text: pct(d.ram.percent) }), el("div", { class: "muted small", text: `${J.GB(d.ram.used)} из ${J.GB(d.ram.total)} ГБ` })); },
-    vram(b, d) {
-      b.append(el("div", { class: "big", text: pct(d.vram.percent) }),
-        el("div", { class: "muted small", text: `${J.GB(d.vram.used)} из ${J.GB(d.vram.total)} ГБ · ${d.vram.name}${d.vram.load != null ? ` · загрузка ${Math.round(d.vram.load)}%` : ""}` }));
-    },
+    cpu: bigStat, ram: bigStat, vram: bigStat,
     model(b, d) {
       if (!d.brain) { b.append(emptyLine(d.note || "Мозг не подключён."), btn("Подключить", () => J.openSection("ai"), "btn primary small-btn")); return; }
       b.append(el("div", { class: "big", style: "font-size:22px", text: d.brain_name }), el("div", { class: "muted small", text: d.model || "" }));
@@ -307,12 +327,45 @@
     },
   };
 
+  // Большое число + подпись + мини-график за последние ~3 минуты (замер раз в 5 с).
+  function bigStat(b) {
+    b.append(el("div", { class: "big" }), el("div", { class: "muted small sub" }));
+    b.insertAdjacentHTML("beforeend", `<svg class="spark" viewBox="0 0 100 30" preserveAspectRatio="none" aria-hidden="true"></svg>`);
+  }
+  function setBig(b, key, v, sub) {
+    const p = v == null ? null : Math.max(0, Math.min(100, v));
+    b.querySelector(".big").textContent = pct(p);
+    b.querySelector(".sub").textContent = sub;
+    b.dataset.level = p > 90 ? "hot" : p > 70 ? "warm" : "ok";
+    b.querySelector(".spark").innerHTML = J.sparkSvg(J.pushHist(key, p || 0));
+  }
+  const LIVE = {
+    pc(b, d) {
+      const box = b.querySelector(".w-meters"), extra = b.querySelector(".w-extra");
+      for (const m of box.querySelectorAll(".meter")) delete m.dataset.seen;
+      if (d.cpu) J.liveMeter(box, "w-cpu", "Процессор", d.cpu.percent, pct(d.cpu.percent));
+      if (d.ram) J.liveMeter(box, "w-ram", "Память", d.ram.percent, `${J.GB(d.ram.used)} / ${J.GB(d.ram.total)} ГБ`);
+      if (d.vram) J.liveMeter(box, "w-vram", "Видеопамять", d.vram.percent, `${J.GB(d.vram.used)} / ${J.GB(d.vram.total)} ГБ`);
+      for (const m of box.querySelectorAll(".meter:not([data-seen])")) m.remove();
+      extra.innerHTML = "";
+      if (!d.cpu && !d.ram) extra.append(emptyLine("Нет пакета psutil — процессор и память не видны."));
+      for (const w of d.warnings || []) extra.append(el("div", { class: "warn small", text: w }));
+      if ((d.models || []).length) extra.append(el("div", { class: "muted small", text: "В памяти: " + d.models.map((m) => `${m.name} (${m.gpu_percent ?? 100}% в видеокарте)`).join(", ") }));
+    },
+    cpu(b, d) { if (d.cpu) setBig(b, "w-cpu-big", d.cpu.percent, `${d.cpu.threads || "?"} потоков`); },
+    ram(b, d) { if (d.ram) setBig(b, "w-ram-big", d.ram.percent, `${J.GB(d.ram.used)} из ${J.GB(d.ram.total)} ГБ`); },
+    vram(b, d) {
+      if (d.vram) setBig(b, "w-vram-big", d.vram.percent,
+        `${J.GB(d.vram.used)} из ${J.GB(d.vram.total)} ГБ · ${d.vram.name}${d.vram.load != null ? ` · загрузка ${Math.round(d.vram.load)}%` : ""}`);
+    },
+  };
+
   // панель: настройка, быстрая команда, голос
   $("homeEdit").addEventListener("click", () => {
     dash.editing = !dash.editing;
     home.classList.toggle("editing", dash.editing);
     $("homeEdit").setAttribute("aria-pressed", String(dash.editing));
-    $("homeEdit").textContent = dash.editing ? "✓ Готово" : "✎ Настроить панель";
+    $("homeEdit").innerHTML = J.icon(dash.editing ? "check" : "edit") + (dash.editing ? " Готово" : " Настроить панель");
     $("homeEditBar").hidden = !dash.editing;
     for (const c of grid.querySelectorAll(".widget")) c.draggable = dash.editing;
   });
@@ -325,7 +378,7 @@
     saveLayout().then(() => refreshData([w.id]));
   });
   $("homeReset").addEventListener("click", async () => {
-    if (!confirm("Вернуть панель как было: все виджеты, порядок и размер по умолчанию?")) return;
+    if (!(await J.ask("Вернуть панель как было: все виджеты, порядок и размер по умолчанию?"))) return;
     try { setLayout((await J.postJSON("/api/dashboard/reset", {})).layout); refreshData(); } catch (e) { fail("Не получилось")(e); }
   });
   $("quickForm").addEventListener("submit", (e) => {
@@ -386,17 +439,23 @@
   function renderDocsList(items) {
     const list = $("docsList");
     list.innerHTML = "";
-    if (!items.length) { list.append(el("p", { class: "muted small", style: "padding:10px", text: "Документов нет. Добавьте файл или попросите Джарвиса создать документ." })); return; }
+    if (!items.length) {
+      const e = el("div", { class: "empty-state" }, el("span", { text: "Документов нет. Добавьте файл или попросите Джарвиса создать документ." }));
+      e.insertAdjacentHTML("afterbegin", J.icon("docs"));
+      list.append(e);
+      return;
+    }
     for (const d of items) {
       const pick = el("input", { type: "checkbox", title: "Выбрать для вопроса по нескольким документам", checked: docs.selected.has(d.path) });
       pick.addEventListener("click", (e) => e.stopPropagation());
       pick.addEventListener("change", () => { if (pick.checked) docs.selected.add(d.path); else docs.selected.delete(d.path); renderMulti(); });
-      const status = { ready: "", new: " · не прочитан", changed: " · изменён — перечитаю", error: " · ошибка чтения" }[d.status] ?? "";
+      const status = { new: "не прочитан", changed: "изменён", error: "ошибка" }[d.status] || "";
       const dir = d.path.includes("/") ? d.path.slice(0, d.path.lastIndexOf("/")) + " · " : "";
       const item = el("div", { class: "doc-item" + (d.path === docs.current ? " active" : ""), tabIndex: 0, dataset: { path: d.path } },
-        el("span", { class: "fmt", text: (d.ext || "").replace(".", "").toUpperCase() }),
+        el("span", { class: "fmt", dataset: { ext: (d.ext || "").replace(".", "").toLowerCase() }, text: (d.ext || "").replace(".", "").toUpperCase() }),
         el("span", { class: "name", text: d.name, title: d.path }), pick,
-        el("span", { class: "sub", text: `${dir}${fmtDate(d.mtime)} · ${fmtSize(d.size)}${status}` }));
+        el("span", { class: "sub" }, `${dir}${fmtDate(d.mtime)} · ${fmtSize(d.size)}`,
+          status ? el("span", { class: "st-pill", dataset: { st: d.status }, text: status, title: d.status === "changed" ? "Файл изменён — Джарвис перечитает его" : null }) : null));
       item.addEventListener("click", () => previewDoc(d.path));
       item.addEventListener("keydown", (e) => { if (e.key === "Enter") previewDoc(d.path); });
       list.append(item);
@@ -411,7 +470,7 @@
     for (const n of $("docsList").children) n.classList && n.classList.toggle("active", n.dataset.path === path);
     const box = $("docsPreview");
     box.innerHTML = "";
-    box.append(el("p", { class: "muted small", text: "Читаю…" }));
+    box.append(el("div", { class: "skel", style: "width:40%;height:18px" }), el("div", { class: "skel", style: "width:75%" }), el("div", { class: "skel", style: "width:90%" }), el("div", { class: "skel", style: "width:60%" }));
     let r;
     try { r = await J.api(`/api/documents/preview?path=${enc(path)}`); } catch (e) {
       box.innerHTML = ""; box.append(el("p", { class: "error", text: "Не прочитался: " + e.message.replace(/^\d+ /, "") })); return;
@@ -425,14 +484,14 @@
     box.append(el("div", { class: "actions" },
       btn("Кратко", () => ask(`Кратко перескажи документ «${d.path}»: главное в 5–7 пунктах.`), "btn primary"),
       btn("Подробно", () => ask(`Подробно перескажи документ «${d.path}» по разделам.`)),
-      btn("Спросить…", () => { const q = prompt(`Вопрос по документу «${d.name}»:`); if (q && q.trim()) ask(`Ответь по документу «${d.path}»: ${q.trim()}`); }),
+      btn("Спросить…", async () => { const q = await J.askText(`Вопрос по документу «${d.name}»:`, "", { title: "Вопрос по документу", ok: "Спросить" }); if (q && q.trim()) ask(`Ответь по документу «${d.path}»: ${q.trim()}`); }),
       btn("Факты в память", () => ask(`Найди в документе «${d.path}» факты обо мне, моих проектах и делах, которые стоит запомнить, и предложи их сохранить (propose_memories). Сам ничего не запоминай.`),
         "btn", "Джарвис предложит факты — сохраните только отмеченные"),
       btn("Открыть", async () => { try { await J.postJSON("/api/documents/open", { path: d.path }); } catch (e) { fail("Не открылся")(e); } }, "btn ghost"),
       el("a", { class: "btn ghost", href: `/api/documents/file?path=${enc(d.path)}`, download: d.name, text: "Скачать" }),
       btn("Перечитать", async () => { try { await J.postJSON("/api/documents/index", { path: d.path }); previewDoc(d.path); } catch (e) { fail("Не перечитался")(e); } }, "btn ghost"),
       btn("Удалить", async () => {
-        if (!confirm(`Удалить «${d.name}»? Файл уйдёт в корзину Джарвиса (data/trash).`)) return;
+        if (!(await J.ask(`Удалить «${d.name}»? Файл уйдёт в корзину Джарвиса (data/trash).`))) return;
         try { await del(`/api/documents?path=${enc(d.path)}`); docs.current = ""; box.innerHTML = ""; loadDocs(); J.toast("Документ в корзине Джарвиса."); } catch (e) { fail("Не удалился")(e); }
       }, "btn ghost")));
     if ((d.outline || []).length) {
@@ -445,7 +504,7 @@
   }
 
   // Документ в разговор: если отвечает внешний ИИ — сначала понятное согласие (или запрет из настройки).
-  function askDocs(paths, text) {
+  async function askDocs(paths, text) {
     const info = docs.info || {};
     const a = info.active || {};
     if (a.external && info.external === "never") {
@@ -454,7 +513,7 @@
     }
     if (a.external && info.external !== "always") {
       const names = paths.map((p) => `«${p}»`).join(", ");
-      if (!confirm(`Текст ${paths.length > 1 ? "документов" : "документа"} ${names} будет отправлен в ${a.name} — это внешний сервис. Отправить?`)) return;
+      if (!(await J.ask(`Текст ${paths.length > 1 ? "документов" : "документа"} ${names} будет отправлен в ${a.name} — это внешний сервис. Отправить?`))) return;
     }
     docsDlg.close();
     J.send(text, false, { allowDocs: a.external ? paths : [] });
@@ -520,7 +579,7 @@
     try {
       let r;
       try { r = await go(false); } catch (err) {
-        if (!/уже есть/.test(err.message) || !confirm(err.message + "\n\nПерезаписать? Старая версия сохранится в data/doc_backups.")) throw err;
+        if (!/уже есть/.test(err.message) || !(await J.ask(err.message + "\n\nПерезаписать? Старая версия сохранится в data/doc_backups."))) throw err;
         r = await go(true);
       }
       J.toast("Сохранено: " + r.doc.path);
@@ -542,9 +601,9 @@
       catch (e) { fail("Не сохранилось")(e); }
     });
   }
-  $("docsAskMany").addEventListener("click", () => {
+  $("docsAskMany").addEventListener("click", async () => {
     const paths = [...docs.selected];
-    const q = prompt(`Что сделать с документами (${paths.length})? Например: «сравни», «сведи в таблицу», «найди противоречия».`);
+    const q = await J.askText(`Что сделать с документами (${paths.length})? Например: «сравни», «сведи в таблицу», «найди противоречия».`, "", { title: "Несколько документов", ok: "Спросить" });
     if (!q || !q.trim()) return;
     askDocs(paths, `По документам ${paths.map((p) => `«${p}»`).join(", ")}: ${q.trim()}`);
   });
@@ -580,7 +639,7 @@
     const labels = { name: "Имя", city: "Город", language: "Язык", address: "Обращение", about: "О себе" };
     const p = Object.entries(profile);
     $("profileView").textContent = p.length ? p.map(([k, v]) => `${labels[k] || k}: ${v}`).join(" · ") : "Пока пусто — Джарвис спросит при знакомстве.";
-    J.fillList($("reminderList"), reminders, (r) => `${r.due.replace("T", " ").slice(0, 16)}${r.repeat !== "none" ? " 🔁" : ""} — ${r.text}`,
+    J.fillList($("reminderList"), reminders, (r) => `${r.due.replace("T", " ").slice(0, 16)}${r.repeat !== "none" ? " · повтор" : ""} — ${r.text}`,
       (r) => J.api(`/api/reminders/${r.id}`, { method: "DELETE" }), "Напоминаний нет.");
     const st = $("memStats");
     st.innerHTML = "";
@@ -621,8 +680,8 @@
       text.addEventListener("click", edit);
       text.addEventListener("keydown", (e) => { if (e.key === "Enter") edit(); });
       const more = btn("⋯", () => { details.hidden = !details.hidden; if (!details.hidden) loadRelated(); }, "", "Категория, приоритет, срок, похожие");
-      const x = btn("✕", async () => {
-        if (!confirm(`Забыть: «${f.text}»?`)) return;
+      const x = ibtn("close", async () => {
+        if (!(await J.ask(`Забыть: «${f.text}»?`))) return;
         try { await del(`/api/memory/${f.id}`); li.remove(); } catch (e) { fail("Не удалилось")(e); }
       }, "", "Забыть");
       li.append(el("div", { class: "fact-main" }, star, text, more, x));
@@ -675,7 +734,7 @@
   $("factSearch").addEventListener("input", () => { clearTimeout(factTimer); factTimer = setTimeout(() => loadFacts().catch(() => {}), 250); });
   $("factCategory").addEventListener("change", () => loadFacts().catch(() => {}));
   $("factAdd").addEventListener("click", async () => {
-    const text = prompt("Что запомнить? Одной фразой, например: «Хозяин не ест острое».");
+    const text = await J.askText("Одной фразой, например: «Хозяин не ест острое».", "", { title: "Запомнить факт", ok: "Запомнить" });
     if (!text || !text.trim()) return;
     try {
       const r = await J.postJSON("/api/memory", { text, category: $("factCategory").value || "" });
@@ -689,9 +748,21 @@
   // ----- граф памяти -----
   const canvas = $("memGraph");
   const view = { scale: 1, x: 0, y: 0 };
-  const CAT_COLORS = ["#2ec8ff", "#ffc53d", "#3ef0b0", "#c58bff", "#ff8a5c", "#8fdcff", "#f5e663"];
+  // Цвета графа — из переменных темы (--cat-1…7, --accent, --gold, --text): JARVIS и ALTRON различаются.
+  let GC = null;
+  function graphColors() {
+    const cs = getComputedStyle(document.documentElement);
+    const v = (n, d) => (cs.getPropertyValue(n) || "").trim() || d;
+    GC = {
+      cats: [1, 2, 3, 4, 5, 6, 7].map((i) => v("--cat-" + i, "#38c6ff")),
+      accent: v("--accent-rgb", "56,198,255"), gold: v("--gold-rgb", "232,182,76"),
+      text: v("--text", "#e4f3fc"), muted: v("--muted", "#8aa0b4"), root: v("--accent-hi", "#bdefff"),
+    };
+    return GC;
+  }
   async function loadGraph() {
     mem.graph = await J.api("/api/memory/graph");
+    graphColors();
     if (!Object.keys(mem.categories).length) mem.categories = (await J.api("/api/memory/stats")).categories || {};
     layoutGraph();
     view.scale = 1; view.x = 0; view.y = 0;
@@ -716,14 +787,26 @@
       let a = a0;
       (kids.get(id) || []).forEach((c, i) => {
         const w = (a1 - a0) * byId.get(c).leaves / Math.max(1, n.leaves);
-        place(c, a, a + w, depth + 1, depth === 0 ? CAT_COLORS[i % CAT_COLORS.length] : color);
+        place(c, a, a + w, depth + 1, depth === 0 ? i % 7 : color);
         a += w;
       });
     };
-    place(root.id, 0, Math.PI * 2, 0, "#e4f3fc");
+    place(root.id, 0, Math.PI * 2, 0, -1);      // цвет — номер ветки; сам цвет берётся из темы при рисовании
     g.maxDepth = maxDepth;
+    renderLegend(g, byId, kids.get(root.id) || []);
     g.byId = byId;
     g.kids = kids;
+  }
+  const colorOf = (n) => (n.color < 0 ? GC.root : GC.cats[n.color % GC.cats.length]);
+  function renderLegend(g, byId, cats) {
+    const box = $("graphLegend");
+    if (!box) return;
+    box.innerHTML = "";
+    for (const id of cats) {
+      const n = byId.get(id);
+      const i = el("i"); i.style.background = colorOf(n); i.style.color = colorOf(n);
+      box.append(el("span", {}, i, n.label));
+    }
   }
   function graphSize() {
     const dpr = window.devicePixelRatio || 1;
@@ -753,10 +836,16 @@
       const hot = e.a === sel || e.b === sel;
       if (hot) { near.add(e.a); near.add(e.b); }
       c.beginPath();
-      c.setLineDash(e.kind === "tree" ? [] : [4, 4]);
-      c.strokeStyle = hot ? "rgba(255,197,61,.85)" : e.kind === "tree" ? "rgba(120,190,255,.18)" : "rgba(255,197,61,.28)";
+      c.setLineDash(e.kind === "tree" ? [] : [3, 5]);
+      c.strokeStyle = hot ? `rgba(${GC.gold},.85)` : e.kind === "tree" ? `rgba(${GC.accent},.2)` : `rgba(${GC.gold},.3)`;
       c.lineWidth = hot ? 1.6 : 1;
-      c.moveTo(a.x, a.y); c.lineTo(b.x, b.y); c.stroke();
+      c.moveTo(a.x, a.y);
+      if (e.kind === "tree") c.lineTo(b.x, b.y);
+      else {                                    // похожие факты — дугой к центру, чтобы не сливались с ветками
+        const cx = w / 2 + view.x, cy = h / 2 + view.y, mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+        c.quadraticCurveTo(mx + (cx - mx) * 0.35, my + (cy - my) * 0.35, b.x, b.y);
+      }
+      c.stroke();
     }
     c.setLineDash([]);
     const fewFacts = g.nodes.filter((n) => n.kind === "fact").length <= 30;
@@ -765,15 +854,19 @@
       const p = pos.get(n.id);
       c.beginPath();
       c.arc(p.x, p.y, nodeR(n) * (n.id === sel ? 1.6 : 1), 0, Math.PI * 2);
-      c.fillStyle = n.stale || n.expired ? "rgba(135,163,184,.5)" : n.color;
-      c.shadowColor = n.color; c.shadowBlur = n.id === sel || near.has(n.id) ? 14 : n.kind === "fact" ? 0 : 6;
+      const col = colorOf(n);
+      c.globalAlpha = n.stale || n.expired ? 0.4 : 1;
+      c.fillStyle = col;
+      c.shadowColor = col; c.shadowBlur = n.id === sel || near.has(n.id) ? 14 : n.kind === "fact" ? 0 : 6;
       c.fill();
-      c.shadowBlur = 0;
+      c.shadowBlur = 0; c.globalAlpha = 1;
+      if (n.id === sel) { c.beginPath(); c.arc(p.x, p.y, nodeR(n) * 1.6 + 4, 0, Math.PI * 2); c.strokeStyle = `rgba(${GC.gold},.9)`; c.lineWidth = 1.2; c.stroke(); }
       if (n.kind !== "fact" || fewFacts || n.id === sel || near.has(n.id)) {
         const label = n.kind === "fact" ? (n.label.length > 28 ? n.label.slice(0, 27) + "…" : n.label) : n.label + (n.count ? ` (${n.count})` : "");
-        c.fillStyle = n.kind === "fact" ? "rgba(228,243,252,.8)" : "#e4f3fc";
+        c.fillStyle = n.kind === "fact" && n.id !== sel ? GC.muted : GC.text;
         c.textAlign = p.x < w / 2 + view.x - 4 ? "right" : "left";
-        c.fillText(label, p.x + (c.textAlign === "left" ? 1 : -1) * (nodeR(n) + 5), p.y + 4);
+        const gap = n.id === sel ? nodeR(n) * 1.6 + 9 : nodeR(n) + 5;
+        c.fillText(label, p.x + (c.textAlign === "left" ? 1 : -1) * gap, p.y + 4);
       }
     }
   }
@@ -809,6 +902,21 @@
     drawGraph();
   }, { passive: false });
   window.addEventListener("resize", () => { if (memDlg.open && mem.tab === "graph") drawGraph(); });
+  const zoom = (k) => { view.scale = Math.max(0.4, Math.min(4, view.scale * k)); drawGraph(); };
+  const resetView = () => { view.scale = 1; view.x = 0; view.y = 0; drawGraph(); };
+  $("graphZoomIn").addEventListener("click", () => zoom(1.25));
+  $("graphZoomOut").addEventListener("click", () => zoom(1 / 1.25));
+  $("graphReset").addEventListener("click", resetView);
+  canvas.addEventListener("keydown", (e) => {
+    const step = 40, mv = { ArrowLeft: [step, 0], ArrowRight: [-step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] }[e.key];
+    if (mv) { view.x += mv[0]; view.y += mv[1]; drawGraph(); }
+    else if (e.key === "+" || e.key === "=") zoom(1.25);
+    else if (e.key === "-" || e.key === "_") zoom(1 / 1.25);
+    else if (e.key === "0") resetView();
+    else return;
+    e.preventDefault();
+  });
+  J.on("theme", () => { if (mem.graph && mem.graph.byId) { setTimeout(() => { graphColors(); renderLegend(mem.graph, mem.graph.byId, mem.graph.kids.get(mem.graph.nodes.find((n) => n.kind === "root").id) || []); drawGraph(); }, 60); } });
 
   // Подробности узла: факт — текст, метки и похожие; категория и тема — их факты.
   async function showNode(n) {
@@ -866,7 +974,7 @@
     const act = (label, fn, cls = "btn ghost small-btn") => btn(label, async () => { try { await fn(); reload(); } catch (e) { fail("Не получилось")(e); } }, cls);
     group("Повторы", r.duplicates, (gr) => el("div", {}, el("ul", {}, gr.map((f) => el("li", { text: f.text }))),
       act("Объединить", async () => {
-        const text = prompt("Текст объединённого факта:", gr[0].text);
+        const text = await J.askText("Текст объединённого факта:", gr[0].text, { title: "Объединить повторы", ok: "Объединить", area: true });
         if (text === null) return;
         await J.postJSON("/api/memory/merge", { ids: gr.map((f) => f.id), text: text.trim() || null });
       }, "btn small-btn")));
@@ -895,7 +1003,7 @@
       ul.append(el("li", {}, el("span", { text: `${fmtDate(b.modified)} · ${b.name} · ${fmtSize(b.size)}` }),
         btn("Восстановить память", async () => {
           const mode = $("memImportMode").value;
-          if (!confirm(`Восстановить факты и профиль из копии ${b.name} (${mode === "replace" ? "заменив текущие" : "добавив к текущим"})? Перед этим сделается новая копия.`)) return;
+          if (!(await J.ask(`Восстановить факты и профиль из копии ${b.name} (${mode === "replace" ? "заменив текущие" : "добавив к текущим"})? Перед этим сделается новая копия.`))) return;
           try { const r = await J.postJSON("/api/memory/restore", { name: b.name, mode }); J.toast(`Восстановлено: ${r.added}, пропущено: ${r.skipped}.`); loadBackups(); }
           catch (e) { fail("Не восстановилось")(e); }
         }, "btn ghost small-btn")));
@@ -912,7 +1020,7 @@
     try {
       const data = JSON.parse(await f.text());
       const mode = $("memImportMode").value;
-      if (mode === "replace" && !confirm("Заменить всю текущую память фактами из файла? Перед этим сделается копия базы.")) return;
+      if (mode === "replace" && !(await J.ask("Заменить всю текущую память фактами из файла? Перед этим сделается копия базы."))) return;
       const r = await J.postJSON("/api/memory/import", { data, mode });
       J.toast(`Загружено: ${r.added}, пропущено: ${r.skipped}${r.secrets ? `, не сохранено секретов: ${r.secrets}` : ""}.`);
     } catch (err) { J.toast("Не загрузилось: " + err.message); }
@@ -950,7 +1058,7 @@
       box.append(el("label", {}, c, el("span", {}, f.text, el("span", { class: "cat-tag", text: mem.categories[f.category] || f.category }))));
       return { c, f };
     });
-    box.prepend(el("div", { class: "confirm-text", text: "✦ Сохранить в память?" }), ev.reason ? el("div", { class: "muted small", text: ev.reason }) : null);
+    box.prepend(el("div", { class: "confirm-text", text: "Сохранить в память?" }), ev.reason ? el("div", { class: "muted small", text: ev.reason }) : null);
     const save = btn("Сохранить отмеченные", async () => {
       save.disabled = true;
       let ok = 0;
@@ -985,7 +1093,7 @@
     if (!mode.options.length) for (const [k, v] of Object.entries(r.modes)) mode.append(el("option", { value: k, text: v }));
     const t = r.target || {};
     const target = $("visTarget");
-    target.textContent = t.error ? "⚠ " + t.error : `Анализ: ${t.where}.`;
+    target.textContent = t.error ? t.error : `Анализ: ${t.where}.`;
     target.className = t.error ? "small error" : "small " + (t.external ? "warn" : "muted");
     if (t.error && r.suggest_ollama) target.textContent += ` Модели Ollama, которые видят картинки: ${r.suggest_ollama.join(", ")} (скачиваются только вами).`;
     $("visAnalyze").textContent = t.error ? "Анализировать" : `Анализировать — ${t.external ? "отправить в " : ""}${t.brain === "ollama" ? "Ollama (" + t.model + ")" : J.BRAIN_NAMES[t.brain] || t.brain}`;
@@ -1029,13 +1137,13 @@
       const more = el("div", { class: "muted small", hidden: true, text: h.answer });
       ul.append(el("li", { style: "flex-wrap:wrap" }, el("div", { style: "flex:1" }, text, more),
         h.answer ? btn("ответ", () => { more.hidden = !more.hidden; }, "mini") : null,
-        btn("✕", async () => { try { await del(`/api/vision/history/${h.id}`); loadVision(); } catch (e) { fail("Не удалилось")(e); } }, "", "Удалить из истории")));
+        ibtn("close", async () => { try { await del(`/api/vision/history/${h.id}`); loadVision(); } catch (e) { fail("Не удалилось")(e); } }, "", "Удалить из истории")));
     }
   }
 
   // Снимок: сервер (только по кнопке; окно прячется на миг) или выбор экрана через браузер.
   async function captureServer() {
-    J.toast("📸 Делаю снимок экрана…");
+    J.toast("Делаю снимок экрана…");
     return J.postJSON("/api/vision/capture", {});
   }
   async function captureBrowser() {
@@ -1100,7 +1208,7 @@
     $("visSelNote").textContent = crop ? `Уйдёт область ${crop[2]}×${crop[3]}.` : "Уйдёт вся картинка. Выделите мышью область, чтобы отправить только её.";
   }, () => vis.shot || { width: 1, height: 1 });
   $("visClearHistory").addEventListener("click", async () => {
-    if (!confirm("Очистить историю анализов? Сами снимки не хранятся, удалятся только записи.")) return;
+    if (!(await J.ask("Очистить историю анализов? Сами снимки не хранятся, удалятся только записи."))) return;
     try { await del("/api/vision/history"); loadVision(); } catch (e) { fail("Не очистилось")(e); }
   });
   $("visClearSel").addEventListener("click", () => { vis.crop = null; $("visSel").hidden = true; $("visSelNote").textContent = "Уйдёт вся картинка."; });
@@ -1118,11 +1226,14 @@
     if (!vis.shot || vis.busy) return;
     const t = (vis.info && vis.info.target) || {};
     if (t.error) { J.toast(t.error); return; }
-    if (t.external && !confirm(`Снимок${vis.crop ? " (выделенная область)" : ""} уйдёт во внешний сервис: ${t.where}. Отправить?`)) return;
+    if (t.external && !(await J.ask(`Снимок${vis.crop ? " (выделенная область)" : ""} уйдёт во внешний сервис: ${t.where}. Отправить?`))) return;
     vis.busy = true;
     const b = $("visAnalyze");
     b.disabled = true; const label = b.textContent; b.textContent = "Смотрю…";
     const ans = $("visAnswer");
+    ans.hidden = false; ans.classList.add("loading"); ans.setAttribute("aria-busy", "true");
+    ans.innerHTML = `<div class="vis-wait"><span class="dots"><i></i><i></i><i></i></span>Смотрю на ${vis.crop ? "выделенную область" : "снимок"}…</div>` +
+      `<div class="skel" style="width:80%"></div><div class="skel" style="width:92%"></div><div class="skel" style="width:55%"></div>`;
     try {
       const r = await J.postJSON("/api/vision/analyze", { shot_id: vis.shot.id, question: $("visQuestion").value, mode: $("visMode").value, crop: vis.crop });
       ans.hidden = false;
@@ -1134,12 +1245,12 @@
       loadVision();
     } catch (e) {
       ans.hidden = false; ans.innerHTML = ""; ans.append(el("p", { class: "error", text: e.message.replace(/^\d+ /, "") }));
-    } finally { vis.busy = false; b.disabled = false; b.textContent = label; }
+    } finally { vis.busy = false; b.disabled = false; b.textContent = label; ans.classList.remove("loading"); ans.removeAttribute("aria-busy"); }
   });
   // Решение ошибки — в память, только после «Сохранить» в карточке.
-  function offerSolution(answer) {
+  async function offerSolution(answer) {
     const first = answer.replace(/[#*`>_]/g, "").split(/\n+/).map((s) => s.trim()).filter(Boolean).slice(0, 3).join(" ").slice(0, 400);
-    const text = prompt("Сохранить в память такое решение? Поправьте текст, если нужно:", "Решение проблемы с экрана: " + first);
+    const text = await J.askText("Сохранить в память такое решение? Поправьте текст, если нужно:", "Решение проблемы с экрана: " + first, { title: "Сохранить решение", ok: "Сохранить", area: true });
     if (!text || !text.trim()) return;
     J.postJSON("/api/memory", { text: text.trim(), category: "tech", source: "анализ снимка экрана" })
       .then(() => J.toast("Решение сохранено в память.")).catch(fail("Не сохранилось"));
@@ -1166,12 +1277,12 @@
       button("Отправить на анализ", "primary", () => answer(true, { shot_id: shot.id, crop }));
       button("Не отправлять", "ghost", () => { del(`/api/vision/shot/${shot.id}`).catch(() => {}); answer(false); });
     };
-    const first = button("📸 Сделать снимок", "primary", () => take("server"));
-    if (navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia) button("🖥 Выбрать окно…", "", () => take("browser"));
+    const first = button("Сделать снимок", "primary", () => take("server"));
+    if (navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia) button("Выбрать окно…", "", () => take("browser"));
     button("Отказать", "ghost", () => answer(false));
     return first;
   };
-  J.on("vision_shot", () => J.toast("📸 Снимок экрана сделан (по вашей кнопке)."));
+  J.on("vision_shot", () => J.toast("Снимок экрана сделан (по вашей кнопке).", "ok"));
 
   // ================= запуск =================
   J.on("ready", () => {

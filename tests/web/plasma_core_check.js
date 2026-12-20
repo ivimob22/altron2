@@ -97,9 +97,16 @@ async function artifacts(browser) {
       const d = diff(a, b);
       const problems = [];
       if (a.border > 14) problems.push(`край холста ${a.border}`);
-      if (a.off > 0.002) problems.push(`чужие цвета ${(a.off * 100).toFixed(2)}%`);
+      // У Джарвиса только голубой и золото; в «ошибке» — небольшие красные акценты (трещины), но ядро остаётся голубым.
+      if (s === "error") {
+        if (a.off < 0.002) problems.push(`нет красных акцентов ошибки ${(a.off * 100).toFixed(2)}%`);
+        if (a.off > 0.3) problems.push(`красного слишком много ${(a.off * 100).toFixed(1)}%`);
+        if (a.blueRatio < 1.2) problems.push(`мало голубого ${a.blueRatio.toFixed(1)}`);
+      } else {
+        if (a.off > 0.002) problems.push(`чужие цвета ${(a.off * 100).toFixed(2)}%`);
+        if (a.blueRatio < 2.5) problems.push(`мало голубого ${a.blueRatio.toFixed(1)}`);
+      }
       if (a.white > 0.01) problems.push(`пересвет ${(a.white * 100).toFixed(2)}%`);
-      if (a.blueRatio < 2.5) problems.push(`мало голубого ${a.blueRatio.toFixed(1)}`);
       if (a.lit < 0.02) problems.push("пусто");
       if (d < 0.05) problems.push("кадр не меняется");
       if (s === "idle" && !(a.ring > a.center * 1.3)) problems.push(`середина не темнее кольца ${a.center.toFixed(0)}/${a.ring.toFixed(0)}`);
@@ -303,7 +310,7 @@ async function noWebGL() {
     await page.evaluate((s) => window.PlasmaCore.setState(s), s);
     await sleep(1500);
     const b = await pixels(page, "#stage");
-    check(`без WebGL: ${s}`, b.lit > 0.02 && b.off < 0.002 && b.border <= 14,
+    check(`без WebGL: ${s}`, b.lit > 0.02 && (s === "error" ? b.off >= 0.002 && b.off < 0.3 : b.off < 0.002) && b.border <= 14,
       `светлых точек ${(b.lit * 100).toFixed(1)}%, чужих цветов ${(b.off * 100).toFixed(2)}%, край ${b.border}`);
   }
   await browser.close();

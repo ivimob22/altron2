@@ -23,6 +23,7 @@
     monGrid: $("monGrid"), monWarn: $("monWarn"), monModel: $("monModel"), monTools: $("monTools"), monAdvice: $("monAdvice"),
     speakToggleBox: $("speakToggleBox"), zoomValue: $("zoomValue"), appNoWindow: $("appNoWindow"),
     aboutList: $("aboutList"), aboutName: $("aboutName"), aboutVersion: $("aboutVersion"), emptyName: $("emptyName"),
+    homeState: $("homeState"), homeTask: $("homeTask"),
     voiceDock: $("voiceDock"), vdMic: $("vdMic"), vdStage: $("vdStage"), vdLevel: $("vdLevel"), vdMode: $("vdMode"), vdStop: $("vdStop"),
   };
   const BRAIN_NAMES = { claude: "Claude", gemini: "Gemini", grok: "Grok", ollama: "Ollama" };
@@ -45,7 +46,7 @@
     followUntil: 0,
     pendingFollow: false,
     voice: { wake_words: ["джарвис"], follow_up_seconds: 8, lang: "ru-RU" },
-    // Голос на этом компьютере: движки распознавания и озвучки (⚙️ «Голос»)
+    // Голос на этом компьютере: движки распознавания и озвучки (раздел «Голос»)
     engines: { stt_engine: "browser", tts_engine: "browser", piper_voice: "", browser_voice: "", rate: 1, pitch: 1, volume: 1,
                stream_sentences: true, vad_silence_ms: 900, vad_threshold: 0.015, mode: "wake", barge_in: true,
                barge_ratio: 2.5, dialog_idle_s: 60, lang_mode: "fixed", adaptive_vad: true },
@@ -135,6 +136,8 @@
 
   // ---------- безопасный markdown ----------
   const esc = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  // Значок из набора в index.html: icon("copy") → <svg class="i"><use href="#i-copy"/></svg>
+  const icon = (name) => `<svg class="i" aria-hidden="true"><use href="#i-${name}"/></svg>`;
 
   function inline(s) {
     s = esc(s);
@@ -161,9 +164,31 @@
         i++;
         while (i < lines.length && !lines[i].startsWith("```")) code.push(lines[i++]);
         i++;
-        out.push(`<pre><code>${esc(code.join("\n"))}</code></pre>`);
+        const lang = esc(fence[1] || "код");
+        out.push(`<div class="code-block"><div class="code-head"><span>${lang}</span><button type="button" class="mini copy-code" title="Копировать код">` +
+          `${icon("copy")}<span>Копировать</span></button></div><pre><code>${esc(code.join("\n"))}</code></pre></div>`);
         continue;
       }
+      // таблица: | a | b | и строка-разделитель | --- | --- |
+      if (/^\s*\|.*\|\s*$/.test(line) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
+        flush();
+        const cells = (l) => l.trim().replace(/^\||\|$/g, "").split("|").map((c) => inline(c.trim()));
+        const head = cells(line);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) rows.push(cells(lines[i++]));
+        out.push(`<table><thead><tr>${head.map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>` +
+          rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("") + "</tbody></table>");
+        continue;
+      }
+      if (/^\s*>\s?/.test(line)) {
+        flush();
+        const q = [];
+        while (i < lines.length && /^\s*>\s?/.test(lines[i])) q.push(lines[i++].replace(/^\s*>\s?/, ""));
+        out.push(`<blockquote>${q.map(inline).join("<br>")}</blockquote>`);
+        continue;
+      }
+      if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) { flush(); out.push("<hr>"); i++; continue; }
       const h = line.match(/^(#{1,3})\s+(.*)/);
       if (h) { flush(); out.push(`<h${h[1].length + 1}>${inline(h[2])}</h${h[1].length + 1}>`); i++; continue; }
       if (/^\s*([-*•]|\d+[.)])\s+/.test(line)) {
@@ -185,6 +210,28 @@
     return out.join("");
   }
 
+  // Копирование: кнопки у блоков кода и под ответами.
+  async function copyText(text, btn) {
+    try { await navigator.clipboard.writeText(text); }
+    catch {
+      const t = document.createElement("textarea"); t.value = text; t.style.cssText = "position:fixed;opacity:0";
+      document.body.append(t); t.select(); try { document.execCommand("copy"); } catch {} t.remove();
+    }
+    if (btn) {
+      btn.classList.add("done");
+      const label = btn.querySelector("span");
+      const was = label ? label.textContent : "";
+      if (label) label.textContent = "Скопировано";
+      setTimeout(() => { btn.classList.remove("done"); if (label) label.textContent = was; }, 1400);
+    }
+  }
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest && e.target.closest(".copy-code");
+    if (!b) return;
+    const code = b.closest(".code-block").querySelector("code");
+    copyText(code.textContent, b);
+  });
+
   // ---------- сообщения ----------
   function fmtTime(ts) {
     if (!ts) return "";
@@ -205,7 +252,7 @@
     else bubble.innerHTML = markdown(text || "");
     const meta = document.createElement("div");
     meta.className = "meta";
-    meta.textContent = [fmtTime(opts.ts), opts.channel === "voice" ? "🎙" : opts.channel === "telegram" ? "✈️" : "",
+    meta.textContent = [fmtTime(opts.ts), opts.channel === "voice" ? "· голосом" : opts.channel === "telegram" ? "· Telegram" : "",
       BRAIN_NAMES[opts.brain] ? "· " + BRAIN_NAMES[opts.brain] : ""].filter(Boolean).join(" ");
     if (role === "assistant") wrap.appendChild(tools);
     wrap.appendChild(bubble);
@@ -221,9 +268,14 @@
   function exportRow(text) {
     const row = document.createElement("span");
     row.className = "msg-actions";
+    const copy = document.createElement("button");
+    copy.type = "button"; copy.className = "mini"; copy.title = "Копировать ответ";
+    copy.innerHTML = `${icon("copy")}<span>Копировать</span>`;
+    copy.addEventListener("click", () => copyText(text, copy));
+    row.append(copy);
     for (const [fmt, label] of [["pdf", "PDF"], ["docx", "DOCX"], ["md", "MD"]]) {
       const b = document.createElement("button");
-      b.type = "button"; b.className = "mini"; b.textContent = "⬇ " + label; b.title = `Сохранить ответ в ${label} в рабочей папке`;
+      b.type = "button"; b.className = "mini"; b.innerHTML = `${icon("download")}<span>${label}</span>`; b.title = `Сохранить ответ в ${label} в рабочей папке`;
       b.addEventListener("click", async () => {
         const d = new Date();
         const pad = (n) => String(n).padStart(2, "0");
@@ -232,8 +284,8 @@
         b.disabled = true;
         try {
           const r = await postJSON("/api/documents/export", { path: `Ответы/Ответ Джарвиса ${stamp}`, content: text, format: fmt, title });
-          toast(`Сохранено в рабочую папку: ${r.doc.path}`);
-        } catch (e) { toast("Не сохранилось: " + e.message); }
+          toast(`Сохранено в рабочую папку: ${r.doc.path}`, "ok");
+        } catch (e) { toast("Не сохранилось: " + e.message, "error"); }
         finally { b.disabled = false; }
       });
       row.append(b);
@@ -272,9 +324,14 @@
     const idle = state.modelLoading ? "загружаю модель…" : state.micOn ?
       (voiceMode() === "dialog" ? "слушаю — говорите" : "жду слова «Джарвис»") : "готов";
     els.stateText.textContent = s === "idle" ? idle : STATE_TEXT[s] || s;
+    if (els.homeState) els.homeState.textContent = els.stateText.textContent;
     els.stopBtn.hidden = !(state.busy || state.speaking);
     updateDock();
   }
+
+  // Текущая задача — строка под ядром на главной: что делается сейчас или что было последним.
+  function setTask(text) { if (els.homeTask) { els.homeTask.textContent = text; els.homeTask.title = text; } }
+  const quoteShort = (t) => "«" + (t.length > 70 ? t.slice(0, 69) + "…" : t) + "»";
 
   function refreshOrb() {
     if (state.speaking) setOrb("speaking");
@@ -288,22 +345,45 @@
   function showError() { state.errorUntil = Date.now() + 4000; refreshOrb(); }
 
   // ---------- разговоры ----------
+  // Разговоры по датам: сегодня, вчера, неделя, месяц, раньше.
+  function dateGroup(iso) {
+    const d = new Date(iso);
+    if (isNaN(d)) return "Раньше";
+    const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    const diff = Math.round((day(new Date()) - day(d)) / 86400000);
+    return diff <= 0 ? "Сегодня" : diff === 1 ? "Вчера" : diff < 7 ? "На этой неделе" : diff < 31 ? "В этом месяце" : "Раньше";
+  }
   async function loadChats() {
     let chats = [];
     try { chats = await api("/api/chats"); } catch { return; }
     els.chatList.innerHTML = "";
+    if (!chats.length) {
+      els.chatList.innerHTML = `<div class="empty-state">${icon("chat")}<span>Разговоров пока нет.<br>Начните новый — он появится здесь.</span></div>`;
+      return;
+    }
+    let group = "";
     for (const c of chats) {
-      const b = document.createElement("button");
-      b.type = "button";
+      const g = dateGroup(c.updated || c.created);
+      if (g !== group) {
+        group = g;
+        const h = document.createElement("div"); h.className = "chat-group"; h.textContent = g;
+        els.chatList.appendChild(h);
+      }
+      const b = document.createElement("div");
       b.className = "chat-item" + (c.id === state.chatId ? " active" : "");
-      b.innerHTML = `<span class="t"></span><button class="del" type="button" title="Удалить" aria-label="Удалить">✕</button>`;
+      b.tabIndex = 0; b.setAttribute("role", "button");
+      b.innerHTML = `<span class="t"></span><span class="when"></span><button class="del" type="button" title="Удалить разговор" aria-label="Удалить разговор">${icon("trash")}</button>`;
       b.querySelector(".t").textContent = c.title || "Без названия";
+      b.title = c.title || "";
+      const d = new Date(c.updated || c.created);
+      b.querySelector(".when").textContent = isNaN(d) ? "" : g === "Сегодня" || g === "Вчера"
+        ? d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }) : d.toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
+      const open = () => { openChat(c.id); showView("chat"); els.sidebar.classList.remove("open"); };
       b.addEventListener("click", (e) => {
-        if (e.target.classList.contains("del")) return deleteChat(c.id);
-        openChat(c.id);
-        showView("chat");
-        els.sidebar.classList.remove("open");
+        if (e.target.closest(".del")) return deleteChat(c.id);
+        open();
       });
+      b.addEventListener("keydown", (e) => { if ((e.key === "Enter" || e.key === " ") && e.target === b) { e.preventDefault(); open(); } });
       els.chatList.appendChild(b);
     }
   }
@@ -324,7 +404,7 @@
   }
 
   async function deleteChat(id) {
-    if (!confirm("Удалить этот разговор?")) return;
+    if (!(await ask("Удалить этот разговор? Его нельзя будет вернуть.", { title: "Удалить разговор", ok: "Удалить", danger: true }))) return;
     await api(`/api/chats/${encodeURIComponent(id)}`, { method: "DELETE" });
     if (id === state.chatId) openChat(null); else loadChats();
   }
@@ -339,6 +419,7 @@
     els.send.disabled = true;
     refreshOrb();
     addMessage("user", text, { ts: new Date().toISOString(), channel: viaVoice ? "voice" : "web" });
+    setTask(quoteShort(text) + " · обрабатываю");
     const ans = addMessage("assistant", "");
     ans.bubble.classList.add("cursor");
     let full = "";
@@ -370,6 +451,7 @@
             if (liveChip) liveChip.classList.remove("live");
             const action = !["notice", "brain", "switch", "stopped", "compact"].includes(ev.name);
             liveChip = chip(ev.label, action);
+            if (action) setTask(quoteShort(text) + " · " + ev.label);
             ans.tools.appendChild(liveChip);
             if (!action) liveChip = null;
             state.phase = action ? "executing" : "thinking"; refreshOrb();
@@ -393,6 +475,7 @@
       if (liveChip) liveChip.classList.remove("live");
       ans.bubble.classList.remove("cursor");
       if (!full && !ans.wrap.querySelector(".error")) ans.bubble.innerHTML = "<p class='muted'>(пустой ответ)</p>";
+      setTask(`Последняя команда: ${quoteShort(text)} · ${ans.wrap.querySelector(".error") ? "не выполнена" : "готово"}, ${fmtTime(new Date().toISOString())}`);
       ans.meta.textContent = [fmtTime(new Date().toISOString()), BRAIN_NAMES[brain] ? "· " + BRAIN_NAMES[brain] : ""].filter(Boolean).join(" ");
       if (full) ans.meta.appendChild(exportRow(full));
       if (speaker) speaker.end();
@@ -435,7 +518,7 @@
   }
 
   // ---------- голос 2.0: режимы, перебивание, язык ----------
-  // Режимы: button — только кнопка 🎤; dialog — микрофон слушает, имя не нужно, сам выключается после
+  // Режимы: button — только кнопка микрофона; dialog — микрофон слушает, имя не нужно, сам выключается после
   // тишины; wake — отзывается на имя «Джарвис» (как раньше). Перебивание (barge_in): пока Джарвис говорит,
   // микрофон не на паузе; громкий голос (свой STT) или фраза, не похожая на эхо (браузер), обрывает речь.
   const VL = window.VoiceLogic || null;
@@ -503,11 +586,19 @@
   // Piper: фразы озвучиваются на этом компьютере; следующая готовится, пока играет текущая, и ставится
   // в очередь WebAudio встык — без пауз между предложениями. Громкость — GainNode, высота — playbackRate.
   const piper = { queue: [], busy: false, warned: false, gen: 0, ctx: null, gain: null, sources: new Set(), endAt: 0,
-                  el: null, kick: null };
+                  el: null, kick: null, an: null, buf: null, lvl: 0 };
   function audioOut() {
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return null;
-    if (!piper.ctx) { piper.ctx = new AC(); piper.gain = piper.ctx.createGain(); piper.gain.connect(piper.ctx.destination); }
+    if (!piper.ctx) {
+      piper.ctx = new AC(); piper.gain = piper.ctx.createGain();
+      // Анализатор между громкостью и выходом: ядро и полоски голоса двигаются от настоящего звука речи.
+      try {
+        piper.an = piper.ctx.createAnalyser(); piper.an.fftSize = 512; piper.an.smoothingTimeConstant = 0.5;
+        piper.buf = new Float32Array(piper.an.fftSize);
+        piper.gain.connect(piper.an); piper.an.connect(piper.ctx.destination);
+      } catch { piper.an = null; piper.gain.connect(piper.ctx.destination); }
+    }
     if (piper.ctx.state === "suspended") piper.ctx.resume().catch(() => {});
     piper.gain.gain.value = state.engines.volume ?? 1;
     return piper.ctx;
@@ -555,13 +646,31 @@
     src.start(at);
     piper.endAt = at + buf.duration / pitch;
     piper.sources.add(src);
-    if (!piper.kick) piper.kick = setInterval(() => core.kick(0.25), 250);
+    if (!piper.kick) piper.kick = setInterval(voicePulse, 80);
     src.onended = () => {
       piper.sources.delete(src);
-      if (!piper.sources.size && piper.kick) { clearInterval(piper.kick); piper.kick = null; }
+      if (!piper.sources.size && piper.kick) { clearInterval(piper.kick); piper.kick = null; speakLevel(0); }
       if (gen === piper.gen) speechMaybeEnded();
     };
     return true;
+  }
+  // Громкость речи 12 раз в секунду: толчок ядру пропорционален голосу, полоски дока — тоже.
+  // Без анализатора — ровные толчки, как раньше.
+  function voicePulse() {
+    if (!piper.an) { core.kick(0.08); return; }
+    piper.an.getFloatTimeDomainData(piper.buf);
+    let sum = 0;
+    for (let i = 0; i < piper.buf.length; i++) sum += piper.buf[i] * piper.buf[i];
+    const rms = Math.sqrt(sum / piper.buf.length);
+    const v = Math.min(1, rms * 5);
+    piper.lvl = piper.lvl * 0.4 + v * 0.6;
+    if (piper.lvl > 0.04) core.kick(0.05 + piper.lvl * 0.22);
+    speakLevel(piper.lvl);
+  }
+  function speakLevel(v) {
+    if (!els.voiceDock) return;
+    els.voiceDock.style.setProperty("--lvl", v.toFixed(2));
+    els.voiceDock.dataset.speaking = v > 0 ? "live" : state.speaking ? "1" : "0";
   }
   // Запасной путь (нет WebAudio или формат не разобрался): обычный <audio>.
   function playPiperElement(blob, gen) {
@@ -608,6 +717,7 @@
     for (const s of piper.sources) { try { s.onended = null; s.stop(); } catch {} }
     piper.sources.clear();
     if (piper.kick) { clearInterval(piper.kick); piper.kick = null; }
+    speakLevel(0);
     if (piper.el) { try { piper.el.pause(); } catch {} piper.el = null; }
     state.speaking = false;
     resumeListening();
@@ -712,8 +822,8 @@
     if (!state.desktop) return false;
     els.voiceBanner.innerHTML = "";
     const text = document.createElement("div");
-    text.textContent = `🎙 ${reason} Говорить голосом можно в браузере Edge или Chrome — там тот же Джарвис, с той же памятью и разговорами. ` +
-      "Или включите распознавание на этом компьютере (Whisper или sherpa-onnx) в ⚙️ «Голос» — оно работает и в окне.";
+    text.textContent = `${reason} Говорить голосом можно в браузере Edge или Chrome — там тот же Джарвис, с той же памятью и разговорами. ` +
+      "Или включите распознавание на этом компьютере (Whisper или sherpa-onnx) в разделе «Голос» — оно работает и в окне.";
     const row = document.createElement("div");
     row.className = "key-row";
     const open = document.createElement("button");
@@ -793,7 +903,7 @@
       return;
     }
     local.chunks.push(copy);
-    if (r.loud) { core.kick(0.15); els.interim.textContent = "🎙 …"; }
+    if (r.loud) { core.kick(0.15); els.interim.textContent = "…"; }
     if (r.event === "end") finishPhrase();
     else if (r.event === "drop") { local.talking = false; local.chunks = []; els.interim.textContent = ""; refreshOrb(); }  // щелчок или шум
   }
@@ -804,7 +914,7 @@
     if (local.vad) local.vad.reset();
     local.sending = true;
     state.transcribing = true; refreshOrb();
-    els.interim.textContent = "🎙 распознаю…";
+    els.interim.textContent = "распознаю…";
     try {
       const res = await fetch("/api/voice/transcribe", { method: "POST", headers: { "Content-Type": "audio/wav" }, body: encodeWav(chunks, rate) });
       const data = await res.json().catch(() => ({}));
@@ -900,7 +1010,7 @@
       if (interim && !echoOf(interim)) {
         // Перебивание браузерным распознаванием: три слова, не похожие на эхо, — замолчать сразу.
         if (state.speaking && bargeOn() && norm(interim).split(" ").length >= 3) bargeIn();
-        els.interim.textContent = "🎙 " + interim; core.kick(0.15);
+        els.interim.textContent = interim; core.kick(0.15);
       }
     };
     let heardAudio = false;
@@ -948,7 +1058,7 @@
 
   function setMic(on) {
     if (on && voiceMode() === "button") {
-      toast("Режим «по кнопке»: нажмите 🎤 и скажите фразу. Постоянное прослушивание включается в разделе «Голос».");
+      toast("Режим «по кнопке»: нажмите кнопку микрофона и скажите фразу. Постоянное прослушивание включается в разделе «Голос».");
       return;
     }
     state.micOn = on;
@@ -998,7 +1108,7 @@
     ptt.onresult = (e) => {
       const r = e.results[e.results.length - 1];
       if (r.isFinal) { els.interim.textContent = ""; sendVoice(r[0].transcript); }
-      else { els.interim.textContent = "🎙 " + r[0].transcript; core.kick(0.15); }
+      else { els.interim.textContent = r[0].transcript; core.kick(0.15); }
     };
     ptt.onerror = (e) => { if (state.desktop && SR_BROKEN.includes(e.error)) voiceFallback("Распознавание речи в окне не работает или нет доступа к микрофону."); };
     ptt.onend = () => { ptt = null; els.pushToTalk.classList.remove("recording"); els.interim.textContent = ""; resumeListening(); refreshOrb(); };
@@ -1021,6 +1131,10 @@
     const thr = state.engines.vad_threshold || 0.015;
     const pct = Math.max(0, Math.min(100, (Math.sqrt(v / (thr * 8)) || 0) * 100));
     if (els.vdLevel) { els.vdLevel.style.width = pct.toFixed(0) + "%"; els.vdLevel.dataset.on = v > thr ? "1" : "0"; }
+    if (els.voiceDock && !state.speaking) {
+      els.voiceDock.style.setProperty("--lvl", (pct / 100).toFixed(2));
+      els.voiceDock.dataset.hot = v > thr ? "1" : "0";
+    }
   }
   function setDockNote(t) { dockNote = t; dockNoteUntil = Date.now() + 2500; updateDock(); }
   const MODE_TEXT = { button: "по кнопке", dialog: "диалог без имени", wake: "по слову «Джарвис»" };
@@ -1029,7 +1143,10 @@
     const recording = !!ptt || !!(local.once && local.stream);
     const show = state.micOn || recording || state.speaking || state.transcribing;
     els.voiceDock.hidden = !show;
+    updateVoiceTiles(recording);
     if (!show) return;
+    if (els.voiceDock.dataset.speaking !== "live") els.voiceDock.dataset.speaking = state.speaking ? "1" : "0";
+    if (!state.speaking && !state.micOn && !recording) els.voiceDock.style.setProperty("--lvl", "0");
     const on = state.micOn || recording;
     els.vdMic.dataset.on = on ? "1" : "0";
     els.vdMic.title = on ? "Микрофон включён" : "Микрофон выключен";
@@ -1044,17 +1161,113 @@
     els.vdStage.textContent = stage;
     els.vdMode.textContent = "режим: " + MODE_TEXT[voiceMode()] + (bargeOn() ? " · перебивание" : "") +
       (state.heardLang && state.engines.lang_mode === "auto" ? ` · язык: ${state.heardLang}` : "");
-    els.vdStop.textContent = on ? "■ Выключить микрофон" : "■ Замолчать";
+    els.vdStop.innerHTML = icon("stop") + (on ? " Выключить микрофон" : " Замолчать");
+  }
+  // Плитки состояния в разделе «Голос»: микрофон, распознавание, озвучка.
+  function updateVoiceTiles(recording) {
+    const mic = $("vsMic"), stt = $("vsStt"), tts = $("vsTts");
+    if (!mic) return;
+    const tile = (el, on, text) => { el.textContent = text; el.closest(".vs-tile").dataset.on = on ? "1" : "0"; };
+    const micOn = state.micOn || recording;
+    tile(mic, micOn, micOn ? (local.talking || recording ? "слышит голос" : "включён · " + MODE_TEXT[voiceMode()]) : "выключен");
+    const sttName = usesLocalStt() ? "Whisper на этом ПК" : SR ? "распознавание браузера" : "недоступно";
+    tile(stt, !!state.transcribing, state.transcribing ? "распознаю…" : sttName);
+    const ttsName = !state.speakOn ? "выключена" : state.engines.tts_engine === "piper" && state.engines.piper_voice ? "Piper" : "голос системы";
+    tile(tts, !!state.speaking, state.speaking ? "говорю · " + ttsName : ttsName);
   }
 
   // ---------- напоминания и уведомления ----------
-  function toast(text) {
+  // Уведомление: kind — info, ok, warn, error (без него — по смыслу текста). Не больше четырёх на экране.
+  const TOAST_ICON = { info: "info", ok: "check", warn: "alert", error: "alert" };
+  function toast(text, kind) {
+    kind = kind || (/^(не |ошибка|нет связи|джарвис не)/i.test(text) ? "error" : /^(сохранено|готово|добавлен|скопировано)/i.test(text) ? "ok" : "info");
     const t = document.createElement("div");
     t.className = "toast";
-    t.textContent = text;
+    t.dataset.kind = kind;
+    t.setAttribute("role", kind === "error" ? "alert" : "status");
+    t.innerHTML = icon(TOAST_ICON[kind] || "info") + "<span></span>";
+    t.querySelector("span").textContent = text;
+    const close = () => { if (t.classList.contains("out")) return; t.classList.add("out"); setTimeout(() => t.remove(), 220); };
     els.toasts.appendChild(t);
-    setTimeout(() => t.remove(), 12000);
-    t.addEventListener("click", () => t.remove());
+    while (els.toasts.children.length > 4) els.toasts.firstElementChild.remove();
+    setTimeout(close, kind === "error" ? 14000 : 9000);
+    t.addEventListener("click", close);
+  }
+
+  // ---------- окна «Подтвердите» и «Введите» (вместо системных confirm и prompt) ----------
+  // ask(text, {title, ok, cancel, danger}) → Promise<boolean>; askText(text, value) → Promise<string|null>.
+  // Esc — отмена, Enter — согласие; фокус возвращается туда, где был.
+  const modalLayer = $("modalLayer");
+  let modalOpen = null;
+  function modal({ title, body, html, input, value = "", ok = "Да", cancel = "Отмена", danger = false, wide = false, iconName }) {
+    if (modalOpen) modalOpen(null);
+    return new Promise((resolve) => {
+      const back = document.activeElement;
+      const box = document.createElement("div");
+      box.className = "modal" + (danger ? " danger" : "") + (wide ? " wide" : "");
+      box.setAttribute("role", "dialog"); box.setAttribute("aria-modal", "true");
+      box.innerHTML = `<h2>${icon(iconName || (danger ? "alert" : "info"))}<span></span></h2>`;
+      box.querySelector("h2 span").textContent = title;
+      if (body) { const p = document.createElement("p"); p.textContent = body; box.append(p); }
+      if (html) box.insertAdjacentHTML("beforeend", html);
+      let field = null;
+      if (input) {
+        field = document.createElement(input === "area" ? "textarea" : "input");
+        if (input === "area") field.rows = 3;
+        field.value = value; field.maxLength = 2000;
+        box.append(field);
+      }
+      const actions = document.createElement("div"); actions.className = "modal-actions";
+      const mk = (label, cls, val) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn " + cls; b.textContent = label;
+        b.addEventListener("click", () => done(val === "field" ? field.value : val)); actions.append(b); return b; };
+      if (cancel) mk(cancel, "ghost", input ? null : false);
+      const okBtn = ok ? mk(ok, danger ? "danger" : "primary", input ? "field" : true) : null;
+      box.append(actions);
+      modalLayer.innerHTML = ""; modalLayer.append(box); modalLayer.hidden = false; modalLayer.classList.remove("out");
+      const onKey = (e) => {
+        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(input ? null : false); }
+        else if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.target.tagName !== "TEXTAREA" && e.target.tagName !== "BUTTON") {
+          e.preventDefault(); e.stopPropagation(); done(input ? field.value : true); }
+        else if (e.key === "Tab") {                                   // фокус не уходит из окна
+          const f = [...box.querySelectorAll("button, input, textarea, select, a[href]")];
+          const i = f.indexOf(document.activeElement);
+          if (e.shiftKey && i <= 0) { e.preventDefault(); f[f.length - 1].focus(); }
+          else if (!e.shiftKey && i === f.length - 1) { e.preventDefault(); f[0].focus(); }
+        }
+      };
+      const onBack = (e) => { if (e.target === modalLayer) done(input ? null : false); };
+      function done(v) {
+        if (modalOpen !== done) return;
+        modalOpen = null;
+        window.removeEventListener("keydown", onKey, true);
+        modalLayer.removeEventListener("mousedown", onBack);
+        modalLayer.classList.add("out");
+        setTimeout(() => { if (!modalOpen) { modalLayer.hidden = true; modalLayer.innerHTML = ""; } }, 200);
+        if (back && back.focus && back.isConnected) back.focus();
+        resolve(v);
+      }
+      modalOpen = done;
+      window.addEventListener("keydown", onKey, true);
+      modalLayer.addEventListener("mousedown", onBack);
+      (field || (danger ? actions.querySelector(".ghost") : okBtn) || box.querySelector("button")).focus();
+      if (field && input === "area") field.setSelectionRange(field.value.length, field.value.length);   // текст правят — курсор в конец
+      else if (field) field.select();                                                                    // строку чаще заменяют
+    });
+  }
+  // Глагол для кнопки: «Удалить этот разговор?» → «Удалить», «… Отправить?» → «Отправить».
+  function verbOf(text) {
+    const m = text.match(/([А-ЯЁа-яё]+ть)\?\s*$/) || text.match(/^([А-ЯЁ][а-яё]+ть)(?=[\s?,])/);
+    return m ? m[1][0].toUpperCase() + m[1].slice(1) : "Да";
+  }
+  function ask(text, opts = {}) {
+    const verb = verbOf(text);
+    const danger = opts.danger ?? /^(Удалить|Забыть|Выключить|Отключить|Заменить|Очистить)/.test(verb);
+    return modal({ title: opts.title || (danger ? "Подтвердите действие" : "Подтвердите"), body: text, ok: opts.ok || verb,
+                   cancel: opts.cancel || "Отмена", danger });
+  }
+  function askText(text, value = "", opts = {}) {
+    return modal({ title: opts.title || "Джарвис спрашивает", body: text, input: opts.area ? "area" : "text", value,
+                   ok: opts.ok || "Готово", iconName: "edit" });
   }
 
   function askNotifications() {
@@ -1110,7 +1323,8 @@
     const box = document.createElement("div");
     box.className = "confirm" + (ev.kind ? " kind-" + ev.kind : ""); box.id = "confirm-" + ev.id; box.setAttribute("role", "alertdialog");
     const text = document.createElement("div"); text.className = "confirm-text";
-    text.textContent = (ev.kind === "screenshot" ? "👁 " : ev.kind === "docs" ? "📄 " : "⚠️ ") + ev.text;
+    text.innerHTML = icon(ev.kind === "screenshot" ? "vision" : ev.kind === "docs" ? "docs" : "alert") + "<span></span>";
+    text.lastChild.textContent = ev.text;
     const left = document.createElement("div"); left.className = "muted small";
     const row = document.createElement("div"); row.className = "key-row";
     const answer = async (ok, extra) => {
@@ -1167,7 +1381,7 @@
     catch (e) { toast("Не получилось: " + e.message); loadWindowSettings({ window: true }).catch(() => {}); }
   }
 
-  // ---------- ⚙️ Поиск в интернете ----------
+  // ---------- Поиск в интернете ----------
   function renderSearch(info) {
     const box = els.searchBox;
     box.innerHTML = "";
@@ -1177,7 +1391,7 @@
       const head = document.createElement("div"); head.className = "provider-head";
       const b = document.createElement("b"); b.textContent = sv.name;
       const st = document.createElement("span"); st.className = "status";
-      st.textContent = sv.key ? (info.service === sv.id ? "✅ подключён" : "ключ есть") : "нет ключа";
+      st.textContent = sv.key ? (info.service === sv.id ? "подключён" : "ключ есть") : "нет ключа";
       head.append(b, st);
       const row = document.createElement("div"); row.className = "key-row";
       if (sv.key) {
@@ -1204,7 +1418,7 @@
     }
   }
 
-  // ---------- ⚙️ Голос ----------
+  // ---------- Голос ----------
   const WHISPER_MB = { tiny: 75, base: 145, small: 485, medium: 1530, "large-v3": 3100, "large-v3-turbo": 1620 };
   async function loadVoice() { renderVoice(await api("/api/voice")); }
 
@@ -1226,8 +1440,8 @@
     const note = (text, cls = "muted small") => { const p = document.createElement("p"); p.className = cls; p.textContent = text; box.append(p); return p; };
 
     const h = document.createElement("h3"); h.textContent = "Как слушать"; box.append(h);
-    row("Режим", select("mode", [["wake", "По слову «Джарвис» (микрофон 🎙 слушает всё время)"],
-      ["dialog", "Диалог — без имени, микрофон выключится сам после тишины"], ["button", "Только по кнопке 🎤"]], s.mode || "wake"),
+    row("Режим", select("mode", [["wake", "По слову «Джарвис» (микрофон слушает всё время)"],
+      ["dialog", "Диалог — без имени, микрофон выключится сам после тишины"], ["button", "Только по кнопке микрофона"]], s.mode || "wake"),
       "Микрофон включается только вашей кнопкой и выключается кнопкой «■ Выключить микрофон».");
     if ((s.mode || "wake") === "dialog") row("Диалог заканчивается после тишины, с", range("dialog_idle_s", 10, 900, 10, s.dialog_idle_s || 60), `${s.dialog_idle_s || 60} с`);
     if ((s.mode || "wake") !== "button") {
@@ -1250,15 +1464,15 @@
             (av.whisper.downloaded.includes(m) ? " ✓" : "")]), s.whisper_model));
       row("Где запускать", select("whisper_device", [["auto", "Сам решит"], ["cpu", "Процессор (int8)"], ["cuda", "Видеокарта (float16)"]], s.whisper_device),
           info.whisper_advice.why);
-      if (info.whisper_advice.warning) note("⚠️ " + info.whisper_advice.warning, "warn small");
+      if (info.whisper_advice.warning) note(info.whisper_advice.warning, "warn small");
       if (!av.whisper.downloaded.includes(s.whisper_model)) {
         const b = document.createElement("button"); b.type = "button"; b.className = "btn";
-        b.textContent = `⬇ Скачать модель ${s.whisper_model} (${WHISPER_MB[s.whisper_model]} МБ)`;
+        b.textContent = `Скачать модель ${s.whisper_model} (${WHISPER_MB[s.whisper_model]} МБ)`;
         b.addEventListener("click", async () => {
-          if (!confirm(`Скачать модель Whisper «${s.whisper_model}» (≈${WHISPER_MB[s.whisper_model]} МБ) с huggingface.co?`)) return;
+          if (!(await ask(`Скачать модель Whisper «${s.whisper_model}» (≈${WHISPER_MB[s.whisper_model]} МБ) с huggingface.co?`))) return;
           b.disabled = true; b.textContent = "Скачиваю… (может занять несколько минут)";
           try { await postJSON("/api/voice/whisper/download", { model: s.whisper_model }); toast("Модель скачана."); loadVoice(); }
-          catch (e) { toast("Не скачалась: " + e.message); b.disabled = false; b.textContent = "⬇ Повторить скачивание"; }
+          catch (e) { toast("Не скачалась: " + e.message); b.disabled = false; b.textContent = "Повторить скачивание"; }
         });
         box.append(b);
       }
@@ -1284,15 +1498,15 @@
         const wrap = document.createElement("div"); wrap.className = "voice-downloads";
         for (const c of missing) {
           const b = document.createElement("button"); b.type = "button"; b.className = "btn";
-          b.textContent = `⬇ ${c.about} (${c.mb} МБ)`;
+          b.textContent = `Скачать: ${c.about} (${c.mb} МБ)`;
           b.addEventListener("click", async () => {
-            if (!confirm(`Скачать голос Piper «${c.about}» (≈${c.mb} МБ) с huggingface.co?`)) return;
+            if (!(await ask(`Скачать голос Piper «${c.about}» (≈${c.mb} МБ) с huggingface.co?`))) return;
             b.disabled = true; b.textContent = "Скачиваю…";
             try {
               await postJSON("/api/voice/piper/download", { voice: c.name });
               if (!s.piper_voice) await postJSON("/api/voice/settings", { piper_voice: c.name + ".onnx" });
               toast("Голос скачан."); loadVoice();
-            } catch (e) { toast("Не скачался: " + e.message); b.disabled = false; b.textContent = `⬇ Повторить: ${c.about}`; }
+            } catch (e) { toast("Не скачался: " + e.message); b.disabled = false; b.textContent = `Повторить: ${c.about}`; }
           });
           wrap.append(b);
         }
@@ -1335,10 +1549,10 @@
       row("Подсказать Whisper слова", hot, "Через запятую: имена, названия, термины — Whisper будет писать их правильно.");
     }
 
-    const test = document.createElement("button"); test.type = "button"; test.className = "btn"; test.textContent = "🔊 Проверить голос";
+    const test = document.createElement("button"); test.type = "button"; test.className = "btn"; test.innerHTML = icon("speaker") + " Проверить голос";
     test.addEventListener("click", () => { const was = state.speakOn; state.speakOn = true; say("Привет! Я Джарвис. Так звучит мой голос."); state.speakOn = was; });
     box.append(test);
-    note("🔒 " + info.privacy);
+    note(info.privacy);
 
     for (const el of box.querySelectorAll("[data-name]")) {
       el.addEventListener("change", async () => {
@@ -1400,7 +1614,7 @@
     if (!on) return;
     const smart = (p.settings && p.settings.mode) === "smart";
     const sm = p.settings && p.settings.smart_model;
-    els.modeToggle.textContent = smart ? "🧠 SMART" : "⚡ FAST";
+    els.modeToggle.innerHTML = icon(smart ? "ai" : "bolt") + `<span>${smart ? "SMART" : "FAST"}</span>`;
     els.modeToggle.setAttribute("aria-pressed", String(smart));
     els.modeToggle.title = smart
       ? `SMART: модель размышляет перед ответом${sm ? ` (${sm})` : ""} — вдумчивее, но медленнее. Нажми — FAST.`
@@ -1429,7 +1643,7 @@
     let found;
     try { found = (await api("/api/search?q=" + encodeURIComponent(q))).chats; } catch { return; }
     els.chatList.innerHTML = "";
-    if (!found.length) { const d = document.createElement("div"); d.className = "muted small pad"; d.textContent = "Ничего не нашлось."; els.chatList.append(d); return; }
+    if (!found.length) { els.chatList.innerHTML = `<div class="empty-state">${icon("search")}<span>Ничего не нашлось.</span></div>`; return; }
     for (const c of found) {
       const b = document.createElement("button");
       b.type = "button"; b.className = "chat-item found" + (c.id === state.chatId ? " active" : "");
@@ -1449,7 +1663,7 @@
       const span = document.createElement("span");
       span.textContent = label(it);
       const del = document.createElement("button");
-      del.type = "button"; del.textContent = "✕"; del.title = "Удалить";
+      del.type = "button"; del.className = "mini"; del.innerHTML = icon("trash"); del.title = "Удалить"; del.setAttribute("aria-label", "Удалить");
       del.addEventListener("click", async () => { await remove(it); li.remove(); });
       li.append(span, del);
       ul.appendChild(li);
@@ -1476,7 +1690,7 @@
         <div class="key-msg"></div>`;
       box.querySelector("b").textContent = p.name;
       const status = box.querySelector(".status");
-      status.textContent = p.key ? "✅ подключён" : "нет ключа";
+      status.textContent = p.key ? "подключён" : "нет ключа";
       status.classList.toggle("on", p.key);
       box.querySelector(".model").textContent = p.model ? `модель ${p.model}` : "";
       const how = box.querySelector(".how");
@@ -1490,7 +1704,7 @@
         const del = document.createElement("button");
         del.type = "button"; del.className = "del-key"; del.textContent = "удалить ключ";
         del.addEventListener("click", async () => {
-          if (!confirm(`Удалить ключ ${p.name}?`)) return;
+          if (!(await ask(`Удалить ключ ${p.name}?`))) return;
           const r = await api(`/api/key/${p.id}`, { method: "DELETE" });
           applyProviders(r.providers);
         });
@@ -1553,8 +1767,8 @@
         <button class="btn primary" type="submit">Подключить</button></div>
       <div class="ollama-extra" hidden>
         <div class="mode-row" role="radiogroup" aria-label="Режим">
-          <label class="mode-opt"><input type="radio" name="mode" value="fast"><span><b>⚡ FAST</b><br><span class="muted small">быстро, без размышлений</span></span></label>
-          <label class="mode-opt"><input type="radio" name="mode" value="smart"><span><b>🧠 SMART</b><br><span class="muted small">размышляет, вдумчивее и медленнее</span></span></label>
+          <label class="mode-opt"><input type="radio" name="mode" value="fast"><span><b>FAST</b><br><span class="muted small">быстро, без размышлений</span></span></label>
+          <label class="mode-opt"><input type="radio" name="mode" value="smart"><span><b>SMART</b><br><span class="muted small">размышляет, вдумчивее и медленнее</span></span></label>
         </div>
         <label class="field"><span class="small muted">Модель для SMART (необязательно — побольше, для сложных вопросов)</span>
           <select name="smart" aria-label="Модель для SMART"></select></label>
@@ -1576,7 +1790,7 @@
     const settings = p.settings || {};
     box.querySelector("ol code").textContent = `ollama pull ${p.recommended || "qwen3.5:4b-q4_K_M"}`;
     const status = box.querySelector(".status");
-    status.textContent = p.key ? "✅ подключена" : "не подключена";
+    status.textContent = p.key ? "подключена" : "не подключена";
     status.classList.toggle("on", p.key);
     box.querySelector(".model").textContent = p.model ? `модель ${p.model}` : "";
     const url = box.querySelector("[name=url]");
@@ -1692,7 +1906,7 @@
         act.className = "rec-act";
         if (r.installed) {
           const done = document.createElement("span");
-          done.className = "small"; done.textContent = "✅ скачана";
+          done.className = "small"; done.textContent = "скачана";
           const use = document.createElement("button");
           use.type = "button"; use.className = "btn";
           if (r.role === "main") {
@@ -1728,7 +1942,7 @@
     };
 
     const pull = async (model, size, place) => {
-      if (!confirm(`Скачать модель ${model}${size ? ` (≈${GB(size)} ГБ)` : ""}? Она займёт место на диске; скачивание может идти несколько минут.`)) return;
+      if (!(await ask(`Скачать модель ${model}${size ? ` (≈${GB(size)} ГБ)` : ""}? Она займёт место на диске; скачивание может идти несколько минут.`))) return;
       place.innerHTML = "";
       const bar = document.createElement("progress");
       bar.max = 1; bar.value = 0;
@@ -1789,7 +2003,7 @@
       const off = document.createElement("button");
       off.type = "button"; off.className = "del-key"; off.textContent = "отключить";
       off.addEventListener("click", async () => {
-        if (!confirm("Отключить Ollama?")) return;
+        if (!(await ask("Отключить Ollama?"))) return;
         try {
           const r = await postJSON("/api/ollama", { url: url.value, model: "" });
           els.brainSelect.value = r.brain;
@@ -1857,8 +2071,10 @@
     chat: async () => { closeDialogs(); els.sidebar.classList.remove("open"); showView("chat"); els.input.focus(); },
     history: async () => {
       for (const d of DIALOGS()) if (d.open) d.close();
+      const html = document.documentElement;
       if (window.matchMedia("(max-width: 760px)").matches) els.sidebar.classList.add("open");
-      else document.documentElement.classList.toggle("side-collapsed");
+      else if (state.view === "home") { showView("chat"); html.classList.remove("side-collapsed"); }   // на главной списка нет
+      else html.classList.toggle("side-collapsed");
       if (!document.documentElement.classList.contains("side-collapsed")) els.chatSearch.focus();
       localStorage.setItem("altron.side", document.documentElement.classList.contains("side-collapsed") ? "hidden" : "shown");
     },
@@ -1959,24 +2175,74 @@
     el.dataset.level = p > 90 ? "hot" : p > 70 ? "warm" : "ok";
     return el;
   }
+  // История значений для мини-графиков: последние 40 замеров (≈ 1,5 минуты) на каждый показатель.
+  const monHist = new Map();
+  function pushHist(key, v) {
+    const h = monHist.get(key) || [];
+    h.push(Math.max(0, Math.min(100, v || 0)));
+    if (h.length > 40) h.shift();
+    monHist.set(key, h);
+    return h;
+  }
+  function sparkSvg(h) {
+    const n = 40, W = 100, H = 30;
+    const pts = h.map((v, i) => [((n - h.length + i) / (n - 1)) * W, H - (v / 100) * (H - 2) - 1]);
+    const line = pts.map((p) => p[0].toFixed(1) + "," + p[1].toFixed(1)).join(" ");
+    const last = pts[pts.length - 1] || [W, H];
+    const area = pts.length > 1 ? `M${pts[0][0].toFixed(1)},${H} L${line.replace(/ /g, " L")} L${last[0].toFixed(1)},${H} Z` : "";
+    const grid = `<line class="grid" x1="0" x2="${W}" y1="${H / 2}" y2="${H / 2}"/>`;
+    if (pts.length < 2) return grid;                    // линия появится со второго замера
+    return grid + `<path class="area" d="${area}"/><polyline class="line" points="${line}"/>`;
+  }
+  // Показатель с графиком: обновляется на месте, без перестройки — полоска и линия плавно сдвигаются.
+  function liveMeter(box, key, label, pct, text) {
+    let el = box.querySelector(`.meter[data-key="${CSS.escape(key)}"]`);
+    if (!el) {
+      el = meter(label, pct, text);
+      el.dataset.key = key;
+      el.insertAdjacentHTML("beforeend", `<svg class="spark" viewBox="0 0 100 30" preserveAspectRatio="none" aria-hidden="true"></svg>`);
+      box.appendChild(el);
+    }
+    const p = Math.max(0, Math.min(100, pct || 0));
+    el.querySelector(".meter-head span").textContent = label;
+    el.querySelector(".meter-head b").textContent = text;
+    el.querySelector(".bar i").style.width = p + "%";
+    el.dataset.level = p > 90 ? "hot" : p > 70 ? "warm" : "ok";
+    el.dataset.seen = "1";
+    el.querySelector(".spark").innerHTML = sparkSvg(pushHist(key, p));
+    return el;
+  }
+  function corePerfLine() {
+    const st = window.PlasmaCore && window.PlasmaCore.stats ? window.PlasmaCore.stats() : null;
+    if (!st) return "";
+    const eff = document.documentElement.dataset.perfEff || "quality";
+    return `<span>Ядро: <b>${st.renderer === "webgl" ? "WebGL" : "Canvas 2D"}</b></span><span>Кадров: <b>${st.fps || 0}</b>/с</span>` +
+      `<span>Кадр на процессоре: <b>${st.cpuMs} мс</b></span><span>Масштаб: <b>${Math.round(st.scale * 100)}%</b></span>` +
+      `<span>Режим: <b>${eff === "economy" ? "экономный" : "качество"}</b></span>`;
+  }
   function stopMonitor() { if (monTimer) { clearTimeout(monTimer); monTimer = null; } }
   async function refreshMonitor() {
     monTimer = null;
     if (!els.monitorDialog.open) return;
     try {
       const m = await api("/api/monitor");
-      els.monGrid.innerHTML = "";
-      if (m.cpu) els.monGrid.appendChild(meter("Процессор", m.cpu.percent, `${Math.round(m.cpu.percent)}% · ${m.cpu.threads} потоков`));
-      if (m.ram) els.monGrid.appendChild(meter("Оперативная память", m.ram.percent, `${GB(m.ram.used)} из ${GB(m.ram.total)} ГБ`));
-      for (const g of m.gpus || []) {
-        els.monGrid.appendChild(meter(`Видеопамять · ${g.name}`, g.total ? (g.used / g.total) * 100 : 0, `${GB(g.used)} из ${GB(g.total)} ГБ`));
-        if (g.util != null) els.monGrid.appendChild(meter("Загрузка видеокарты", g.util, `${Math.round(g.util)}%`));
-      }
-      if (!m.cpu && !m.ram) els.monGrid.innerHTML = "<p class='muted small'>Нет пакета psutil — процессор и память не видны.</p>";
-      else if (!(m.gpus || []).length) els.monGrid.insertAdjacentHTML("beforeend", "<p class='muted small'>Видеокарта NVIDIA не найдена (нет nvidia-smi).</p>");
-      if (m.altron_ram) els.monGrid.insertAdjacentHTML("beforeend", `<p class='muted small'>Сам Джарвис занимает ${Math.round(m.altron_ram / 2 ** 20)} МБ памяти.</p>`);
+      const grid = els.monGrid;
+      for (const x of grid.querySelectorAll(":scope > :not(.meter)")) x.remove();
+      for (const x of grid.querySelectorAll(".meter")) delete x.dataset.seen;
+      if (m.cpu) liveMeter(grid, "cpu", "Процессор", m.cpu.percent, `${Math.round(m.cpu.percent)}% · ${m.cpu.threads} потоков`);
+      if (m.ram) liveMeter(grid, "ram", "Оперативная память", m.ram.percent, `${GB(m.ram.used)} из ${GB(m.ram.total)} ГБ`);
+      (m.gpus || []).forEach((g, i) => {
+        liveMeter(grid, "vram" + i, `Видеопамять · ${g.name}`, g.total ? (g.used / g.total) * 100 : 0, `${GB(g.used)} из ${GB(g.total)} ГБ`);
+        if (g.util != null) liveMeter(grid, "gpu" + i, "Загрузка видеокарты", g.util, `${Math.round(g.util)}%${g.temp != null ? ` · ${Math.round(g.temp)}°C` : ""}`);
+      });
+      for (const x of grid.querySelectorAll(".meter:not([data-seen])")) x.remove();
+      if (!m.cpu && !m.ram) grid.insertAdjacentHTML("beforeend", "<p class='muted small'>Нет пакета psutil — процессор и память не видны.</p>");
+      else if (!(m.gpus || []).length) grid.insertAdjacentHTML("beforeend", "<p class='muted small'>Видеокарта NVIDIA не найдена (нет nvidia-smi).</p>");
+      if (m.altron_ram) grid.insertAdjacentHTML("beforeend", `<p class='muted small'>Сам Джарвис занимает ${Math.round(m.altron_ram / 2 ** 20)} МБ памяти.</p>`);
+      const pl = corePerfLine();
+      if (pl) grid.insertAdjacentHTML("beforeend", `<div class="perf-line" style="grid-column:1/-1">${pl}</div>`);
       els.monWarn.innerHTML = "";
-      for (const w of m.warnings || []) { const d = document.createElement("div"); d.className = "warn-line"; d.textContent = "⚠ " + w; els.monWarn.appendChild(d); }
+      for (const w of m.warnings || []) { const d = document.createElement("div"); d.className = "warn-line"; d.innerHTML = icon("alert") + "<span></span>"; d.lastChild.textContent = w; els.monWarn.appendChild(d); }
       const loaded = (m.ollama || []).map((x) => `${x.name}: ${GB(x.size_vram || 0)} ГБ в видеокарте (${x.gpu_percent ?? 100}%)`);
       const mt = m.metrics || {};
       const last = mt.last;
@@ -1992,7 +2258,7 @@
       els.monTools.textContent = (mt.tools || []).length
         ? mt.tools.map((t) => `${t.name}: ${t.count}×, ${fmtMs(t.avg_ms)} (макс. ${fmtMs(t.max_ms)})`).join(" · ")
         : "Инструменты ещё не запускались.";
-    } catch (e) { els.monGrid.textContent = "Нет данных: " + e.message; }
+    } catch (e) { els.monGrid.innerHTML = ""; els.monGrid.append(Object.assign(document.createElement("p"), { className: "error", textContent: "Нет данных: " + e.message })); }
     if (els.monitorDialog.open && !document.hidden) monTimer = setTimeout(refreshMonitor, 2500);
   }
   async function loadAdvice() {
@@ -2044,9 +2310,76 @@
     if (providers.some((p) => p.key)) { els.banner.hidden = true; els.banner.innerHTML = ""; return; }
     els.banner.hidden = false;
     els.banner.innerHTML = `<div class="key-form"><div>Чтобы Джарвис заработал, нужен хотя бы один мозг: ключ Claude, Gemini или Grok
-      или своя нейросеть в Ollama — бесплатно, прямо на этом компьютере.</div><div><button class="btn primary" type="button" id="bannerSettings">⚙️ Подключить мозг</button></div></div>`;
+      или своя нейросеть в Ollama — бесплатно, прямо на этом компьютере.</div><div><button class="btn primary" type="button" id="bannerSettings">${icon("ai")} Подключить мозг</button></div></div>`;
     $("bannerSettings").addEventListener("click", () => openSection("ai"));
   }
+
+  // ---------- производительность анимаций ----------
+  // auto — «качество» на обычном ПК и «экономия», если ядро рисует процессор (нет WebGL) или ядер мало.
+  // Экономия: 20 кадров/с у ядра, без размытия фона и тяжёлых теней (html[data-perf-eff]).
+  const perfSelect = $("perfSelect"), perfNote = $("perfNote");
+  function applyPerf(mode) {
+    mode = ["auto", "quality", "economy"].includes(mode) ? mode : "auto";
+    try { localStorage.setItem("altron.perf", mode); } catch {}
+    const html = document.documentElement;
+    html.dataset.perf = mode;
+    let eff = mode, why = "";
+    if (mode === "auto") {
+      const st = window.PlasmaCore && window.PlasmaCore.stats ? window.PlasmaCore.stats() : null;
+      const soft = st && st.renderer === "2d";
+      const few = (navigator.hardwareConcurrency || 8) < 4;
+      eff = soft || few ? "economy" : "quality";
+      why = soft ? " Сейчас — экономия: WebGL недоступен, ядро рисует процессор." : few ? " Сейчас — экономия: у процессора мало ядер." : " Сейчас — полное качество.";
+    }
+    html.dataset.perfEff = eff;
+    if (window.PlasmaCore && window.PlasmaCore.setFps) window.PlasmaCore.setFps(eff === "economy" ? 20 : 30);
+    if (perfSelect) perfSelect.value = mode;
+    if (perfNote) perfNote.textContent = (eff === "economy"
+      ? "Ядро рисуется не чаще 20 кадров в секунду, без размытия фона и тяжёлых теней."
+      : "Ядро рисует видеокарта не чаще 30 кадров в секунду и останавливается, когда окно свёрнуто.") + why;
+  }
+  if (perfSelect) perfSelect.addEventListener("change", () => { applyPerf(perfSelect.value); toast("Режим анимаций сохранён.", "ok"); });
+
+  // ---------- горячие клавиши ----------
+  const RAIL_KEYS = { Digit1: "home", Digit2: "chat", Digit3: "history", Digit4: "docs", Digit5: "memory",
+                      Digit6: "vision", Digit7: "tools", Digit8: "ai", Digit9: "voice", Digit0: "monitor" };
+  const HOTKEYS = [
+    ["Разделы", [["Главная · Разговор · История", "Alt+1 · 2 · 3"], ["Документы · Память · Зрение", "Alt+4 · 5 · 6"],
+                 ["Инструменты · Модели ИИ · Голос", "Alt+7 · 8 · 9"], ["Монитор системы", "Alt+0"], ["Настройки", "Ctrl+,"]]],
+    ["Разговор", [["Строка команды или поле ввода", "Ctrl+K"], ["Новый разговор", "Alt+N"], ["Отправить", "Enter"],
+                  ["Новая строка", "Shift+Enter"], ["Остановить ответ и речь", "Esc"]]],
+    ["Голос", [["Сказать одну фразу", "Alt+V"], ["Включить или выключить микрофон", "Alt+M"]]],
+    ["Окно", [["Закрыть панель раздела", "Esc"], ["Масштаб в окне Джарвиса", "Ctrl+ + / − / 0"], ["Эта подсказка", "F1"]]],
+  ];
+  function showKeys() {
+    const kb = (k) => k.split(/(\s·\s|\s\/\s)/).map((x) => /^\s[·/]\s$/.test(x) ? `<span class="muted">${x.trim()}</span>` : `<kbd>${esc(x)}</kbd>`).join("");
+    const html = `<div class="keys">${HOTKEYS.map(([h, rows]) => `<h3>${h}</h3>` +
+      rows.map(([t, k]) => `<span>${esc(t)}</span><span>${kb(k)}</span>`).join("")).join("")}</div>`;
+    return modal({ title: "Горячие клавиши", html, ok: "Понятно", cancel: "", wide: true, iconName: "keyboard" });
+  }
+  const typing = (t) => t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+  document.addEventListener("keydown", (e) => {
+    if (modalOpen || e.defaultPrevented || e.repeat) return;
+    const k = e.code;
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      if (RAIL_KEYS[k]) { e.preventDefault(); openSection(RAIL_KEYS[k]); return; }
+      if (k === "KeyN") { e.preventDefault(); els.newChat.click(); return; }
+      if (k === "KeyM") { e.preventDefault(); if (!els.micToggle.disabled) els.micToggle.click(); return; }
+      if (k === "KeyV") { e.preventDefault(); if (!els.pushToTalk.disabled) els.pushToTalk.click(); return; }
+    }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+      if (k === "KeyK") {
+        e.preventDefault();
+        closeDialogs();
+        const f = state.view === "home" ? $("quickInput") : els.input;
+        if (f) { f.focus(); f.select && f.select(); }
+        return;
+      }
+      if (k === "Comma") { e.preventDefault(); openSection("app"); return; }
+    }
+    if (e.key === "F1" || (e.key === "?" && !typing(e.target))) { e.preventDefault(); showKeys(); }
+  });
+  $("helpBtn").addEventListener("click", showKeys);
 
   // ---------- запуск ----------
   async function init() {
@@ -2068,6 +2401,9 @@
     showView(state.view);
     listenEvents();
     refreshOrb();
+    applyPerf(localStorage.getItem("altron.perf"));
+    // «Авто» уточняется, когда ядра уже нарисовались и знают, есть ли WebGL.
+    setTimeout(() => { if ((localStorage.getItem("altron.perf") || "auto") === "auto") applyPerf("auto"); }, 2500);
     setInterval(() => { refreshOrb(); checkDialogIdle(); }, 1000);
     emit("ready", {});
     document.body.dataset.ready = "1";  // проверка запуска Jarvis.exe ждёт эту отметку
@@ -2111,7 +2447,7 @@
     setMode(smart ? "fast" : "smart").catch((e) => toast("Не получилось: " + e.message));
   });
   els.quitApp.addEventListener("click", async () => {
-    if (!confirm("Выключить Джарвиса? Напоминания и Telegram-бот перестанут работать до следующего запуска.")) return;
+    if (!(await ask("Выключить Джарвиса? Напоминания и Telegram-бот перестанут работать до следующего запуска."))) return;
     try { await postJSON("/api/app/quit", {}); toast("Выключаюсь…"); } catch (e) { toast("Не получилось: " + e.message); }
   });
   els.winctlToggle.addEventListener("change", async () => {
@@ -2147,7 +2483,8 @@
     api, postJSON, toast, esc, markdown, fmtTime, GB, meter, fillList,
     send, say, stopSpeaking, pushToTalk, setMic, stopAnswer,
     openChat, loadChats, showView, showDialog, openSection, watchDialog, markSection,
-    sections: SECTIONS, confirmKinds, on, emit, state, core, els,
+    sections: SECTIONS, confirmKinds, on, emit, state, core, els, ask, askText, modal, icon, copyText, setTask,
+    liveMeter, sparkSvg, pushHist, applyPerf,
     voiceMode, BRAIN_NAMES,
   };
 

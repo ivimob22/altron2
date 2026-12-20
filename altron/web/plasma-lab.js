@@ -21,6 +21,13 @@
   if (q.get("adaptive") === "0") { PC.setAdaptive(false); $("adaptive").checked = false; }
   if (q.get("gallery") === "0") { $("gallery").hidden = true; $("galleryToggle").checked = false; }
 
+  // Тема — та же, что выбрана в окне Джарвиса (?theme= — для проверок).
+  const theme = q.get("theme") || (() => { try { return localStorage.getItem("altron.theme"); } catch { return null; } })();
+  const t = theme === "altron" ? "altron" : "jarvis";
+  document.documentElement.dataset.theme = t;
+  if (PC.setPalette) PC.setPalette(t, { instant: true });
+  document.querySelector(".lab-title .mark").textContent = t === "altron" ? "ALTRON" : "JARVIS";
+
   PC.attach($("stage"), { quality: "high" });
   for (const el of document.querySelectorAll("[data-preview]")) PC.attach(el, { state: el.dataset.preview, quality: "medium" });
 
