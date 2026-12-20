@@ -1,46 +1,105 @@
 <!DOCTYPE html>
-<html lang="ru" data-view="home">
+<html lang="ru" data-view="home" data-theme="jarvis">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#01060d">
+<meta name="theme-color" content="#02050a">
 <title>Джарвис</title>
 <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
 <link rel="manifest" href="/manifest.webmanifest">
+<script>
+  // Тема и режим производительности — до первой отрисовки, чтобы окно не мигнуло чужими цветами.
+  try {
+    var d = document.documentElement;
+    d.dataset.theme = localStorage.getItem("altron.theme") === "altron" ? "altron" : "jarvis";
+    d.dataset.perf = localStorage.getItem("altron.perf") || "auto";
+  } catch (e) {}
+</script>
+<link rel="stylesheet" href="/static/tokens.css">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
+<!-- Иконки: один набор линейных значков 24×24 (обводка currentColor); <svg class="i"><use href="#i-…"/></svg> -->
+<svg class="sprite" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" opacity=".35"/><path d="M12 3a9 9 0 0 1 9 9" /><path d="M14.6 7.2v6.4a3.1 3.1 0 0 1-5.9 1.4"/></symbol>
+    <symbol id="i-home" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="8" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="5" rx="1.6"/><rect x="13.5" y="11.5" width="7" height="9" rx="1.6"/><rect x="3.5" y="14.5" width="7" height="6" rx="1.6"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 6.6A2.6 2.6 0 0 1 6.6 4h10.8A2.6 2.6 0 0 1 20 6.6v7.8a2.6 2.6 0 0 1-2.6 2.6H10l-4.5 3.4V17A2.6 2.6 0 0 1 4 14.4z"/><path d="M8.5 9.3h7M8.5 12.4h4.5"/></symbol>
+    <symbol id="i-history" viewBox="0 0 24 24"><path d="M3.6 12a8.4 8.4 0 1 0 2.5-6"/><path d="M3.6 4.4v4h4"/><path d="M12 7.6V12l3 2"/></symbol>
+    <symbol id="i-docs" viewBox="0 0 24 24"><path d="M14 3.5H7.1a2.6 2.6 0 0 0-2.6 2.6v11.8a2.6 2.6 0 0 0 2.6 2.6h9.8a2.6 2.6 0 0 0 2.6-2.6V9z"/><path d="M14 3.5V9h5.5"/><path d="M8.5 13h7M8.5 16.4h4.6"/></symbol>
+    <symbol id="i-memory" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.6"/><circle cx="5" cy="6" r="1.8"/><circle cx="19" cy="6" r="1.8"/><circle cx="5.6" cy="18.6" r="1.8"/><circle cx="18.6" cy="18" r="1.8"/><path d="M6.4 7.2 10 10.2M17.6 7.2 14 10.2M7 17.4l3.2-3.6M17.1 16.6l-3-3"/></symbol>
+    <symbol id="i-vision" viewBox="0 0 24 24"><path d="M2.6 12S6.1 5.6 12 5.6 21.4 12 21.4 12 17.9 18.4 12 18.4 2.6 12 2.6 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-tools" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.4-3.4a6 6 0 0 1-7.6 7.6l-6.4 6.4a2.1 2.1 0 0 1-3-3l6.4-6.4a6 6 0 0 1 7.6-7.6z"/></symbol>
+    <symbol id="i-ai" viewBox="0 0 24 24"><path d="M11 3.6l1.9 5 5 1.9-5 1.9-1.9 5-1.9-5-5-1.9 5-1.9z"/><path d="M18 14.6l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/></symbol>
+    <symbol id="i-voice" viewBox="0 0 24 24"><path d="M4 10.2v3.6M8 7v10M12 4v16M16 7.8v8.4M20 10.4v3.2"/></symbol>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><path d="M3 12.5h3.8l2.4-6 4.4 12 2.4-6H21"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h9M17.6 7H20M4 17h2.4M11 17h9"/><circle cx="15.3" cy="7" r="2.2"/><circle cx="8.7" cy="17" r="2.2"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6"/><path d="M12 11v5.4M12 7.7v.1"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3.4" width="6" height="11" rx="3"/><path d="M5.6 11.4a6.4 6.4 0 0 0 12.8 0M12 17.8v2.8"/></symbol>
+    <symbol id="i-speaker" viewBox="0 0 24 24"><path d="M4 9.4v5.2h3.4l4.6 3.9V5.5L7.4 9.4z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18.2 6.4a7.8 7.8 0 0 1 0 11.2"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M5 12h13M12.6 6.4 18.2 12l-5.6 5.6"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2.2" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6.6 6.6l10.8 10.8M17.4 6.6 6.6 17.4"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5.4v13.2M5.4 12h13.2"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.6" y="8.6" width="11" height="11" rx="2.2"/><path d="M15.4 8.6V6.6a2 2 0 0 0-2-2H6.6a2 2 0 0 0-2 2v6.8a2 2 0 0 0 2 2h2"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.6l4.4 4.4L19 7.4"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4.2 3 19.6h18z"/><path d="M12 10.2v4.4M12 17.1v.1"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4.5 19.5h4L19 9l-4-4L4.5 15.5z"/><path d="M13 7l4 4"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.2"/><path d="M20 20l-4.6-4.6"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13.2 3 5.4 13.4h6L10.6 21l8-10.4h-6z"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7.4 10.6 12 15.2l4.6-4.6M5 19.6h14"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15.6V4.6M7.4 9 12 4.4 16.6 9M5 19.6h14"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.6 12a7.6 7.6 0 1 1-2.2-5.4"/><path d="M19.6 4.4v4.2h-4.2"/></symbol>
+    <symbol id="i-weather" viewBox="0 0 24 24"><path d="M7.2 18.6h9.6a4 4 0 0 0 .6-7.96A5.4 5.4 0 0 0 7 12a3.3 3.3 0 0 0 .2 6.6z"/><path d="M9.6 4.2v1.4M4.8 6.4l1 1M14.4 6.4l-1 1"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16.4V11a6 6 0 0 1 12 0v5.4l1.5 2.1h-15z"/><path d="M10 20.6a2 2 0 0 0 4 0"/></symbol>
+    <symbol id="i-tasks" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3.2"/><path d="M8.2 12.2l2.6 2.6 5-5.6"/></symbol>
+    <symbol id="i-chip" viewBox="0 0 24 24"><rect x="6.4" y="6.4" width="11.2" height="11.2" rx="2"/><rect x="9.8" y="9.8" width="4.4" height="4.4" rx=".6"/><path d="M9.6 3v3.4M14.4 3v3.4M9.6 17.6V21M14.4 17.6V21M3 9.6h3.4M3 14.4h3.4M17.6 9.6H21M17.6 14.4H21"/></symbol>
+    <symbol id="i-ram" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="10" rx="1.6"/><path d="M7.2 10.4v3.2M11 10.4v3.2M14.8 10.4v3.2M6 17v2.6M18 17v2.6"/></symbol>
+    <symbol id="i-gpu" viewBox="0 0 24 24"><rect x="3" y="6.4" width="18" height="11.2" rx="2"/><circle cx="14.6" cy="12" r="3"/><path d="M6.6 10h3M6.6 13.6h3"/></symbol>
+    <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2.6" y="6" width="18.8" height="12" rx="2.2"/><path d="M6.4 10h.1M9.8 10h.1M13.2 10h.1M16.6 10h.1M7.6 14h8.8"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8.2A2.2 2.2 0 0 1 6.2 6h1.6l1.6-2h5.2l1.6 2h1.6A2.2 2.2 0 0 1 20 8.2v9.6a2.2 2.2 0 0 1-2.2 2.2H6.2A2.2 2.2 0 0 1 4 17.8z"/><circle cx="12" cy="12.8" r="3.4"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.6" y="4.6" width="16.8" height="14.8" rx="2.4"/><circle cx="9" cy="9.6" r="1.6"/><path d="M20.4 15.4l-4.6-4.6-9.6 8.6"/></symbol>
+    <symbol id="i-window" viewBox="0 0 24 24"><rect x="3.4" y="4.6" width="17.2" height="14.8" rx="2.2"/><path d="M3.4 8.8h17.2"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.6 7h14.8M9.6 7V4.6h4.8V7M6.6 7l.9 12.4h9l.9-12.4"/></symbol>
+    <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3.6v8M7.2 6.6a7.2 7.2 0 1 0 9.6 0"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 3.6l2.5 5.2 5.6.8-4.1 4 1 5.6L12 16.6l-5 2.6 1-5.6-4.1-4 5.6-.8z"/></symbol>
+  </defs>
+</svg>
+
 <div class="app" id="app">
   <nav class="rail" aria-label="Разделы">
-    <button class="rail-btn active" type="button" data-section="home" title="Главная"><span aria-hidden="true">◉</span><small>Главная</small></button>
-    <button class="rail-btn" type="button" data-section="chat" title="Разговор с Джарвисом"><span aria-hidden="true">✉</span><small>Разговор</small></button>
-    <button class="rail-btn" type="button" data-section="history" title="История разговоров"><span aria-hidden="true">☰</span><small>История</small></button>
-    <button class="rail-btn" type="button" data-section="docs" title="Документы рабочей папки"><span aria-hidden="true">▦</span><small>Документы</small></button>
-    <button class="rail-btn" type="button" data-section="memory" id="openMemory" title="Память, граф и напоминания"><span aria-hidden="true">✦</span><small>Память</small></button>
-    <button class="rail-btn" type="button" data-section="vision" title="Зрение: снимок экрана и картинки"><span aria-hidden="true">◎</span><small>Зрение</small></button>
-    <button class="rail-btn" type="button" data-section="tools" title="Инструменты"><span aria-hidden="true">⚒</span><small>Инструменты</small></button>
-    <button class="rail-btn" type="button" data-section="ai" id="openSettings" title="Настройки ИИ: мозг, ключи, своя модель"><span aria-hidden="true">⌬</span><small>ИИ</small></button>
-    <button class="rail-btn" type="button" data-section="voice" title="Голосовые настройки"><span aria-hidden="true">♪</span><small>Голос</small></button>
-    <button class="rail-btn" type="button" data-section="monitor" title="Мониторинг ПК"><span aria-hidden="true">▤</span><small>Монитор</small></button>
-    <button class="rail-btn" type="button" data-section="app" title="Настройки программы"><span aria-hidden="true">⚙</span><small>Программа</small></button>
-    <button class="rail-btn" type="button" data-section="about" title="О Джарвисе"><span aria-hidden="true">ⓘ</span><small>О Джарвисе</small></button>
+    <div class="rail-logo" aria-hidden="true"><svg class="i"><use href="#i-logo"/></svg></div>
+    <button class="rail-btn active" type="button" data-section="home" aria-label="Главная" data-tip="Главная панель" data-key="Alt+1"><svg class="i"><use href="#i-home"/></svg><small>Главная</small></button>
+    <button class="rail-btn" type="button" data-section="chat" aria-label="Разговор" data-tip="Разговор с Джарвисом" data-key="Alt+2"><svg class="i"><use href="#i-chat"/></svg><small>Разговор</small></button>
+    <button class="rail-btn" type="button" data-section="history" aria-label="История" data-tip="История разговоров" data-key="Alt+3"><svg class="i"><use href="#i-history"/></svg><small>История</small></button>
+    <button class="rail-btn" type="button" data-section="docs" aria-label="Документы" data-tip="Документы рабочей папки" data-key="Alt+4"><svg class="i"><use href="#i-docs"/></svg><small>Документы</small></button>
+    <button class="rail-btn" type="button" data-section="memory" id="openMemory" aria-label="Память" data-tip="Память, граф и напоминания" data-key="Alt+5"><svg class="i"><use href="#i-memory"/></svg><small>Память</small></button>
+    <button class="rail-btn" type="button" data-section="vision" aria-label="Зрение" data-tip="Зрение: снимок экрана и картинки" data-key="Alt+6"><svg class="i"><use href="#i-vision"/></svg><small>Зрение</small></button>
+    <button class="rail-btn" type="button" data-section="tools" aria-label="Инструменты" data-tip="Что Джарвис умеет делать сам" data-key="Alt+7"><svg class="i"><use href="#i-tools"/></svg><small>Инструменты</small></button>
+    <button class="rail-btn" type="button" data-section="ai" id="openSettings" aria-label="Модели ИИ" data-tip="Модели ИИ: мозг, ключи, своя нейросеть" data-key="Alt+8"><svg class="i"><use href="#i-ai"/></svg><small>Модели ИИ</small></button>
+    <button class="rail-btn" type="button" data-section="voice" aria-label="Голос" data-tip="Голос: распознавание и озвучка" data-key="Alt+9"><svg class="i"><use href="#i-voice"/></svg><small>Голос</small></button>
+    <button class="rail-btn" type="button" data-section="monitor" aria-label="Монитор" data-tip="Мониторинг компьютера" data-key="Alt+0"><svg class="i"><use href="#i-monitor"/></svg><small>Монитор</small></button>
+    <span class="rail-gap" aria-hidden="true"></span>
+    <button class="rail-btn" type="button" data-section="app" aria-label="Настройки" data-tip="Настройки программы" data-key="Ctrl+,"><svg class="i"><use href="#i-settings"/></svg><small>Настройки</small></button>
+    <button class="rail-btn" type="button" data-section="about" aria-label="О Джарвисе" data-tip="О Джарвисе"><svg class="i"><use href="#i-info"/></svg><small>О Джарвисе</small></button>
   </nav>
 
   <aside class="sidebar" id="sidebar" aria-label="История разговоров">
     <div class="side-head">
       <div class="side-title">История</div>
-      <button class="btn primary wide" id="newChat" type="button">＋ Новый разговор</button>
+      <button class="btn primary wide" id="newChat" type="button" title="Новый разговор (Alt+N)"><svg class="i"><use href="#i-plus"/></svg> Новый разговор</button>
     </div>
-    <input class="chat-search" id="chatSearch" type="search" placeholder="Поиск по разговорам…" aria-label="Поиск по разговорам">
+    <label class="search-field side-search"><svg class="i"><use href="#i-search"/></svg>
+      <input class="chat-search" id="chatSearch" type="search" placeholder="Поиск по разговорам…" aria-label="Поиск по разговорам"></label>
     <nav class="chat-list" id="chatList" aria-label="Разговоры"></nav>
   </aside>
 
   <main class="main">
     <header class="top">
-      <button class="icon-btn only-mobile" id="toggleSide" type="button" aria-label="Разговоры">☰</button>
+      <button class="icon-btn only-mobile" id="toggleSide" type="button" aria-label="Разговоры"><svg class="i"><use href="#i-history"/></svg></button>
       <div class="brand">
         <div class="orb" id="orb" data-state="idle" title="Щелчок — замолчать"></div>
-        <div>
+        <div class="brand-text">
           <div class="name" id="assistantName">Джарвис</div>
           <div class="state" id="stateText">готов</div>
         </div>
@@ -51,13 +110,14 @@
         <span class="chip link" id="linkChip" data-on="0" title="Связь окна с Джарвисом">связь…</span>
       </div>
       <div class="top-actions">
-        <button class="pill mode-pill" id="modeToggle" type="button" hidden title="Режим своей модели: FAST — быстро, без размышлений; SMART — думает дольше, отвечает вдумчивее">⚡ FAST</button>
-        <button class="pill" id="micToggle" type="button" aria-pressed="false" title="Слушать всё время и отзываться на имя">🎙<span class="mic-label"> Микрофон выкл</span></button>
-        <button class="icon-btn" id="speakToggle" type="button" aria-pressed="true" title="Озвучивать ответы">🔊</button>
+        <button class="pill mode-pill" id="modeToggle" type="button" hidden title="Режим своей модели: FAST — быстро, без размышлений; SMART — думает дольше, отвечает вдумчивее">FAST</button>
+        <button class="pill mic-pill" id="micToggle" type="button" aria-pressed="false" title="Слушать всё время и отзываться на имя (Alt+M)"><svg class="i"><use href="#i-mic"/></svg><span class="mic-label"> Микрофон выкл</span></button>
+        <button class="icon-btn" id="speakToggle" type="button" aria-pressed="true" title="Озвучивать ответы" aria-label="Озвучивать ответы"><svg class="i"><use href="#i-speaker"/></svg></button>
+        <button class="icon-btn" id="helpBtn" type="button" title="Горячие клавиши (F1)" aria-label="Горячие клавиши"><svg class="i"><use href="#i-keyboard"/></svg></button>
       </div>
     </header>
 
-    <div class="banner offline" id="offline" role="alert" hidden>⚠ Джарвис выключен.
+    <div class="banner offline" id="offline" role="alert" hidden><svg class="i"><use href="#i-alert"/></svg> Джарвис выключен.
       Запусти <b>Jarvis.exe</b> снова — эта страница подключится сама.</div>
     <div class="banner" id="banner" hidden></div>
     <div class="banner" id="voiceBanner" hidden></div>
@@ -67,27 +127,40 @@
         <div class="home-greet">
           <div class="home-logo" id="homeLogo">ДЖАРВИС</div>
           <h1 id="homeGreeting">Здравствуйте</h1>
-          <div class="muted small" id="homeDate"></div>
+          <div class="home-date" id="homeDate"></div>
         </div>
-        <div class="home-clock" id="homeClock" aria-label="Время">--:--</div>
-        <div class="home-status">
-          <span class="chip" id="homeSys" title="Состояние компьютера">Система: …</span>
-          <span class="chip" id="homeModel" title="Кто отвечает">ИИ: …</span>
+        <div class="home-side">
+          <div class="home-clock" id="homeClock" aria-label="Время">--:--</div>
+          <div class="home-status">
+            <span class="chip" id="homeSys" title="Состояние компьютера">Система: …</span>
+            <span class="chip" id="homeModel" title="Кто отвечает">ИИ: …</span>
+          </div>
         </div>
       </div>
       <div class="home-center">
-        <div class="orb home-orb" id="homeOrb" data-state="idle" title="Щелчок — замолчать"></div>
-        <div class="home-actions">
-          <button class="voice-btn" id="homeVoice" type="button" title="Сказать одну фразу">🎤 <span>Сказать</span></button>
-          <form class="quick" id="quickForm" autocomplete="off">
-            <input id="quickInput" type="text" maxlength="2000" placeholder="Быстрая команда: «напомни через час позвонить маме»…" aria-label="Быстрая команда">
-            <button class="btn primary" type="submit" aria-label="Выполнить">➤</button>
-          </form>
+        <div class="hero-core">
+          <svg class="core-rings" viewBox="0 0 200 200" aria-hidden="true">
+            <circle class="ring-outer" cx="100" cy="100" r="96"/>
+            <circle class="ring-ticks" cx="100" cy="100" r="91"/>
+            <circle class="ring-arc" cx="100" cy="100" r="86"/>
+            <circle class="ring-arc2" cx="100" cy="100" r="86"/>
+          </svg>
+          <div class="orb home-orb" id="homeOrb" data-state="idle" title="Щелчок — замолчать"></div>
         </div>
+        <div class="hero-status" aria-live="polite">
+          <div class="hero-state" id="homeState">готов</div>
+          <div class="hero-task" id="homeTask">Ожидаю команду</div>
+        </div>
+        <form class="command" id="quickForm" autocomplete="off">
+          <button class="cmd-voice" id="homeVoice" type="button" title="Сказать одну фразу (Alt+V)" aria-label="Сказать голосом"><svg class="i"><use href="#i-mic"/></svg></button>
+          <input id="quickInput" type="text" maxlength="2000" placeholder="Команда Джарвису: «напомни через час позвонить маме»…" aria-label="Быстрая команда">
+          <kbd class="cmd-kbd" aria-hidden="true">Ctrl K</kbd>
+          <button class="cmd-send" type="submit" aria-label="Выполнить"><svg class="i"><use href="#i-send"/></svg></button>
+        </form>
       </div>
       <div class="home-bar">
-        <span class="muted small" id="homeHint"></span>
-        <button class="btn ghost small-btn" id="homeEdit" type="button" aria-pressed="false">✎ Настроить панель</button>
+        <span class="home-hint" id="homeHint"></span>
+        <button class="btn ghost small-btn" id="homeEdit" type="button" aria-pressed="false"><svg class="i"><use href="#i-edit"/></svg> Настроить панель</button>
       </div>
       <div class="home-editbar" id="homeEditBar" hidden>
         <label>Вид <select id="homeMode"><option value="extended">Расширенный</option><option value="compact">Компактный</option></select></label>
@@ -117,28 +190,32 @@
     </section>
 
     <form class="composer" id="composer" autocomplete="off">
-      <button class="icon-btn" id="pushToTalk" type="button" title="Сказать одну фразу (без имени)" aria-label="Сказать голосом">🎤</button>
-      <textarea id="input" rows="1" placeholder="Напиши Джарвису…" aria-label="Сообщение"></textarea>
-      <button class="btn stop" id="stopBtn" type="button" hidden title="Остановить ответ и озвучку (Esc)" aria-label="Остановить">■</button>
-      <button class="btn primary" id="send" type="submit" aria-label="Отправить">➤</button>
+      <div class="composer-box">
+        <button class="icon-btn ghost" id="pushToTalk" type="button" title="Сказать одну фразу без имени (Alt+V)" aria-label="Сказать голосом"><svg class="i"><use href="#i-mic"/></svg></button>
+        <textarea id="input" rows="1" placeholder="Напиши Джарвису…  (Enter — отправить, Shift+Enter — новая строка)" aria-label="Сообщение"></textarea>
+        <button class="btn stop" id="stopBtn" type="button" hidden title="Остановить ответ и озвучку (Esc)" aria-label="Остановить"><svg class="i"><use href="#i-stop"/></svg></button>
+        <button class="btn primary send" id="send" type="submit" aria-label="Отправить"><svg class="i"><use href="#i-send"/></svg></button>
+      </div>
     </form>
     <div class="interim" id="interim" aria-live="polite"></div>
     </div>
 
     <div class="voice-dock" id="voiceDock" hidden aria-live="polite">
-      <span class="vd-mic" id="vdMic" title="Микрофон">🎙</span>
+      <span class="vd-mic" id="vdMic" title="Микрофон"><svg class="i"><use href="#i-mic"/></svg></span>
       <span class="vd-stage" id="vdStage">микрофон выключен</span>
-      <span class="vd-meter" aria-hidden="true"><i id="vdLevel"></i></span>
+      <span class="vd-meter" id="vdMeter" aria-hidden="true"><i id="vdLevel"></i><b></b><b></b><b></b><b></b><b></b><b></b><b></b></span>
       <span class="muted small vd-mode" id="vdMode"></span>
       <button class="btn stop vd-stop" id="vdStop" type="button" title="Сразу выключить микрофон и замолчать">■ Выключить микрофон</button>
     </div>
   </main>
 </div>
 
+</div>
+
 <dialog id="memoryDialog" class="wide-dlg">
   <form method="dialog" class="dlg-head">
-    <h2>Память</h2>
-    <button class="icon-btn" aria-label="Закрыть">✕</button>
+    <span class="dlg-ico"><svg class="i"><use href="#i-memory"/></svg></span><h2>Память</h2>
+    <button class="icon-btn ghost dlg-close" aria-label="Закрыть" title="Закрыть (Esc)"><svg class="i"><use href="#i-close"/></svg></button>
   </form>
   <div class="tabs" role="tablist" id="memTabs">
     <button type="button" role="tab" data-tab="facts" class="active">Что я помню</button>
@@ -157,7 +234,7 @@
     <div class="mem-tools">
       <input id="factSearch" type="search" placeholder="Найти в памяти — по словам и по смыслу…" aria-label="Найти в памяти">
       <select id="factCategory" aria-label="Категория"><option value="">Все категории</option></select>
-      <button class="btn" id="factAdd" type="button">＋ Запомнить</button>
+      <button class="btn" id="factAdd" type="button"><svg class="i"><use href="#i-plus"/></svg> Запомнить</button>
     </div>
     <p class="muted small">★ — закреплено: Джарвис помнит это в каждом разговоре. Нажмите на текст, чтобы исправить, ⋯ — категория,
       приоритет, срок хранения и похожие факты. Пароли, ключи и номера карт не сохраняются.</p>
@@ -166,7 +243,15 @@
   <section data-pane="graph" hidden>
     <p class="muted small">Хозяин → категории → темы → факты; пунктир — похожие факты. Нажмите на узел, чтобы увидеть подробности.</p>
     <div class="graph-wrap">
-      <canvas id="memGraph" aria-label="Граф памяти"></canvas>
+      <div class="graph-stage">
+        <canvas id="memGraph" tabindex="0" aria-label="Граф памяти: перетаскивайте мышью, колесо — масштаб, стрелки — сдвиг, + и − — масштаб, 0 — сначала"></canvas>
+        <div class="graph-zoom">
+          <button class="icon-btn" id="graphZoomOut" type="button" title="Отдалить (−)" aria-label="Отдалить">−</button>
+          <button class="icon-btn" id="graphZoomIn" type="button" title="Приблизить (+)" aria-label="Приблизить">+</button>
+          <button class="icon-btn" id="graphReset" type="button" title="Весь граф (0)" aria-label="Весь граф"><svg class="i"><use href="#i-refresh"/></svg></button>
+        </div>
+        <div class="graph-legend" id="graphLegend" aria-hidden="true"></div>
+      </div>
       <aside class="graph-info" id="graphInfo"><p class="muted small">Выберите узел.</p></aside>
     </div>
   </section>
@@ -177,13 +262,13 @@
   <section data-pane="backup" hidden>
     <h3>Перенос</h3>
     <div class="key-row">
-      <a class="btn" id="memExport" href="/api/memory/export" download>⬇ Выгрузить память (JSON)</a>
-      <button class="btn" id="memImportBtn" type="button">⬆ Загрузить из файла…</button>
+      <a class="btn" id="memExport" href="/api/memory/export" download><svg class="i"><use href="#i-download"/></svg> Выгрузить память (JSON)</a>
+      <button class="btn" id="memImportBtn" type="button"><svg class="i"><use href="#i-upload"/></svg> Загрузить из файла…</button>
       <input type="file" id="memImportFile" accept=".json,application/json" hidden>
       <select id="memImportMode" aria-label="Как загрузить"><option value="merge">добавить к текущей</option><option value="replace">заменить текущую</option></select>
     </div>
     <h3>Копии базы</h3>
-    <div class="key-row"><button class="btn ghost" id="memBackup" type="button" title="Копия базы в data/backups">💾 Сделать копию сейчас</button></div>
+    <div class="key-row"><button class="btn ghost" id="memBackup" type="button" title="Копия базы в data/backups"><svg class="i"><use href="#i-download"/></svg> Сделать копию сейчас</button></div>
     <ul id="memBackups" class="item-list"></ul>
     <p class="muted small">Копия делается и сама — перед каждым обновлением схемы базы; хранятся последние пять.
       «Восстановить память» берёт из копии только факты и профиль; разговоры и настройки не трогаются.</p>
@@ -205,8 +290,8 @@
 
 <dialog id="docsDialog" class="wide-dlg">
   <form method="dialog" class="dlg-head">
-    <h2>Документы</h2>
-    <button class="icon-btn" aria-label="Закрыть">✕</button>
+    <span class="dlg-ico"><svg class="i"><use href="#i-docs"/></svg></span><h2>Документы</h2>
+    <button class="icon-btn ghost dlg-close" aria-label="Закрыть" title="Закрыть (Esc)"><svg class="i"><use href="#i-close"/></svg></button>
   </form>
   <p class="muted small" id="docsWhere">Загружаю…</p>
   <div class="docs-tools">
@@ -214,10 +299,10 @@
     <select id="docsExt" aria-label="Формат"><option value="">Все форматы</option><option value=".pdf">PDF</option>
       <option value=".docx">DOCX</option><option value=".xlsx">XLSX</option><option value=".txt">TXT</option>
       <option value=".md">MD</option><option value=".csv">CSV</option></select>
-    <button class="btn" id="docsUploadBtn" type="button">⬆ Добавить файл</button>
+    <button class="btn" id="docsUploadBtn" type="button"><svg class="i"><use href="#i-upload"/></svg> Добавить файл</button>
     <input type="file" id="docsUpload" accept=".pdf,.docx,.xlsx,.txt,.md,.markdown,.csv" multiple hidden>
-    <button class="btn" id="docsNew" type="button">＋ Создать</button>
-    <button class="btn ghost" id="docsReindex" type="button" title="Прочитать заново все документы">⟳ Индекс</button>
+    <button class="btn" id="docsNew" type="button"><svg class="i"><use href="#i-plus"/></svg> Создать</button>
+    <button class="btn ghost" id="docsReindex" type="button" title="Прочитать заново все документы"><svg class="i"><use href="#i-refresh"/></svg> Индекс</button>
   </div>
   <form class="docs-search" id="docsSearchForm">
     <input id="docsQuery" type="search" placeholder="Найти в тексте документов…" aria-label="Поиск по тексту">
@@ -255,15 +340,15 @@
 
 <dialog id="visionDialog" class="wide-dlg">
   <form method="dialog" class="dlg-head">
-    <h2>Зрение</h2>
-    <button class="icon-btn" aria-label="Закрыть">✕</button>
+    <span class="dlg-ico"><svg class="i"><use href="#i-vision"/></svg></span><h2>Зрение</h2>
+    <button class="icon-btn ghost dlg-close" aria-label="Закрыть" title="Закрыть (Esc)"><svg class="i"><use href="#i-close"/></svg></button>
   </form>
   <p class="muted small">Снимок делается только по кнопке, окно Джарвиса на миг прячется. Вы видите снимок до отправки,
     можете выделить область или отменить; без «Сохранить» снимок не записывается на диск и стирается из памяти через 15 минут.</p>
   <div class="key-row vis-tools">
-    <button class="btn primary" id="visCapture" type="button">📸 Снимок экрана</button>
-    <button class="btn" id="visBrowser" type="button" title="Выбрать окно или экран через браузер">🖥 Через браузер…</button>
-    <button class="btn" id="visUploadBtn" type="button">🖼 Картинка из файла…</button>
+    <button class="btn primary" id="visCapture" type="button"><svg class="i"><use href="#i-camera"/></svg> Снимок экрана</button>
+    <button class="btn" id="visBrowser" type="button" title="Выбрать окно или экран через браузер"><svg class="i"><use href="#i-window"/></svg> Через браузер…</button>
+    <button class="btn" id="visUploadBtn" type="button"><svg class="i"><use href="#i-image"/></svg> Картинка из файла…</button>
     <input type="file" id="visUpload" accept="image/*" hidden>
   </div>
   <p class="small" id="visTarget"></p>
@@ -276,23 +361,25 @@
       <button class="btn primary" id="visAnalyze" type="button">Анализировать</button>
       <div class="key-row">
         <button class="btn ghost" id="visClearSel" type="button">Вся картинка</button>
-        <button class="btn ghost" id="visSave" type="button">💾 Сохранить</button>
-        <button class="btn ghost" id="visDrop" type="button">✕ Отменить</button>
+        <button class="btn ghost" id="visSave" type="button"><svg class="i"><use href="#i-download"/></svg> Сохранить</button>
+        <button class="btn ghost" id="visDrop" type="button"><svg class="i"><use href="#i-close"/></svg> Отменить</button>
       </div>
     </div>
   </div>
+  <div class="vis-empty" id="visEmpty"><svg class="i"><use href="#i-camera"/></svg>
+    <span>Снимка нет. Сделайте снимок экрана, выберите окно или откройте картинку — она появится здесь до отправки.</span></div>
   <div class="vis-answer" id="visAnswer" hidden></div>
   <h3>Настройки</h3>
   <div class="vis-settings" id="visSettings"></div>
   <h3>История анализов</h3>
-  <div class="key-row"><button class="btn ghost" id="visClearHistory" type="button">Очистить историю</button></div>
+  <div class="key-row"><button class="btn ghost" id="visClearHistory" type="button"><svg class="i"><use href="#i-trash"/></svg> Очистить историю</button></div>
   <ul class="item-list history" id="visHistory"></ul>
 </dialog>
 
 <dialog id="settingsDialog">
   <form method="dialog" class="dlg-head">
-    <h2>Настройки ИИ</h2>
-    <button class="icon-btn" aria-label="Закрыть">✕</button>
+    <span class="dlg-ico"><svg class="i"><use href="#i-ai"/></svg></span><h2>Настройки ИИ</h2>
+    <button class="icon-btn ghost dlg-close" aria-label="Закрыть" title="Закрыть (Esc)"><svg class="i"><use href="#i-close"/></svg></button>
   </form>
   <h3>Кто отвечает</h3>
   <label class="brain-pick">
@@ -330,19 +417,24 @@
 
 <dialog id="voiceDialog">
   <form method="dialog" class="dlg-head">
-    <h2>Голос</h2>
-    <button class="icon-btn" aria-label="Закрыть">✕</button>
+    <span class="dlg-ico"><svg class="i"><use href="#i-voice"/></svg></span><h2>Голос</h2>
+    <button class="icon-btn ghost dlg-close" aria-label="Закрыть" title="Закрыть (Esc)"><svg class="i"><use href="#i-close"/></svg></button>
   </form>
   <p class="muted small">Распознавание и озвучка. Локальные движки (faster-whisper, sherpa-onnx, Piper) и их модели
     ставятся отдельно и только с вашего согласия; с ними звук не уходит с компьютера.
-    Микрофон включается только кнопкой 🎙 или 🎤, пока он слушает — значок горит.</p>
+    Микрофон включается только кнопкой микрофона; пока он слушает, значок горит красным.</p>
+  <div class="voice-status" id="voiceStatus" aria-live="polite">
+    <div class="vs-tile" data-k="mic"><span class="vs-ico"><svg class="i"><use href="#i-mic"/></svg></span><div><div class="vs-label">Микрофон</div><div class="vs-value" id="vsMic">выключен</div></div></div>
+    <div class="vs-tile" data-k="stt"><span class="vs-ico"><svg class="i"><use href="#i-voice"/></svg></span><div><div class="vs-label">Распознавание</div><div class="vs-value" id="vsStt">—</div></div></div>
+    <div class="vs-tile" data-k="tts"><span class="vs-ico"><svg class="i"><use href="#i-speaker"/></svg></span><div><div class="vs-label">Озвучка</div><div class="vs-value" id="vsTts">—</div></div></div>
+  </div>
   <div id="voiceBox" class="voice-box"><p class="muted small">Загружаю…</p></div>
 </dialog>
 
 <dialog id="toolsDialog">
   <form method="dialog" class="dlg-head">
-    <h2>Инструменты</h2>
-    <button class="icon-btn" aria-label="Закрыть">✕</button>
+    <span class="dlg-ico"><svg class="i"><use href="#i-tools"/></svg></span><h2>Инструменты</h2>
+    <button class="icon-btn ghost dlg-close" aria-label="Закрыть" title="Закрыть (Esc)"><svg class="i"><use href="#i-close"/></svg></button>
   </form>
   <p class="muted small">Что Джарвис умеет делать сам. Произвольные команды и код он не выполняет; программы — только
     из списка установленных, файлы — только в рабочей папке.</p>
@@ -358,8 +450,8 @@
 
 <dialog id="monitorDialog" class="wide-dlg">
   <form method="dialog" class="dlg-head">
-    <h2>Мониторинг ПК</h2>
-    <button class="icon-btn" aria-label="Закрыть">✕</button>
+    <span class="dlg-ico"><svg class="i"><use href="#i-monitor"/></svg></span><h2>Мониторинг ПК</h2>
+    <button class="icon-btn ghost dlg-close" aria-label="Закрыть" title="Закрыть (Esc)"><svg class="i"><use href="#i-close"/></svg></button>
   </form>
   <div id="monWarn" class="mon-warn"></div>
   <div class="mon-grid" id="monGrid"><p class="muted small">Загружаю…</p></div>
@@ -374,8 +466,8 @@
 
 <dialog id="appDialog">
   <form method="dialog" class="dlg-head">
-    <h2>Настройки программы</h2>
-    <button class="icon-btn" aria-label="Закрыть">✕</button>
+    <span class="dlg-ico"><svg class="i"><use href="#i-settings"/></svg></span><h2>Настройки программы</h2>
+    <button class="icon-btn ghost dlg-close" aria-label="Закрыть" title="Закрыть (Esc)"><svg class="i"><use href="#i-close"/></svg></button>
   </form>
   <section id="windowBox" hidden>
     <h3>Окно и трей</h3>
@@ -395,28 +487,40 @@
       <span>Масштаб</span>
       <button class="btn" type="button" id="zoomOut" aria-label="Мельче">−</button>
       <span id="zoomValue">100%</span>
-      <button class="btn" type="button" id="zoomIn" aria-label="Крупнее">＋</button>
+      <button class="btn" type="button" id="zoomIn" aria-label="Крупнее">+</button>
       <button class="btn ghost" type="button" id="zoomReset">Сбросить</button>
     </div>
+  </section>
+  <section>
+    <h3>Производительность</h3>
+    <div class="field-row">
+      <label for="perfSelect">Режим анимаций</label>
+      <select id="perfSelect">
+        <option value="auto">Авто — подстраиваться под компьютер</option>
+        <option value="quality">Качество — полное ядро и эффекты (30 кадров/с)</option>
+        <option value="economy">Экономия — меньше эффектов и кадров (20 кадров/с)</option>
+      </select>
+    </div>
+    <p class="muted small" id="perfNote">Ядро рисует видеокарта не чаще 30 кадров в секунду и останавливается, когда окно свёрнуто.</p>
   </section>
   <section>
     <h3>Ядро</h3>
     <p class="muted small">Плотность плазмы, скорость, свечение, завихрения, частицы и размер ядра настраиваются
       в лаборатории ядра — там же видно каждое состояние. «Применить в Джарвисе» сохраняет вид для этого окна.</p>
-    <a class="btn" id="openLab" href="/lab">◉ Открыть Plasma Core Lab</a>
+    <a class="btn" id="openLab" href="/lab"><svg class="i"><use href="#i-logo"/></svg> Открыть Plasma Core Lab</a>
   </section>
   <p class="muted small" id="appNoWindow" hidden>Это обычный браузер: трей, автозапуск и клавиша вызова есть в окне Джарвиса
     (Jarvis.exe на Windows).</p>
   <div class="dlg-foot" id="appFoot" hidden>
     <span class="muted small" id="appVersion"></span>
-    <button class="btn ghost" id="quitApp" type="button">⏻ Выключить Джарвиса</button>
+    <button class="btn ghost" id="quitApp" type="button"><svg class="i"><use href="#i-power"/></svg> Выключить Джарвиса</button>
   </div>
 </dialog>
 
 <dialog id="aboutDialog">
   <form method="dialog" class="dlg-head">
-    <h2>О Джарвисе</h2>
-    <button class="icon-btn" aria-label="Закрыть">✕</button>
+    <span class="dlg-ico"><svg class="i"><use href="#i-info"/></svg></span><h2>О Джарвисе</h2>
+    <button class="icon-btn ghost dlg-close" aria-label="Закрыть" title="Закрыть (Esc)"><svg class="i"><use href="#i-close"/></svg></button>
   </form>
   <div class="about-hero"><div class="orb about-orb" data-state="idle" aria-hidden="true"></div>
     <div><div class="about-name" id="aboutName">Джарвис</div><div class="muted" id="aboutVersion"></div></div></div>
@@ -426,7 +530,8 @@
 </dialog>
 
 <div class="confirms" id="confirms" aria-live="assertive"></div>
-<div class="toasts" id="toasts" aria-live="assertive"></div>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+<div class="modal-layer" id="modalLayer" hidden></div>
 <script src="/static/plasma-core.js"></script>
 <script src="/static/voice-logic.js"></script>
 <script src="/static/app.js"></script>

@@ -10,6 +10,7 @@
  * Состояния: idle, listening, processing, thinking, executing, speaking, error. Каждое — набор параметров
  * образа; при смене состояния все параметры плавно перетекают к новым (~0,7 с), поэтому переходы без рывков.
  * kick() — всплеск энергии: слово в озвучке, громкость голоса, новый кусок ответа.
+ * Палитра (тема Джарвис или «Альтрон») при смене плавно перетекает; в «ошибке» трещины — цвета danger.
  *
  * Все ядра страницы рисует один цикл анимации и один контекст WebGL: каждое ядро рисуется в общий холст
  * и копируется в свой canvas. Скрытые ядра не рисуются, свёрнутое окно останавливает цикл, частота — 30
@@ -125,6 +126,7 @@ uniform vec4 uM;        // фаза импульса 0..1, зерно сбоя, 
 uniform vec3 uCol1;     // цвет плазмы
 uniform vec3 uCol2;     // цвет самых ярких мест
 uniform vec3 uCol3;     // цвет ореола
+uniform vec4 uDanger;   // цвет ошибки и его доля (0 — нет ошибки): красные трещины и лёгкий оттенок
 
 float tex1(vec2 c) { return texture2D(uNoise, (mod(c, 256.0) + 0.5) / 256.0).b; }
 vec2 tex2(vec2 c) { return texture2D(uNoise, (mod(c, 256.0) + 0.5) / 256.0).ba; }
@@ -202,6 +204,7 @@ void main() {
   float dens = uU.x;
   float I = 0.0;
   float nf = 0.5, ff = 0.0;
+  float Ic = 0.0;                                        // доля трещин — их цвет красный
 
   if (r < 1.0) {
     float z = sqrt(1.0 - r * r);
@@ -241,7 +244,8 @@ void main() {
       float cd = crack(cu);
       float px = 1.6 / unit;
       float line = smoothstep(px * 2.0, 0.0, cd);
-      I += uB.z * (line * 1.05 + exp(-cd * 12.0) * 0.25) * smoothstep(1.0, 0.9, r) * (0.35 + nf);
+      Ic = uB.z * (line * 1.05 + exp(-cd * 12.0) * 0.25) * smoothstep(1.0, 0.9, r) * (0.35 + nf);
+      I += Ic;
     }
     // кромка невидимой сферы — неровная, как край облака
     I += uC.x * exp(-(r - 0.975) * (r - 0.975) / 0.0009) * (0.3 + 0.9 * ff);
@@ -281,12 +285,14 @@ void main() {
   float rc = length(gl_FragCoord.xy - 0.5 * uRes) / (0.5 * min(uRes.x, uRes.y));
   float disk = 1.0 - smoothstep(0.7, 1.0, rc);
   I = (I * disk + lines * smoothstep(0.0, 0.22, min(e.x, e.y))) * uM.z;
+  Ic *= disk * uM.z;
   H *= disk * uM.z;
 
   // цвета палитры (Джарвис: голубая плазма, золотистые самые яркие места, синий ореол)
-  vec3 col = uCol1 * I
+  vec3 c1 = mix(uCol1, uDanger.rgb, uDanger.a * 0.22);
+  vec3 col = c1 * max(I - Ic, 0.0) + uDanger.rgb * Ic * 1.25
            + uCol2 * max(I - 0.8, 0.0) * max(I - 0.8, 0.0) * 0.6
-           + uCol3 * H;
+           + mix(uCol3, uDanger.rgb * 0.45, uDanger.a * 0.3) * H;
   col = 1.0 - exp(-col * 1.4);
   col = max(col + (tex1(floor(gl_FragCoord.xy)) - 0.5) / 255.0 * step(0.004, I + H), 0.0);  // без полос в ореоле
   gl_FragColor = vec4(col, max(col.r, max(col.g, col.b)));
@@ -345,11 +351,27 @@ void main() {
                    palette: "jarvis" };
   // Палитры ядра: plasma — плазма, hot — самые яркие места, halo — ореол, spark — искры.
   // Джарвис — голубое ядро с золотыми искрами (по умолчанию); «Альтрон» — красное на графите.
+  // danger — цвет трещин в состоянии «ошибка» (у Джарвиса красный, у «Альтрона» раскалённо-оранжевый).
   const PALETTES = {
-    jarvis: { plasma: [0.05, 0.5, 1.0], hot: [0.95, 0.75, 0.35], halo: [0.0, 0.14, 0.6], spark: [1.0, 0.72, 0.18] },
-    altron: { plasma: [1.0, 0.1, 0.07], hot: [1.0, 0.78, 0.55], halo: [0.5, 0.0, 0.03], spark: [1.0, 0.36, 0.2] },
+    jarvis: { plasma: [0.05, 0.5, 1.0], hot: [0.95, 0.75, 0.35], halo: [0.0, 0.14, 0.6], spark: [1.0, 0.72, 0.18],
+              danger: [1.0, 0.14, 0.2] },
+    altron: { plasma: [1.0, 0.1, 0.07], hot: [1.0, 0.78, 0.55], halo: [0.5, 0.0, 0.03], spark: [1.0, 0.36, 0.2],
+              danger: [1.0, 0.62, 0.3] },
   };
-  const pal = () => PALETTES[shared.palette] || PALETTES.jarvis;
+  const PAL_KEYS = ["plasma", "hot", "halo", "spark", "danger"];
+  // Текущие цвета: при смене темы они плавно перетекают к новой палитре (~0,6 с), а не прыгают.
+  const copyPal = (p) => Object.fromEntries(PAL_KEYS.map((k) => [k, p[k].slice()]));
+  shared.col = copyPal(PALETTES.jarvis);
+  const pal = () => shared.col;
+  function blendPalette(k) {
+    const target = PALETTES[shared.palette] || PALETTES.jarvis;
+    let left = 0;
+    for (const key of PAL_KEYS) {
+      const c = shared.col[key], t = target[key];
+      for (let i = 0; i < 3; i++) { c[i] += (t[i] - c[i]) * k; left = Math.max(left, Math.abs(t[i] - c[i])); }
+    }
+    if (left < 0.002) shared.col = copyPal(target);
+  }
   const speedMul = (s) => Math.pow(2, (s - 0.5) * 3);           // 0 → ×0,35; 0,5 → ×1; 1 → ×2,8
   const cores = [];
 
@@ -491,6 +513,7 @@ void main() {
       gl.uniform3f(u.uCol1, pc.plasma[0], pc.plasma[1], pc.plasma[2]);
       gl.uniform3f(u.uCol2, pc.hot[0], pc.hot[1], pc.hot[2]);
       gl.uniform3f(u.uCol3, pc.halo[0], pc.halo[1], pc.halo[2]);
+      gl.uniform4f(u.uDanger, pc.danger[0], pc.danger[1], pc.danger[2], cur[L.crack]);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
       const n = core.particleCount();
@@ -534,8 +557,9 @@ void main() {
   // ---------- canvas 2D: то же ядро без WebGL ----------
   let sprite = null, spritePalette = "";
   function particleSprite() {
-    if (sprite && spritePalette === shared.palette) return sprite;
-    spritePalette = shared.palette;
+    const key = pal().spark.map((v) => Math.round(v * 24)).join(",");   // новый спрайт — только когда цвет заметно сменился
+    if (sprite && spritePalette === key) return sprite;
+    spritePalette = key;
     sprite = document.createElement("canvas");
     sprite.width = sprite.height = 32;
     const c = sprite.getContext("2d");
@@ -606,7 +630,10 @@ void main() {
     const ring2 = ring * ring, ringN = Math.sqrt(Math.max(1 - ring2, 0.01));
     const minSide = Math.min(bw, bh);
     const bandH = Math.max(1, unit * 0.045);
-    const P = pal(), C1 = P.plasma, C2 = P.hot, C3 = P.halo;
+    const P = pal(), C2 = P.hot, D = P.danger;
+    const dA = crk;                                       // доля цвета ошибки — как в шейдере
+    const C1 = [0, 1, 2].map((i) => P.plasma[i] + (D[i] - P.plasma[i]) * dA * 0.22);
+    const C3 = [0, 1, 2].map((i) => P.halo[i] + (D[i] * 0.45 - P.halo[i]) * dA * 0.3);
     for (let y = 0; y < bh; y++) {
       let shift = 0;
       if (glitch > 0.01) {
@@ -618,7 +645,7 @@ void main() {
       for (let x = 0; x < bw; x++) {
         const p0x = (x + 0.5 - bw / 2) / unit + shift;
         const r = Math.hypot(p0x, py);
-        let I = 0, nf = 0.5, ff = 0;
+        let I = 0, nf = 0.5, ff = 0, Ic = 0;
         if (r < 1) {
           const z = Math.sqrt(1 - r * r);
           field2d(m, p0x, py, -z, freq, turb, filPow, dw, df);
@@ -649,7 +676,8 @@ void main() {
             const s = (1 + 0.7 * (1 - z)) * 1.05;
             const cd = crack2d(p0x * s + 3.1 + (nf - 0.5) * 0.35, py * s + 7.7 + (nb - 0.5) * 0.35);
             const line = 1 - smooth(0, (1.6 / unit) * 2, cd);
-            I += crk * (line * 1.05 + Math.exp(-cd * 12) * 0.25) * (1 - smooth(0.9, 1, r)) * (0.35 + nf);
+            Ic = crk * (line * 1.05 + Math.exp(-cd * 12) * 0.25) * (1 - smooth(0.9, 1, r)) * (0.35 + nf);
+            I += Ic;
           }
           const dr = r - 0.975;
           I += rim * Math.exp(-dr * dr / 0.0009) * (0.3 + 0.9 * ff);
@@ -675,11 +703,14 @@ void main() {
         const rcan = Math.hypot(x + 0.5 - bw / 2, y + 0.5 - bh / 2) / (0.5 * minSide);
         const disk = 1 - smooth(0.7, 1, rcan);
         I = (I * disk + lines * smooth(0, 0.22, Math.min(ex, ey))) * core.flicker;
+        Ic *= disk * core.flicker;
         H *= disk * core.flicker;
-        const hot = Math.max(I - 0.8, 0) ** 2 * 0.6;
-        const cr = 1 - Math.exp(-(C1[0] * I + C2[0] * hot + C3[0] * H) * 1.4);   // те же цвета, что в шейдере
-        const cg = 1 - Math.exp(-(C1[1] * I + C2[1] * hot + C3[1] * H) * 1.4);
-        const cb = 1 - Math.exp(-(C1[2] * I + C2[2] * hot + C3[2] * H) * 1.4);
+        // Буфер 2D грубее, трещины в нём шире — красной в них меньше, чтобы ошибка не заливала ядро.
+        const IcR = Ic * 0.7;
+        const hot = Math.max(I - 0.8, 0) ** 2 * 0.6, Ib = Math.max(I - IcR, 0), Id = IcR * 1.25;
+        const cr = 1 - Math.exp(-(C1[0] * Ib + D[0] * Id + C2[0] * hot + C3[0] * H) * 1.4);   // те же цвета, что в шейдере
+        const cg = 1 - Math.exp(-(C1[1] * Ib + D[1] * Id + C2[1] * hot + C3[1] * H) * 1.4);
+        const cb = 1 - Math.exp(-(C1[2] * Ib + D[2] * Id + C2[2] * hot + C3[2] * H) * 1.4);
         const o = (y * bw + x) * 4;
         px[o] = cr * 255; px[o + 1] = cg * 255; px[o + 2] = cb * 255; px[o + 3] = Math.max(cr, cg, cb) * 255;
       }
@@ -915,6 +946,7 @@ void main() {
     last = now;
     const t0 = performance.now();
     shared.impulse *= Math.exp(-dt * 3.5);
+    blendPalette(1 - Math.exp(-dt * 5));
     for (const core of cores) {
       core.impulse *= Math.exp(-dt * 3.5);
       if (!core.visible()) {
@@ -960,6 +992,7 @@ void main() {
   // Без анимации (система просит меньше движения): один кадр на каждое изменение.
   function redrawStill() {
     if (!reduced) return;
+    blendPalette(1);
     for (const core of cores) {
       if (!core.visible()) continue;
       core.resize();
@@ -989,9 +1022,11 @@ void main() {
     },
     get params() { return { ...shared.params }; },
     // Палитра ядра: "jarvis" (голубая, по умолчанию) или "altron" (красная) — тема главной панели.
-    setPalette(name) {
-      if (!PALETTES[name] || name === shared.palette) return;
-      shared.palette = name;
+    // instant — сразу, без перетекания цветов (первая отрисовка страницы).
+    setPalette(name, opts = {}) {
+      if (!PALETTES[name]) return;
+      if (name !== shared.palette) shared.palette = name;
+      if (opts.instant) shared.col = copyPal(PALETTES[name]);
       redrawStill();
     },
     get palette() { return shared.palette; },

@@ -1,0 +1,131 @@
+/* Джарвис — дизайн-система: единые токены для окна (style.css) и Plasma Core Lab (plasma-lab.css).
+ *
+ * Тема переключается одним атрибутом: <html data-theme="jarvis|altron">. Компоненты берут цвета только
+ * отсюда, поэтому вторая тема — это другие значения тех же переменных, а не другая вёрстка.
+ * Каналы *-rgb нужны для полупрозрачных оттенков: rgba(var(--accent-rgb), .2).
+ *
+ * Правила: свечение — только у важного (активное, фокус, ядро); фон — глубокий и спокойный;
+ * золото (--gold) — редкие детали, не заливка.
+ */
+:root {
+  color-scheme: dark;
+
+  /* ---------- цвет: Джарвис (голубой, циан, тёмно-синий, золотые детали) ---------- */
+  --bg-0: #02050a;                    /* самый глубокий чёрный — края окна */
+  --bg-1: #050b14;                    /* основной фон */
+  --bg-2: #08121f;                    /* приподнятый фон */
+  --bg-rgb: 5, 11, 20;
+  --surface: rgba(10, 21, 36, .72);   /* карточки, панели */
+  --surface-solid: #0a1524;
+  --surface-2: rgba(16, 32, 52, .62); /* кнопки, поля */
+  --surface-3: #102033;               /* наведение */
+  --sunken: rgba(1, 5, 11, .62);      /* поля ввода, графики */
+  --overlay: rgba(1, 4, 9, .66);
+
+  --line: rgba(120, 190, 240, .12);
+  --line-2: rgba(110, 200, 255, .22);
+  --line-strong: rgba(100, 205, 255, .42);
+
+  --text: #e6f1f8;
+  --text-2: #b4c6d4;
+  --muted: #7d93a6;
+  --faint: #4d6274;
+
+  --accent: #38c6ff;                  /* электрический циан */
+  --accent-rgb: 56, 198, 255;
+  --accent-hi: #8fdfff;               /* светлый край, ссылки */
+  --accent-deep: #0a6cc4;             /* тёмно-синий в градиентах */
+  --accent-ink: #02111d;              /* текст на акцентной заливке */
+  --gold: #e8b64c;                    /* золотые детали */
+  --gold-rgb: 232, 182, 76;
+
+  --ok: #3edfa7;
+  --ok-rgb: 62, 223, 167;
+  --warn: #f2c14e;
+  --warn-rgb: 242, 193, 78;
+  --bad: #ff5468;
+  --bad-rgb: 255, 84, 104;
+  --rec: #ff4d5e;                     /* запись с микрофона — всегда красная */
+  --rec-rgb: 255, 77, 94;
+
+  /* категории памяти и серии графиков */
+  --cat-1: #38c6ff; --cat-2: #e8b64c; --cat-3: #3edfa7; --cat-4: #a58bff;
+  --cat-5: #ff9a6a; --cat-6: #8fdfff; --cat-7: #e6d66a;
+  --chart-1: var(--accent); --chart-2: var(--gold); --chart-3: var(--ok); --chart-4: #a58bff;
+
+  /* ---------- свечение и тени ---------- */
+  --glow-sm: 0 0 10px rgba(var(--accent-rgb), .22);
+  --glow: 0 0 18px rgba(var(--accent-rgb), .26);
+  --glow-lg: 0 0 36px rgba(var(--accent-rgb), .28);
+  --glow-text: 0 0 14px rgba(var(--accent-rgb), .45);
+  --shadow-1: 0 1px 0 rgba(255, 255, 255, .03) inset, 0 6px 18px rgba(0, 0, 0, .28);
+  --shadow-2: 0 1px 0 rgba(255, 255, 255, .04) inset, 0 18px 48px rgba(0, 0, 0, .45);
+  --shadow-pop: 0 24px 64px rgba(0, 0, 0, .55), 0 0 0 1px var(--line-2);
+  --ring-focus: 0 0 0 2px var(--bg-1), 0 0 0 4px rgba(var(--accent-rgb), .75);
+
+  /* ---------- отступы (шаг 4 px) ---------- */
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 20px; --sp-6: 24px; --sp-7: 32px; --sp-8: 40px;
+
+  /* ---------- скругления ---------- */
+  --r-xs: 6px; --r-sm: 8px; --r-md: 11px; --r-lg: 15px; --r-xl: 20px; --r-pill: 999px;
+
+  /* ---------- типографика ---------- */
+  --font: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
+  /* Bahnschrift есть в каждой Windows 10/11: строгий «приборный» шрифт для часов, цифр и подписей HUD */
+  --font-display: "Bahnschrift", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --mono: "Cascadia Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --fs-2xs: 10.5px; --fs-xs: 11.5px; --fs-sm: 12.5px; --fs-base: 14.5px; --fs-md: 16px; --fs-lg: 20px;
+  --fs-xl: 26px; --fs-2xl: 40px;
+  --lh: 1.55;
+  --track-hud: .16em;                 /* разрядка подписей ЗАГЛАВНЫМИ */
+
+  /* ---------- движение ---------- */
+  --dur-1: .12s;                      /* наведение, нажатие */
+  --dur-2: .2s;                       /* появление мелочей */
+  --dur-3: .32s;                      /* панели, смена вида */
+  --dur-theme: .45s;                  /* смена темы */
+  --ease: cubic-bezier(.2, .8, .2, 1);
+  --ease-io: cubic-bezier(.45, 0, .2, 1);
+
+  /* ---------- размеры каркаса ---------- */
+  --rail-w: 86px;
+  --side-w: 272px;
+  --top-h: 60px;
+  --content-w: 1200px;
+  --chat-w: 840px;
+}
+
+/* ---------- «Альтрон»: красный, тёмно-красный, графит, чёрный ---------- */
+html[data-theme="altron"] {
+  --bg-0: #040404;
+  --bg-1: #09090a;
+  --bg-2: #111113;
+  --bg-rgb: 9, 9, 10;
+  --surface: rgba(22, 21, 24, .78);
+  --surface-solid: #141416;
+  --surface-2: rgba(36, 33, 37, .66);
+  --surface-3: #1d1b1e;
+  --sunken: rgba(4, 3, 4, .66);
+  --overlay: rgba(3, 2, 3, .7);
+
+  --line: rgba(255, 90, 80, .11);
+  --line-2: rgba(255, 80, 70, .2);
+  --line-strong: rgba(255, 70, 64, .42);
+
+  --text: #f1ecec;
+  --text-2: #c9bebe;
+  --muted: #9c8f8f;
+  --faint: #5e5454;
+
+  --accent: #ff3b3b;
+  --accent-rgb: 255, 59, 59;
+  --accent-hi: #ff9a8e;
+  --accent-deep: #8a0c14;
+  --accent-ink: #1a0203;
+  --gold: #ff8a5c;
+  --gold-rgb: 255, 138, 92;
+
+  --cat-1: #ff4b4b; --cat-2: #ff9a6a; --cat-3: #d9c2b5; --cat-4: #c46b6b;
+  --cat-5: #ffb38a; --cat-6: #a86060; --cat-7: #e9d8cf;
+  --chart-4: #c9b3a8;
+}
