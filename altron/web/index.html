@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="ru" data-view="home">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -13,8 +13,11 @@
 <div class="app" id="app">
   <nav class="rail" aria-label="Разделы">
     <button class="rail-btn active" type="button" data-section="home" title="Главная"><span aria-hidden="true">◉</span><small>Главная</small></button>
+    <button class="rail-btn" type="button" data-section="chat" title="Разговор с Джарвисом"><span aria-hidden="true">❝</span><small>Разговор</small></button>
     <button class="rail-btn" type="button" data-section="history" title="История разговоров"><span aria-hidden="true">☰</span><small>История</small></button>
-    <button class="rail-btn" type="button" data-section="memory" id="openMemory" title="Память и напоминания"><span aria-hidden="true">✦</span><small>Память</small></button>
+    <button class="rail-btn" type="button" data-section="docs" title="Документы рабочей папки"><span aria-hidden="true">▦</span><small>Документы</small></button>
+    <button class="rail-btn" type="button" data-section="memory" id="openMemory" title="Память, граф и напоминания"><span aria-hidden="true">✦</span><small>Память</small></button>
+    <button class="rail-btn" type="button" data-section="vision" title="Зрение: снимок экрана и картинки"><span aria-hidden="true">◎</span><small>Зрение</small></button>
     <button class="rail-btn" type="button" data-section="tools" title="Инструменты"><span aria-hidden="true">⚒</span><small>Инструменты</small></button>
     <button class="rail-btn" type="button" data-section="ai" id="openSettings" title="Настройки ИИ: мозг, ключи, своя модель"><span aria-hidden="true">⌬</span><small>ИИ</small></button>
     <button class="rail-btn" type="button" data-section="voice" title="Голосовые настройки"><span aria-hidden="true">♪</span><small>Голос</small></button>
@@ -59,6 +62,44 @@
     <div class="banner" id="banner" hidden></div>
     <div class="banner" id="voiceBanner" hidden></div>
 
+    <section class="home" id="home" aria-label="Главная панель">
+      <div class="home-head">
+        <div class="home-greet">
+          <div class="home-logo" id="homeLogo">ДЖАРВИС</div>
+          <h1 id="homeGreeting">Здравствуйте</h1>
+          <div class="muted small" id="homeDate"></div>
+        </div>
+        <div class="home-clock" id="homeClock" aria-label="Время">--:--</div>
+        <div class="home-status">
+          <span class="chip" id="homeSys" title="Состояние компьютера">Система: …</span>
+          <span class="chip" id="homeModel" title="Кто отвечает">ИИ: …</span>
+        </div>
+      </div>
+      <div class="home-center">
+        <div class="orb home-orb" id="homeOrb" data-state="idle" title="Щелчок — замолчать"></div>
+        <div class="home-actions">
+          <button class="voice-btn" id="homeVoice" type="button" title="Сказать одну фразу">🎤 <span>Сказать</span></button>
+          <form class="quick" id="quickForm" autocomplete="off">
+            <input id="quickInput" type="text" maxlength="2000" placeholder="Быстрая команда: «напомни через час позвонить маме»…" aria-label="Быстрая команда">
+            <button class="btn primary" type="submit" aria-label="Выполнить">➤</button>
+          </form>
+        </div>
+      </div>
+      <div class="home-bar">
+        <span class="muted small" id="homeHint"></span>
+        <button class="btn ghost small-btn" id="homeEdit" type="button" aria-pressed="false">✎ Настроить панель</button>
+      </div>
+      <div class="home-editbar" id="homeEditBar" hidden>
+        <label>Вид <select id="homeMode"><option value="extended">Расширенный</option><option value="compact">Компактный</option></select></label>
+        <label>Тема <select id="homeTheme"><option value="jarvis">Джарвис — голубая</option><option value="altron">Альтрон — графит и красный</option></select></label>
+        <label>Добавить <select id="homeAdd"><option value="">— скрытые виджеты —</option></select></label>
+        <button class="btn ghost" id="homeReset" type="button">Сбросить</button>
+        <span class="muted small">Перетаскивайте карточки или двигайте их стрелками; размер — S, M, L.</span>
+      </div>
+      <div class="widgets" id="widgets" aria-live="polite"></div>
+    </section>
+
+    <div class="chat-view" id="chatView">
     <div class="orb stage" id="stageOrb" data-state="idle" data-quality="low" aria-hidden="true" hidden></div>
     <section class="messages" id="messages" aria-live="polite">
       <div class="empty" id="empty">
@@ -82,26 +123,170 @@
       <button class="btn primary" id="send" type="submit" aria-label="Отправить">➤</button>
     </form>
     <div class="interim" id="interim" aria-live="polite"></div>
+    </div>
+
+    <div class="voice-dock" id="voiceDock" hidden aria-live="polite">
+      <span class="vd-mic" id="vdMic" title="Микрофон">🎙</span>
+      <span class="vd-stage" id="vdStage">микрофон выключен</span>
+      <span class="vd-meter" aria-hidden="true"><i id="vdLevel"></i></span>
+      <span class="muted small vd-mode" id="vdMode"></span>
+      <button class="btn stop vd-stop" id="vdStop" type="button" title="Сразу выключить микрофон и замолчать">■ Выключить микрофон</button>
+    </div>
   </main>
 </div>
 
-<dialog id="memoryDialog">
+<dialog id="memoryDialog" class="wide-dlg">
   <form method="dialog" class="dlg-head">
-    <h2>Память и напоминания</h2>
+    <h2>Память</h2>
     <button class="icon-btn" aria-label="Закрыть">✕</button>
   </form>
-  <h3>Профиль</h3>
-  <div id="profileView" class="muted"></div>
-  <h3>Напоминания</h3>
-  <ul id="reminderList" class="item-list"></ul>
-  <h3>Что я помню</h3>
-  <div class="mem-tools">
-    <input id="factSearch" type="search" placeholder="Найти в памяти…" aria-label="Найти в памяти">
-    <button class="btn" id="factAdd" type="button">＋ Запомнить</button>
-    <button class="btn ghost" id="memBackup" type="button" title="Копия базы в data/backups">💾 Копия базы</button>
+  <div class="tabs" role="tablist" id="memTabs">
+    <button type="button" role="tab" data-tab="facts" class="active">Что я помню</button>
+    <button type="button" role="tab" data-tab="graph">Граф</button>
+    <button type="button" role="tab" data-tab="review">Проверка</button>
+    <button type="button" role="tab" data-tab="backup">Копии и перенос</button>
+    <button type="button" role="tab" data-tab="settings">Настройки</button>
   </div>
-  <p class="muted small">★ — важное: Джарвис помнит это в каждом разговоре. Нажмите на текст, чтобы исправить.</p>
-  <ul id="factList" class="item-list facts"></ul>
+  <section data-pane="facts">
+    <div id="memStats" class="mem-stats muted small"></div>
+    <h3>Профиль</h3>
+    <div id="profileView" class="muted"></div>
+    <h3>Напоминания</h3>
+    <ul id="reminderList" class="item-list"></ul>
+    <h3>Факты</h3>
+    <div class="mem-tools">
+      <input id="factSearch" type="search" placeholder="Найти в памяти — по словам и по смыслу…" aria-label="Найти в памяти">
+      <select id="factCategory" aria-label="Категория"><option value="">Все категории</option></select>
+      <button class="btn" id="factAdd" type="button">＋ Запомнить</button>
+    </div>
+    <p class="muted small">★ — закреплено: Джарвис помнит это в каждом разговоре. Нажмите на текст, чтобы исправить, ⋯ — категория,
+      приоритет, срок хранения и похожие факты. Пароли, ключи и номера карт не сохраняются.</p>
+    <ul id="factList" class="item-list facts"></ul>
+  </section>
+  <section data-pane="graph" hidden>
+    <p class="muted small">Хозяин → категории → темы → факты; пунктир — похожие факты. Нажмите на узел, чтобы увидеть подробности.</p>
+    <div class="graph-wrap">
+      <canvas id="memGraph" aria-label="Граф памяти"></canvas>
+      <aside class="graph-info" id="graphInfo"><p class="muted small">Выберите узел.</p></aside>
+    </div>
+  </section>
+  <section data-pane="review" hidden>
+    <p class="muted small">Ничего не удаляется само: повторы, противоречия и устаревшее Джарвис только показывает.</p>
+    <div id="memReview"><p class="muted small">Загружаю…</p></div>
+  </section>
+  <section data-pane="backup" hidden>
+    <h3>Перенос</h3>
+    <div class="key-row">
+      <a class="btn" id="memExport" href="/api/memory/export" download>⬇ Выгрузить память (JSON)</a>
+      <button class="btn" id="memImportBtn" type="button">⬆ Загрузить из файла…</button>
+      <input type="file" id="memImportFile" accept=".json,application/json" hidden>
+      <select id="memImportMode" aria-label="Как загрузить"><option value="merge">добавить к текущей</option><option value="replace">заменить текущую</option></select>
+    </div>
+    <h3>Копии базы</h3>
+    <div class="key-row"><button class="btn ghost" id="memBackup" type="button" title="Копия базы в data/backups">💾 Сделать копию сейчас</button></div>
+    <ul id="memBackups" class="item-list"></ul>
+    <p class="muted small">Копия делается и сама — перед каждым обновлением схемы базы; хранятся последние пять.
+      «Восстановить память» берёт из копии только факты и профиль; разговоры и настройки не трогаются.</p>
+  </section>
+  <section data-pane="settings" hidden>
+    <label class="check"><input type="checkbox" id="memAuto"> Запоминать полезное самостоятельно (автопамять)</label>
+    <p class="muted small">Выключено — Джарвис запоминает только то, что вы прямо просите («запомни…»), и сохраняет факты из
+      предложений только после вашей галочки.</p>
+    <h3>Поиск по смыслу</h3>
+    <div class="key-row">
+      <input id="memEmbed" placeholder="модель векторов Ollama, например nomic-embed-text" aria-label="Модель векторов">
+      <button class="btn" id="memEmbedSave" type="button">Сохранить</button>
+      <button class="btn ghost" id="memEmbedCheck" type="button">Проверить</button>
+    </div>
+    <p class="muted small" id="memEmbedNote">Без модели работает встроенный поиск по смыслу (без сети). Модель Ollama точнее;
+      она не скачивается сама — только командой ollama pull.</p>
+  </section>
+</dialog>
+
+<dialog id="docsDialog" class="wide-dlg">
+  <form method="dialog" class="dlg-head">
+    <h2>Документы</h2>
+    <button class="icon-btn" aria-label="Закрыть">✕</button>
+  </form>
+  <p class="muted small" id="docsWhere">Загружаю…</p>
+  <div class="docs-tools">
+    <input id="docsFilter" type="search" placeholder="Имя файла…" aria-label="Фильтр по имени">
+    <select id="docsExt" aria-label="Формат"><option value="">Все форматы</option><option value=".pdf">PDF</option>
+      <option value=".docx">DOCX</option><option value=".xlsx">XLSX</option><option value=".txt">TXT</option>
+      <option value=".md">MD</option><option value=".csv">CSV</option></select>
+    <button class="btn" id="docsUploadBtn" type="button">⬆ Добавить файл</button>
+    <input type="file" id="docsUpload" accept=".pdf,.docx,.xlsx,.txt,.md,.markdown,.csv" multiple hidden>
+    <button class="btn" id="docsNew" type="button">＋ Создать</button>
+    <button class="btn ghost" id="docsReindex" type="button" title="Прочитать заново все документы">⟳ Индекс</button>
+  </div>
+  <form class="docs-search" id="docsSearchForm">
+    <input id="docsQuery" type="search" placeholder="Найти в тексте документов…" aria-label="Поиск по тексту">
+    <button class="btn" type="submit">Найти</button>
+  </form>
+  <form class="docs-create" id="docsCreate" hidden>
+    <div class="key-row">
+      <input id="dcName" placeholder="Имя файла, например Отчёты/План" maxlength="200" required aria-label="Имя файла">
+      <select id="dcFormat" aria-label="Формат"><option value="md">Markdown</option><option value="docx">Word (DOCX)</option>
+        <option value="pdf">PDF</option><option value="xlsx">Excel (XLSX)</option><option value="txt">Текст</option></select>
+    </div>
+    <textarea id="dcText" rows="7" placeholder="Текст. Для Markdown, DOCX и PDF — заголовки # и списки -. Для Excel — строки | a | b | или через ;, лист — ## Имя"></textarea>
+    <div class="key-row"><button class="btn primary" type="submit">Сохранить</button>
+      <button class="btn ghost" type="button" id="dcCancel">Отмена</button></div>
+  </form>
+  <div class="docs-layout">
+    <div class="docs-list" id="docsList"></div>
+    <div class="docs-preview" id="docsPreview"><p class="muted small">Выберите документ слева: здесь будет его содержимое.</p></div>
+  </div>
+  <div class="docs-multi" id="docsMulti" hidden>
+    <span id="docsMultiText"></span>
+    <button class="btn" type="button" id="docsAskMany">Спросить по выбранным</button>
+    <button class="btn ghost" type="button" id="docsClearSel">Снять выбор</button>
+  </div>
+  <h3>Документы и внешний ИИ</h3>
+  <div class="radio-col" id="docsExternal">
+    <label class="check"><input type="radio" name="docsExternal" value="ask"> Спрашивать каждый раз (рекомендуется)</label>
+    <label class="check"><input type="radio" name="docsExternal" value="always"> Разрешать всегда</label>
+    <label class="check"><input type="radio" name="docsExternal" value="never"> Никогда не отправлять — только своя модель (Ollama)</label>
+  </div>
+  <p class="muted small" id="docsBrain"></p>
+  <h3>История работы</h3>
+  <ul id="docsHistory" class="item-list history"></ul>
+</dialog>
+
+<dialog id="visionDialog" class="wide-dlg">
+  <form method="dialog" class="dlg-head">
+    <h2>Зрение</h2>
+    <button class="icon-btn" aria-label="Закрыть">✕</button>
+  </form>
+  <p class="muted small">Снимок делается только по кнопке, окно Джарвиса на миг прячется. Вы видите снимок до отправки,
+    можете выделить область или отменить; без «Сохранить» снимок не записывается на диск и стирается из памяти через 15 минут.</p>
+  <div class="key-row vis-tools">
+    <button class="btn primary" id="visCapture" type="button">📸 Снимок экрана</button>
+    <button class="btn" id="visBrowser" type="button" title="Выбрать окно или экран через браузер">🖥 Через браузер…</button>
+    <button class="btn" id="visUploadBtn" type="button">🖼 Картинка из файла…</button>
+    <input type="file" id="visUpload" accept="image/*" hidden>
+  </div>
+  <p class="small" id="visTarget"></p>
+  <div class="vis-stage" id="visStage" hidden>
+    <div class="vis-img-wrap" id="visWrap"><img id="visImg" alt="Снимок для анализа"><div class="vis-sel" id="visSel" hidden></div></div>
+    <div class="vis-side">
+      <label>Что сделать <select id="visMode"></select></label>
+      <textarea id="visQuestion" rows="3" placeholder="Вопрос (необязательно): «почему ошибка?», «что нажать?»" maxlength="2000"></textarea>
+      <div class="muted small" id="visSelNote">Выделите мышью область на снимке — уйдёт только она.</div>
+      <button class="btn primary" id="visAnalyze" type="button">Анализировать</button>
+      <div class="key-row">
+        <button class="btn ghost" id="visClearSel" type="button">Вся картинка</button>
+        <button class="btn ghost" id="visSave" type="button">💾 Сохранить</button>
+        <button class="btn ghost" id="visDrop" type="button">✕ Отменить</button>
+      </div>
+    </div>
+  </div>
+  <div class="vis-answer" id="visAnswer" hidden></div>
+  <h3>Настройки</h3>
+  <div class="vis-settings" id="visSettings"></div>
+  <h3>История анализов</h3>
+  <div class="key-row"><button class="btn ghost" id="visClearHistory" type="button">Очистить историю</button></div>
+  <ul class="item-list history" id="visHistory"></ul>
 </dialog>
 
 <dialog id="settingsDialog">
@@ -243,6 +428,8 @@
 <div class="confirms" id="confirms" aria-live="assertive"></div>
 <div class="toasts" id="toasts" aria-live="assertive"></div>
 <script src="/static/plasma-core.js"></script>
+<script src="/static/voice-logic.js"></script>
 <script src="/static/app.js"></script>
+<script src="/static/features.js"></script>
 </body>
 </html>

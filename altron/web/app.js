@@ -23,8 +23,16 @@
     monGrid: $("monGrid"), monWarn: $("monWarn"), monModel: $("monModel"), monTools: $("monTools"), monAdvice: $("monAdvice"),
     speakToggleBox: $("speakToggleBox"), zoomValue: $("zoomValue"), appNoWindow: $("appNoWindow"),
     aboutList: $("aboutList"), aboutName: $("aboutName"), aboutVersion: $("aboutVersion"), emptyName: $("emptyName"),
+    voiceDock: $("voiceDock"), vdMic: $("vdMic"), vdStage: $("vdStage"), vdLevel: $("vdLevel"), vdMode: $("vdMode"), vdStop: $("vdStop"),
   };
   const BRAIN_NAMES = { claude: "Claude", gemini: "Gemini", grok: "Grok", ollama: "Ollama" };
+  // События окна для разделов из features.js: события сервера (memory_proposal, documents_changed, …),
+  // а также view, answered, ready.
+  const listeners = {};
+  const on = (type, fn) => { (listeners[type] = listeners[type] || []).push(fn); };
+  function emit(type, ev) {
+    for (const fn of listeners[type] || []) { try { fn(ev); } catch (e) { console.warn("Джарвис:", type, e); } }
+  }
   const core = window.AltronCore || { attach() {}, setState() {}, kick() {} };
   for (const o of document.querySelectorAll(".orb")) core.attach(o);
 
@@ -39,7 +47,8 @@
     voice: { wake_words: ["джарвис"], follow_up_seconds: 8, lang: "ru-RU" },
     // Голос на этом компьютере: движки распознавания и озвучки (⚙️ «Голос»)
     engines: { stt_engine: "browser", tts_engine: "browser", piper_voice: "", browser_voice: "", rate: 1, pitch: 1, volume: 1,
-               stream_sentences: true, vad_silence_ms: 900, vad_threshold: 0.015 },
+               stream_sentences: true, vad_silence_ms: 900, vad_threshold: 0.015, mode: "wake", barge_in: true,
+               barge_ratio: 2.5, dialog_idle_s: 60, lang_mode: "fixed", adaptive_vad: true },
     // Своё окно Джарвиса (pywebview) — не браузер: ссылки, масштаб и голос там работают чуть иначе.
     desktop: !!window.pywebview,
     modelLoading: "",
@@ -51,6 +60,11 @@
     transcribing: false,
     activeBrain: null,
     brainName: "",
+    speechGen: 0,          // растёт при «замолчи»: недосказанное старым ответом уже не озвучивается
+    dialogUntil: 0,        // режим «диалог»: до какого времени микрофон ждёт следующей фразы
+    queuedVoice: "",       // голосовая просьба, сказанная, пока шёл прошлый ответ
+    heardLang: "",         // язык последней фразы (Whisper, «язык — сам»)
+    view: "home",          // home — главная панель, chat — разговор
   };
 
   // ---------- своё окно (Windows: WebView2) ----------
@@ -197,9 +211,34 @@
     wrap.appendChild(bubble);
     if (opts.error) wrap.appendChild(errorBox(opts.error));
     wrap.appendChild(meta);
+    if (role === "assistant" && text) meta.appendChild(exportRow(text));
     els.messages.appendChild(wrap);
     scrollDown();
     return { wrap, bubble, tools, meta };
+  }
+
+  // Ответ — в документ рабочей папки (PDF, DOCX, Markdown): кнопками под ответом.
+  function exportRow(text) {
+    const row = document.createElement("span");
+    row.className = "msg-actions";
+    for (const [fmt, label] of [["pdf", "PDF"], ["docx", "DOCX"], ["md", "MD"]]) {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "mini"; b.textContent = "⬇ " + label; b.title = `Сохранить ответ в ${label} в рабочей папке`;
+      b.addEventListener("click", async () => {
+        const d = new Date();
+        const pad = (n) => String(n).padStart(2, "0");
+        const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}-${pad(d.getMinutes())}`;
+        const title = text.replace(/[#*`>_]/g, "").trim().split("\n")[0].slice(0, 80);
+        b.disabled = true;
+        try {
+          const r = await postJSON("/api/documents/export", { path: `Ответы/Ответ Джарвиса ${stamp}`, content: text, format: fmt, title });
+          toast(`Сохранено в рабочую папку: ${r.doc.path}`);
+        } catch (e) { toast("Не сохранилось: " + e.message); }
+        finally { b.disabled = false; }
+      });
+      row.append(b);
+    }
+    return row;
   }
 
   function chip(label, live = false) {
@@ -230,9 +269,11 @@
     for (const o of document.querySelectorAll(".orb")) o.dataset.state = s;
     document.documentElement.dataset.state = s;
     core.setState(s);
-    const idle = state.modelLoading ? "загружаю модель…" : state.micOn ? "жду слова «Джарвис»" : "готов";
+    const idle = state.modelLoading ? "загружаю модель…" : state.micOn ?
+      (voiceMode() === "dialog" ? "слушаю — говорите" : "жду слова «Джарвис»") : "готов";
     els.stateText.textContent = s === "idle" ? idle : STATE_TEXT[s] || s;
     els.stopBtn.hidden = !(state.busy || state.speaking);
+    updateDock();
   }
 
   function refreshOrb() {
@@ -240,7 +281,8 @@
     else if (state.busy) setOrb(state.phase);
     else if (state.transcribing) setOrb("processing");
     else if (Date.now() < state.errorUntil) setOrb("error");
-    else if (Date.now() < state.followUntil || ptt || (local.once && local.stream)) setOrb("listening");
+    else if (Date.now() < state.followUntil || ptt || (local.once && local.stream) || local.talking ||
+             (state.micOn && voiceMode() === "dialog")) setOrb("listening");
     else setOrb("idle");
   }
   function showError() { state.errorUntil = Date.now() + 4000; refreshOrb(); }
@@ -259,6 +301,7 @@
       b.addEventListener("click", (e) => {
         if (e.target.classList.contains("del")) return deleteChat(c.id);
         openChat(c.id);
+        showView("chat");
         els.sidebar.classList.remove("open");
       });
       els.chatList.appendChild(b);
@@ -287,9 +330,10 @@
   }
 
   // ---------- отправка и потоковый ответ ----------
-  async function send(text, viaVoice = false) {
+  async function send(text, viaVoice = false, opts = {}) {
     text = text.trim();
     if (!text || state.busy) return;
+    showView("chat");
     state.busy = true;
     state.phase = "processing";
     els.send.disabled = true;
@@ -306,7 +350,8 @@
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text, chat_id: state.chatId, voice: viaVoice }),
+        body: JSON.stringify({ text, chat_id: state.chatId, voice: viaVoice,
+                               ...(opts.allowDocs && opts.allowDocs.length ? { allow_docs: opts.allowDocs } : {}) }),
       });
       if (!res.ok || !res.body) throw new Error(`сервер ответил ${res.status}`);
       await readSSE(res, (ev) => {
@@ -349,17 +394,21 @@
       ans.bubble.classList.remove("cursor");
       if (!full && !ans.wrap.querySelector(".error")) ans.bubble.innerHTML = "<p class='muted'>(пустой ответ)</p>";
       ans.meta.textContent = [fmtTime(new Date().toISOString()), BRAIN_NAMES[brain] ? "· " + BRAIN_NAMES[brain] : ""].filter(Boolean).join(" ");
+      if (full) ans.meta.appendChild(exportRow(full));
       if (speaker) speaker.end();
       state.busy = false;
       els.send.disabled = false;
       if (viaVoice) {
         // Можно продолжить без имени — но только когда Джарвис договорит.
-        if (state.speaking || piper.playing || piper.queue.length ||
+        if (state.speaking || piperBusy() ||
             ("speechSynthesis" in window && (speechSynthesis.speaking || speechSynthesis.pending))) state.pendingFollow = true;
         else openFollowUp();
+        touchDialog();
       }
       refreshOrb();
       loadChats();
+      emit("answered", { chatId: state.chatId, text: full });
+      if (state.queuedVoice) { const q = state.queuedVoice; state.queuedVoice = ""; setTimeout(() => send(q, true), 30); }
     }
   }
 
@@ -385,94 +434,197 @@
       .trim();
   }
 
-  // Начало и конец речи — общие для озвучки браузера и Piper: пока Джарвис говорит, микрофон
-  // на паузе, чтобы он не слушал сам себя.
-  function speechStarted() { state.speaking = true; pauseListening(); refreshOrb(); }
+  // ---------- голос 2.0: режимы, перебивание, язык ----------
+  // Режимы: button — только кнопка 🎤; dialog — микрофон слушает, имя не нужно, сам выключается после
+  // тишины; wake — отзывается на имя «Джарвис» (как раньше). Перебивание (barge_in): пока Джарвис говорит,
+  // микрофон не на паузе; громкий голос (свой STT) или фраза, не похожая на эхо (браузер), обрывает речь.
+  const VL = window.VoiceLogic || null;
+  const voiceMode = () => (["button", "dialog", "wake"].includes(state.engines.mode) ? state.engines.mode : "wake");
+  const bargeOn = () => !!VL && state.engines.barge_in !== false && state.micOn && voiceMode() !== "button";
+  const baseLang = () => state.voice.lang || "ru-RU";
+  const spoken = { text: "", at: 0 };
+  function rememberSpoken(t) { spoken.text = (spoken.text + " " + t).slice(-800); spoken.at = Date.now(); }
+  // Это Джарвис услышал сам себя? (говорит сейчас или только что договорил)
+  function echoOf(text) {
+    if (!VL || !spoken.text) return false;
+    if (!state.speaking && Date.now() - spoken.at > 2500) return false;
+    return VL.isEcho(text, spoken.text);
+  }
+
+  // Язык озвучки: в режиме «язык — сам» английский ответ читается английским голосом браузера.
+  function speechLang(clean) {
+    if (state.engines.lang_mode !== "auto" || !VL) return baseLang();
+    const l = VL.guessLang(clean);
+    return l && l !== baseLang().slice(0, 2) ? VL.bcp47(l) || baseLang() : baseLang();
+  }
+  function voiceFor(lang) {
+    if (lang === baseLang()) return ruVoice;
+    if (!("speechSynthesis" in window)) return null;
+    const p = lang.slice(0, 2).toLowerCase();
+    const vs = speechSynthesis.getVoices().filter((v) => v.lang && v.lang.toLowerCase().startsWith(p));
+    return vs.find((v) => /google|natural|neural/i.test(v.name)) || vs[0] || null;
+  }
+
+  // Начало и конец речи — общие для озвучки браузера и Piper. Без перебивания микрофон на паузе,
+  // пока Джарвис говорит, чтобы он не слушал сам себя.
+  function speechStarted() { state.speaking = true; if (!bargeOn()) pauseListening(); refreshOrb(); }
+  const piperBusy = () => piper.busy || piper.sources.size > 0 || piper.queue.length > 0 || !!piper.el;
   function speechMaybeEnded() {
     const browserBusy = "speechSynthesis" in window && (speechSynthesis.speaking || speechSynthesis.pending);
-    if (browserBusy || piper.playing || piper.queue.length) return;
+    if (browserBusy || piperBusy()) return;
     state.speaking = false;
+    spoken.at = Date.now();
     if (state.pendingFollow) { state.pendingFollow = false; openFollowUp(); }
     resumeListening();
+    touchDialog();
     refreshOrb();
   }
 
-  function sayBrowser(clean) {
+  function sayBrowser(clean, lang = baseLang()) {
     if (!("speechSynthesis" in window)) return;
     const u = new SpeechSynthesisUtterance(clean);
-    u.lang = state.voice.lang || "ru-RU";
-    if (ruVoice) u.voice = ruVoice;
+    u.lang = lang;
+    const v = voiceFor(lang);
+    if (v) u.voice = v;
     u.rate = 1.05 * (state.engines.rate || 1);
     u.pitch = state.engines.pitch || 1;
     u.volume = state.engines.volume ?? 1;
     u.onboundary = () => core.kick(0.4);       // каждое слово — вспышка ядра
     u.onstart = speechStarted;
     u.onend = u.onerror = speechMaybeEnded;
+    rememberSpoken(clean);
     speechSynthesis.speak(u);
   }
 
-  // Piper: фразы озвучиваются на этом компьютере по очереди; следующая готовится, пока играет текущая.
-  const piper = { queue: [], playing: null, warned: false, gen: 0 };
+  // Piper: фразы озвучиваются на этом компьютере; следующая готовится, пока играет текущая, и ставится
+  // в очередь WebAudio встык — без пауз между предложениями. Громкость — GainNode, высота — playbackRate.
+  const piper = { queue: [], busy: false, warned: false, gen: 0, ctx: null, gain: null, sources: new Set(), endAt: 0,
+                  el: null, kick: null };
+  function audioOut() {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    if (!piper.ctx) { piper.ctx = new AC(); piper.gain = piper.ctx.createGain(); piper.gain.connect(piper.ctx.destination); }
+    if (piper.ctx.state === "suspended") piper.ctx.resume().catch(() => {});
+    piper.gain.gain.value = state.engines.volume ?? 1;
+    return piper.ctx;
+  }
   function sayPiper(clean) {
     const gen = piper.gen;
+    rememberSpoken(clean);
     const job = { text: clean, audio: fetch("/api/voice/speak", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: clean }),
     }).then(async (r) => { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.status); return r.blob(); }) };
+    job.audio.catch(() => {});
     piper.queue.push(job);
-    if (!piper.playing && piper.queue.length === 1) playPiper(gen);
+    if (!piper.busy) pumpPiper(gen);
   }
-  async function playPiper(gen) {
-    const job = piper.queue[0];
-    if (!job || gen !== piper.gen) return;
+  async function pumpPiper(gen) {
+    piper.busy = true;
     speechStarted();
-    let blob = null;
-    try { blob = await job.audio; } catch (e) {
-      if (!piper.warned) { piper.warned = true; toast("Piper не озвучил (" + e.message + ") — говорю голосом браузера."); }
+    while (piper.queue.length && gen === piper.gen) {
+      const job = piper.queue[0];
+      let blob = null;
+      try { blob = await job.audio; } catch (e) {
+        if (!piper.warned) { piper.warned = true; toast("Piper не озвучил (" + e.message + ") — говорю голосом браузера."); }
+      }
+      if (gen !== piper.gen) break;
+      piper.queue.shift();
+      if (!blob) { sayBrowser(job.text); continue; }
+      if (!(await schedulePiper(blob, gen))) await playPiperElement(blob, gen);
     }
-    if (gen !== piper.gen) return;
-    piper.queue.shift();
-    if (!blob) { sayBrowser(job.text); if (piper.queue.length) playPiper(gen); else speechMaybeEnded(); return; }
-    const url = URL.createObjectURL(blob);
-    const audio = new Audio(url);
-    audio.volume = state.engines.volume ?? 1;
-    // Высота голоса: сервер растянул фразу в pitch раз, здесь она играет в pitch раз быстрее без
-    // сохранения высоты — длительность та же, голос ниже или выше.
+    if (gen === piper.gen) { piper.busy = false; speechMaybeEnded(); }
+  }
+  async function schedulePiper(blob, gen) {
+    const ctx = audioOut();
+    if (!ctx) return false;
+    let buf;
+    try { buf = await ctx.decodeAudioData(await blob.arrayBuffer()); } catch { return false; }
+    if (gen !== piper.gen) return true;
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    // Высота голоса: сервер растянул фразу в pitch раз, здесь она играет в pitch раз быстрее —
+    // длительность та же, голос ниже или выше.
     const pitch = state.engines.pitch || 1;
-    if (pitch !== 1) { audio.preservesPitch = false; audio.webkitPreservesPitch = false; audio.playbackRate = pitch; }
-    piper.playing = audio;
-    const kick = setInterval(() => core.kick(0.25), 250);
-    const next = () => {
-      clearInterval(kick); URL.revokeObjectURL(url);
-      if (piper.playing === audio) piper.playing = null;
-      if (gen !== piper.gen) return;
-      if (piper.queue.length) playPiper(gen); else speechMaybeEnded();
+    src.playbackRate.value = pitch;
+    src.connect(piper.gain);
+    const at = Math.max(ctx.currentTime + 0.03, piper.endAt);
+    src.start(at);
+    piper.endAt = at + buf.duration / pitch;
+    piper.sources.add(src);
+    if (!piper.kick) piper.kick = setInterval(() => core.kick(0.25), 250);
+    src.onended = () => {
+      piper.sources.delete(src);
+      if (!piper.sources.size && piper.kick) { clearInterval(piper.kick); piper.kick = null; }
+      if (gen === piper.gen) speechMaybeEnded();
     };
-    audio.onended = audio.onerror = next;
-    audio.play().catch(next);
+    return true;
+  }
+  // Запасной путь (нет WebAudio или формат не разобрался): обычный <audio>.
+  function playPiperElement(blob, gen) {
+    return new Promise((resolve) => {
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      audio.volume = state.engines.volume ?? 1;
+      const pitch = state.engines.pitch || 1;
+      if (pitch !== 1) { audio.preservesPitch = false; audio.webkitPreservesPitch = false; audio.playbackRate = pitch; }
+      piper.el = audio;
+      const kick = setInterval(() => core.kick(0.25), 250);
+      const done = () => { clearInterval(kick); URL.revokeObjectURL(url); if (piper.el === audio) piper.el = null; resolve(); };
+      audio.onended = audio.onerror = done;
+      if (gen !== piper.gen) { done(); return; }
+      audio.play().catch(done);
+    });
   }
 
   function say(text) {
     if (!state.speakOn) return;
     const clean = speakable(text);
     if (!clean) return;
-    if (state.engines.tts_engine === "piper" && state.engines.piper_voice) sayPiper(clean);
-    else sayBrowser(clean);
+    const lang = speechLang(clean);
+    if (state.engines.tts_engine === "piper" && state.engines.piper_voice && lang === baseLang()) sayPiper(clean);
+    else sayBrowser(clean, lang);
   }
 
   function openFollowUp() { state.followUntil = Date.now() + state.voice.follow_up_seconds * 1000; }
 
+  // Диалог: микрофон сам выключается после dialog_idle_s секунд тишины.
+  function touchDialog() { state.dialogUntil = Date.now() + (state.engines.dialog_idle_s || 60) * 1000; }
+  function checkDialogIdle() {
+    if (!state.micOn || voiceMode() !== "dialog" || state.busy || state.speaking || state.transcribing || local.talking) return;
+    if (state.dialogUntil && Date.now() > state.dialogUntil) {
+      setMic(false);
+      toast(`Диалог завершён: ${state.engines.dialog_idle_s || 60} с тишины — микрофон выключен.`);
+    }
+  }
+
   function stopSpeaking() {
     if ("speechSynthesis" in window) speechSynthesis.cancel();
-    piper.gen += 1; piper.queue = [];
-    if (piper.playing) { try { piper.playing.pause(); } catch {} piper.playing = null; }
+    state.speechGen += 1;                     // недосказанные предложения этого ответа уже не озвучиваются
+    piper.gen += 1; piper.queue = []; piper.busy = false; piper.endAt = 0;
+    for (const s of piper.sources) { try { s.onended = null; s.stop(); } catch {} }
+    piper.sources.clear();
+    if (piper.kick) { clearInterval(piper.kick); piper.kick = null; }
+    if (piper.el) { try { piper.el.pause(); } catch {} piper.el = null; }
     state.speaking = false;
     resumeListening();
     refreshOrb();
   }
 
+  // Человек перебил Джарвиса: замолчать, остановить ответ и слушать без имени.
+  function bargeIn() {
+    const wasBusy = state.busy;
+    stopSpeaking();
+    state.pendingFollow = false;
+    openFollowUp();
+    touchDialog();
+    if (wasBusy) stopAnswer();
+    setDockNote("перебили — слушаю");
+  }
+
   // Говорит ответ по предложениям, пока он ещё печатается.
   class SentenceSpeaker {
-    constructor(stream = true) { this.buf = ""; this.inCode = false; this.stream = stream; }
+    constructor(stream = true) { this.buf = ""; this.inCode = false; this.stream = stream; this.gen = state.speechGen; }
+    say(t) { if (this.gen === state.speechGen) say(t); }
     push(chunk) {
       this.buf += chunk;
       if (!this.stream) return;                 // «говорить по предложениям» выключено — весь ответ в конце
@@ -484,10 +636,10 @@
         const fences = (sentence.match(/```/g) || []).length;
         if (this.inCode) { if (fences % 2) this.inCode = false; continue; }
         if (fences % 2) { this.inCode = true; continue; }
-        say(sentence);
+        this.say(sentence);
       }
     }
-    end() { if (!this.inCode && this.buf.trim()) say(this.buf); this.buf = ""; }
+    end() { if (!this.inCode && this.buf.trim()) this.say(this.buf); this.buf = ""; }
   }
 
   // ---------- распознавание речи ----------
@@ -521,10 +673,18 @@
     return toks.slice(i).join(" ").replace(/^[,.!?;:—–-]+\s*/, "").trim();
   }
 
+  // Голосовая просьба: пока идёт ответ, она ждёт его конца (перебивание сначала останавливает ответ).
+  function sendVoice(text) {
+    if (state.busy) { state.queuedVoice = text; return; }
+    send(text, true);
+  }
+
   function onHeard(text) {
     const t = norm(text);
     if (!t) return;
     if (STOP_WORDS.has(t)) { stopSpeaking(); state.followUntil = 0; refreshOrb(); return; }
+    touchDialog();
+    if (voiceMode() === "dialog") { state.followUntil = 0; sendVoice(text.trim()); return; }   // имя не нужно
     const n = wakeWords(text);
     if (n >= 0) {
       const request = dropWords(text, n);
@@ -535,10 +695,10 @@
         return;
       }
       state.followUntil = 0;
-      send(request, true);
+      sendVoice(request);
     } else if (Date.now() < state.followUntil) {        // продолжение разговора без имени
       state.followUntil = 0;
-      send(text.trim(), true);
+      sendVoice(text.trim());
     }
   }
 
@@ -565,11 +725,16 @@
   }
 
   // ---------- распознавание на этом компьютере (Whisper, sherpa-onnx) ----------
-  // Микрофон пишется здесь же, конец фразы — по тишине; запись уходит только во внутренний сервер
-  // Джарвиса (/api/voice/transcribe) и нигде не сохраняется. Пока Джарвис говорит, запись на паузе.
+  // Микрофон пишется здесь же, конец фразы — по тишине (порог подстраивается под шум комнаты);
+  // запись уходит только во внутренний сервер Джарвиса (/api/voice/transcribe) и нигде не сохраняется.
   const local = { stream: null, ctx: null, src: null, node: null, chunks: [], pre: [], talking: false,
-                  silence: 0, voiced: 0, total: 0, paused: false, once: false, sending: false };
+                  paused: false, once: false, sending: false, vad: null, barge: null };
   const usesLocalStt = () => state.engines.stt_engine && state.engines.stt_engine !== "browser";
+
+  function newVad() {
+    return VL ? VL.createVad({ threshold: state.engines.vad_threshold || 0.015, silenceMs: state.engines.vad_silence_ms || 900,
+                               adaptive: state.engines.adaptive_vad !== false }) : null;
+  }
 
   async function startLocalListening(once = false) {
     if (local.stream) { local.once = local.once && once; return true; }
@@ -581,40 +746,58 @@
       return false;
     }
     local.once = once;
+    local.vad = newVad();
+    local.barge = null;
     local.ctx = new (window.AudioContext || window.webkitAudioContext)();
     local.src = local.ctx.createMediaStreamSource(local.stream);
     local.node = local.ctx.createScriptProcessor(4096, 1, 1);
     local.node.onaudioprocess = (e) => onLocalAudio(e.inputBuffer.getChannelData(0));
     local.src.connect(local.node);
     local.node.connect(local.ctx.destination);   // без этого обработчик не вызывается; на выходе тишина
+    refreshOrb();
     return true;
   }
 
   function onLocalAudio(data) {
-    if (local.paused || state.speaking || local.sending) return;
     const ms = data.length / local.ctx.sampleRate * 1000;
-    let sum = 0;
-    for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
-    const loud = Math.sqrt(sum / data.length) > (state.engines.vad_threshold || 0.015);
+    const level = VL ? VL.rms(data) : 0;
+    showLevel(level);
+    if (local.paused || local.sending || !local.vad) return;
     const copy = new Float32Array(data);
+    if (state.speaking) {
+      // Джарвис говорит: слушаем только перебивание (голос заметно громче эха его речи).
+      if (!bargeOn() || local.once) return;
+      local.pre.push(copy);
+      if (local.pre.length > 4) local.pre.shift();
+      if (!local.barge) local.barge = VL.createBargeIn({ ratio: state.engines.barge_ratio || 2.5,
+                                                         minLevel: state.engines.vad_threshold || 0.015 });
+      if (local.barge.step(level, ms)) {
+        bargeIn();
+        local.talking = true; local.chunks = local.pre.slice(); local.pre = [];
+        local.vad.begin(250);
+      }
+      return;
+    }
+    if (local.barge) local.barge.reset();
+    const r = local.vad.step(level, ms);
     if (!local.talking) {
       local.pre.push(copy);                      // чуть звука до начала речи, чтобы не съесть первый слог
-      if (local.pre.length > 2) local.pre.shift();
-      if (!loud) return;
+      if (local.pre.length > 3) local.pre.shift();
+      if (r.event !== "start") return;
       local.talking = true; local.chunks = local.pre.slice(); local.pre = [];
-      local.silence = 0; local.voiced = 0; local.total = 0;
+      refreshOrb();
+      return;
     }
     local.chunks.push(copy);
-    local.total += ms;
-    if (loud) { local.voiced += ms; local.silence = 0; core.kick(0.15); els.interim.textContent = "🎙 …"; }
-    else local.silence += ms;
-    if (local.silence >= (state.engines.vad_silence_ms || 900) || local.total > 55000) finishPhrase();
+    if (r.loud) { core.kick(0.15); els.interim.textContent = "🎙 …"; }
+    if (r.event === "end") finishPhrase();
+    else if (r.event === "drop") { local.talking = false; local.chunks = []; els.interim.textContent = ""; refreshOrb(); }  // щелчок или шум
   }
 
   async function finishPhrase() {
-    const chunks = local.chunks, rate = local.ctx.sampleRate, voiced = local.voiced;
+    const chunks = local.chunks, rate = local.ctx.sampleRate;
     local.talking = false; local.chunks = [];
-    if (voiced < 250) { els.interim.textContent = ""; return; }   // щелчок или шум — не фраза
+    if (local.vad) local.vad.reset();
     local.sending = true;
     state.transcribing = true; refreshOrb();
     els.interim.textContent = "🎙 распознаю…";
@@ -623,7 +806,8 @@
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || `ошибка ${res.status}`);
       els.interim.textContent = "";
-      if (local.once) { stopLocalListening(); els.pushToTalk.classList.remove("recording"); if (data.text) send(data.text, true); }
+      state.heardLang = data.lang || "";
+      if (local.once) { stopLocalListening(); els.pushToTalk.classList.remove("recording"); if (data.text) sendVoice(data.text); }
       else if (data.text) onHeard(data.text);
     } catch (e) {
       els.interim.textContent = "";
@@ -650,7 +834,35 @@
     try { local.node && local.node.disconnect(); local.src && local.src.disconnect(); } catch {}
     if (local.stream) for (const t of local.stream.getTracks()) t.stop();   // индикатор микрофона в системе гаснет
     if (local.ctx) local.ctx.close().catch(() => {});
-    Object.assign(local, { stream: null, ctx: null, src: null, node: null, chunks: [], pre: [], talking: false, paused: false, once: false });
+    Object.assign(local, { stream: null, ctx: null, src: null, node: null, chunks: [], pre: [], talking: false, paused: false,
+                           once: false, vad: null, barge: null });
+    showLevel(0);
+    refreshOrb();
+  }
+
+  // Индикатор громкости для браузерного распознавания: свой поток микрофона только для полоски уровня.
+  // Включается вместе с микрофоном (по кнопке) и гаснет с ним; если доступа нет — просто без полоски.
+  const meterIn = { stream: null, ctx: null, an: null, timer: null, buf: null };
+  async function startMeter() {
+    if (meterIn.stream || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+      if (!state.micOn || usesLocalStt()) { for (const t of stream.getTracks()) t.stop(); return; }
+      meterIn.stream = stream;
+      meterIn.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      meterIn.an = meterIn.ctx.createAnalyser();
+      meterIn.an.fftSize = 1024;
+      meterIn.buf = new Float32Array(meterIn.an.fftSize);
+      meterIn.ctx.createMediaStreamSource(stream).connect(meterIn.an);
+      meterIn.timer = setInterval(() => { meterIn.an.getFloatTimeDomainData(meterIn.buf); showLevel(VL ? VL.rms(meterIn.buf) : 0); }, 120);
+    } catch { /* без полоски уровня */ }
+  }
+  function stopMeter() {
+    if (meterIn.timer) clearInterval(meterIn.timer);
+    if (meterIn.stream) for (const t of meterIn.stream.getTracks()) t.stop();
+    if (meterIn.ctx) meterIn.ctx.close().catch(() => {});
+    Object.assign(meterIn, { stream: null, ctx: null, an: null, timer: null, buf: null });
+    showLevel(0);
   }
 
   const NO_SR = "Этот браузер не умеет распознавать речь. Откройте Джарвиса в Chrome, Edge или Safari.";
@@ -663,17 +875,29 @@
     }
     if (!SR) { if (!voiceFallback("В этом окне нет распознавания речи.")) toast(NO_SR); return false; }
     rec = new SR();
-    rec.lang = state.voice.lang || "ru-RU";
+    rec.lang = baseLang();
     rec.continuous = true;
     rec.interimResults = true;
     rec.onresult = (e) => {
       let interim = "";
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const r = e.results[i];
-        if (r.isFinal) { els.interim.textContent = ""; onHeard(r[0].transcript); }
-        else interim += r[0].transcript;
+        const said = r[0].transcript;
+        if (r.isFinal) {
+          els.interim.textContent = "";
+          if (echoOf(said)) continue;                         // Джарвис услышал сам себя
+          if (state.speaking) {
+            if (!bargeOn() || STOP_WORDS.has(norm(said))) { onHeard(said); continue; }
+            bargeIn();
+          }
+          onHeard(said);
+        } else interim += said;
       }
-      if (interim) { els.interim.textContent = "🎙 " + interim; core.kick(0.15); }
+      if (interim && !echoOf(interim)) {
+        // Перебивание браузерным распознаванием: три слова, не похожие на эхо, — замолчать сразу.
+        if (state.speaking && bargeOn() && norm(interim).split(" ").length >= 3) bargeIn();
+        els.interim.textContent = "🎙 " + interim; core.kick(0.15);
+      }
     };
     let heardAudio = false;
     rec.onaudiostart = () => { heardAudio = true; };
@@ -688,6 +912,7 @@
     };
     rec.onend = () => { if (state.micOn && !recPaused) setTimeout(() => { try { rec && rec.start(); } catch {} }, 300); };
     try { rec.start(); } catch {}
+    startMeter();
     if (state.desktop) {
       // Молчит и не сообщает об ошибке — значит, распознавание в окне не заработало.
       setTimeout(() => { if (state.micOn && !heardAudio && !recPaused) { voiceFallback("Микрофон в окне не включился."); setMic(false); } }, 6000);
@@ -705,8 +930,11 @@
   }
 
   function setMicLabel(on) {
-    els.micToggle.querySelector(".mic-label").textContent = on ? " Микрофон вкл" : " Микрофон выкл";
+    const word = voiceMode() === "dialog" ? "Диалог" : "Микрофон";
+    els.micToggle.querySelector(".mic-label").textContent = on ? ` ${word} вкл` : ` ${word} выкл`;
     els.micToggle.setAttribute("aria-label", on ? "Микрофон включён" : "Микрофон выключен");
+    els.micToggle.title = voiceMode() === "dialog" ? "Разговор без имени: микрофон слушает, сам выключится после тишины"
+      : "Слушать всё время и отзываться на имя";
   }
 
   function reportMic() {
@@ -715,18 +943,33 @@
   }
 
   function setMic(on) {
+    if (on && voiceMode() === "button") {
+      toast("Режим «по кнопке»: нажмите 🎤 и скажите фразу. Постоянное прослушивание включается в разделе «Голос».");
+      return;
+    }
     state.micOn = on;
     els.micToggle.setAttribute("aria-pressed", String(on));
     setMicLabel(on);
     if (on) {
       if (!startListening()) { state.micOn = false; els.micToggle.setAttribute("aria-pressed", "false"); setMicLabel(false); }
+      else touchDialog();
       askNotifications();
     } else {
       if (rec) { const r = rec; rec = null; recPaused = false; try { r.abort(); } catch {} }
       if (local.stream && !local.once) stopLocalListening();
+      stopMeter();
+      state.followUntil = 0;
       els.interim.textContent = "";
     }
     reportMic();
+    refreshOrb();
+  }
+
+  // Режим голоса поменялся в настройках: кнопка микрофона и подписи — под него.
+  function applyVoiceMode() {
+    els.micToggle.hidden = voiceMode() === "button";
+    if (state.micOn && voiceMode() === "button") setMic(false);
+    setMicLabel(state.micOn);
     refreshOrb();
   }
 
@@ -744,18 +987,60 @@
     stopSpeaking();
     pauseListening();
     ptt = new SR();
-    ptt.lang = state.voice.lang || "ru-RU";
+    ptt.lang = baseLang();
     ptt.interimResults = true;
     els.pushToTalk.classList.add("recording");
     setOrb("listening");
     ptt.onresult = (e) => {
       const r = e.results[e.results.length - 1];
-      if (r.isFinal) { els.interim.textContent = ""; send(r[0].transcript, true); }
+      if (r.isFinal) { els.interim.textContent = ""; sendVoice(r[0].transcript); }
       else { els.interim.textContent = "🎙 " + r[0].transcript; core.kick(0.15); }
     };
     ptt.onerror = (e) => { if (state.desktop && SR_BROKEN.includes(e.error)) voiceFallback("Распознавание речи в окне не работает или нет доступа к микрофону."); };
     ptt.onend = () => { ptt = null; els.pushToTalk.classList.remove("recording"); els.interim.textContent = ""; resumeListening(); refreshOrb(); };
     try { ptt.start(); } catch { ptt = null; }
+    refreshOrb();
+  }
+  // Остановить запись прямо сейчас: микрофон, «нажми и скажи», речь.
+  function stopMicNow() {
+    if (ptt) { try { ptt.abort(); } catch {} }
+    if (local.once) { stopLocalListening(); els.pushToTalk.classList.remove("recording"); els.interim.textContent = ""; }
+    if (state.micOn) setMic(false);
+    stopSpeaking();
+    refreshOrb();
+  }
+
+  // ---------- индикаторы голоса ----------
+  let level = 0, dockNote = "", dockNoteUntil = 0;
+  function showLevel(v) {
+    level = v;
+    const thr = state.engines.vad_threshold || 0.015;
+    const pct = Math.max(0, Math.min(100, (Math.sqrt(v / (thr * 8)) || 0) * 100));
+    if (els.vdLevel) { els.vdLevel.style.width = pct.toFixed(0) + "%"; els.vdLevel.dataset.on = v > thr ? "1" : "0"; }
+  }
+  function setDockNote(t) { dockNote = t; dockNoteUntil = Date.now() + 2500; updateDock(); }
+  const MODE_TEXT = { button: "по кнопке", dialog: "диалог без имени", wake: "по слову «Джарвис»" };
+  function updateDock() {
+    if (!els.voiceDock) return;
+    const recording = !!ptt || !!(local.once && local.stream);
+    const show = state.micOn || recording || state.speaking || state.transcribing;
+    els.voiceDock.hidden = !show;
+    if (!show) return;
+    const on = state.micOn || recording;
+    els.vdMic.dataset.on = on ? "1" : "0";
+    els.vdMic.title = on ? "Микрофон включён" : "Микрофон выключен";
+    let stage;
+    if (Date.now() < dockNoteUntil) stage = dockNote;
+    else if (state.transcribing) stage = "распознаю…";
+    else if (state.speaking) stage = bargeOn() ? "говорю — можно перебить" : "говорю";
+    else if (state.busy) stage = "обрабатываю…";
+    else if (local.talking || recording) stage = "слушаю — говорите";
+    else if (state.micOn) stage = voiceMode() === "dialog" || Date.now() < state.followUntil ? "слушаю" : "жду слова «Джарвис»";
+    else stage = "микрофон выключен";
+    els.vdStage.textContent = stage;
+    els.vdMode.textContent = "режим: " + MODE_TEXT[voiceMode()] + (bargeOn() ? " · перебивание" : "") +
+      (state.heardLang && state.engines.lang_mode === "auto" ? ` · язык: ${state.heardLang}` : "");
+    els.vdStop.textContent = on ? "■ Выключить микрофон" : "■ Замолчать";
   }
 
   // ---------- напоминания и уведомления ----------
@@ -790,7 +1075,8 @@
       if (ev.type === "ui") { onTrayAction(ev.action); return; }
       if (ev.type === "confirm") { showConfirm(ev); return; }
       if (ev.type === "confirm_done") { const c = document.getElementById("confirm-" + ev.id); if (c) c.remove(); return; }
-      if (ev.type !== "reminder") return;
+      if (ev.type !== "reminder") { emit(ev.type, ev); return; }
+      emit("reminder", ev);
       toast(ev.message);
       say("Напоминаю: " + ev.text);
       if ("Notification" in window && Notification.permission === "granted" && document.hidden) {
@@ -811,29 +1097,41 @@
   }
 
   // ---------- «Разрешить?» для опасных действий ----------
-  // Джарвис ждёт ответа человека; модель сама себе разрешить не может.
+  // Джарвис ждёт ответа человека; модель сама себе разрешить не может. Виды просьб:
+  // docs — отправить документ внешнему ИИ (можно «всё в этом разговоре»), screenshot — снимок экрана
+  // (кнопка делает снимок, его видно до отправки; обработчик — features.js), остальное — «Разрешить / Отказать».
+  const confirmKinds = {};
   function showConfirm(ev) {
     if (document.getElementById("confirm-" + ev.id)) return;
     const box = document.createElement("div");
-    box.className = "confirm"; box.id = "confirm-" + ev.id; box.setAttribute("role", "alertdialog");
-    const text = document.createElement("div"); text.className = "confirm-text"; text.textContent = "⚠️ " + ev.text;
+    box.className = "confirm" + (ev.kind ? " kind-" + ev.kind : ""); box.id = "confirm-" + ev.id; box.setAttribute("role", "alertdialog");
+    const text = document.createElement("div"); text.className = "confirm-text";
+    text.textContent = (ev.kind === "screenshot" ? "👁 " : ev.kind === "docs" ? "📄 " : "⚠️ ") + ev.text;
     const left = document.createElement("div"); left.className = "muted small";
     const row = document.createElement("div"); row.className = "key-row";
-    const answer = async (ok) => {
+    const answer = async (ok, extra) => {
       box.remove();
-      try { await postJSON("/api/confirm", { id: ev.id, ok }); } catch (e) { toast("Не дошло: " + e.message); }
+      try { await postJSON("/api/confirm", { id: ev.id, ok, ...(extra ? { extra } : {}) }); } catch (e) { toast("Не дошло: " + e.message); }
     };
-    const yes = document.createElement("button"); yes.type = "button"; yes.className = "btn primary"; yes.textContent = "Разрешить";
-    const no = document.createElement("button"); no.type = "button"; no.className = "btn ghost"; no.textContent = "Отказать";
-    yes.addEventListener("click", () => answer(true));
-    no.addEventListener("click", () => answer(false));
-    row.append(yes, no);
-    box.append(text, left, row);
+    const button = (label, cls, fn) => {
+      const b = document.createElement("button"); b.type = "button"; b.className = "btn " + cls; b.textContent = label;
+      b.addEventListener("click", fn); row.append(b); return b;
+    };
+    box.append(text);
+    let focus = null;
+    if (confirmKinds[ev.kind]) {
+      focus = confirmKinds[ev.kind](ev, { box, row, answer, button });
+    } else {
+      button("Разрешить", "primary", () => answer(true));
+      if (ev.kind === "docs") button("Разрешить все документы в этом разговоре", "", () => answer(true, { all: true }));
+      focus = button("Отказать", "ghost", () => answer(false));
+    }
+    box.append(left, row);
     els.confirms.append(box);
     let rest = ev.timeout || 90;
     const tick = () => { left.textContent = `Без ответа через ${rest} с — не выполню.`; if (rest-- <= 0 || !box.isConnected) { clearInterval(timer); box.remove(); } };
     const timer = setInterval(tick, 1000); tick();
-    no.focus();
+    if (focus) focus.focus();
     say("Нужно ваше разрешение.");
   }
 
@@ -923,6 +1221,20 @@
     };
     const note = (text, cls = "muted small") => { const p = document.createElement("p"); p.className = cls; p.textContent = text; box.append(p); return p; };
 
+    const h = document.createElement("h3"); h.textContent = "Как слушать"; box.append(h);
+    row("Режим", select("mode", [["wake", "По слову «Джарвис» (микрофон 🎙 слушает всё время)"],
+      ["dialog", "Диалог — без имени, микрофон выключится сам после тишины"], ["button", "Только по кнопке 🎤"]], s.mode || "wake"),
+      "Микрофон включается только вашей кнопкой и выключается кнопкой «■ Выключить микрофон».");
+    if ((s.mode || "wake") === "dialog") row("Диалог заканчивается после тишины, с", range("dialog_idle_s", 10, 900, 10, s.dialog_idle_s || 60), `${s.dialog_idle_s || 60} с`);
+    if ((s.mode || "wake") !== "button") {
+      const bi = document.createElement("input"); bi.type = "checkbox"; bi.checked = s.barge_in !== false; bi.dataset.name = "barge_in";
+      row("Перебивать голосом", bi, "Пока Джарвис говорит, микрофон не выключается: скажите что-нибудь — он замолчит и выслушает.");
+      if (s.barge_in !== false && s.stt_engine !== "browser") row("Перебивание: во сколько раз громче эха", range("barge_ratio", 1.2, 8, 0.1, s.barge_ratio || 2.5),
+        `${s.barge_ratio || 2.5}× — больше значит реже срабатывает от собственной речи`);
+    }
+    row("Язык распознавания", select("lang_mode", [["fixed", "Русский"], ["auto", "Определять сам (Whisper) и отвечать голосом этого языка"]],
+      s.lang_mode || "fixed"), s.stt_engine === "browser" ? "Браузер слушает выбранный язык; «сам» здесь влияет только на голос ответа." : "");
+    const h2 = document.createElement("h3"); h2.textContent = "Движки"; box.append(h2);
     row("Распознавание речи", select("stt_engine", [
       ["browser", "Браузер (Web Speech)"],
       ["whisper", "Whisper на этом компьютере" + (av.whisper.installed ? "" : " — не установлен"), !av.whisper.installed],
@@ -998,7 +1310,13 @@
     row("Высота голоса", range("pitch", 0.5, 1.5, 0.05, s.pitch ?? 1),
         `${s.pitch ?? 1}× — меньше 1 ниже и глуше, больше 1 выше`);
     row("Громкость", range("volume", 0, 1, 0.05, s.volume), `${Math.round(s.volume * 100)}%`);
-    if (s.stt_engine !== "browser") row("Пауза — конец фразы, мс", range("vad_silence_ms", 300, 3000, 100, s.vad_silence_ms), `${s.vad_silence_ms} мс`);
+    if (s.stt_engine !== "browser") {
+      row("Пауза — конец фразы, мс", range("vad_silence_ms", 300, 3000, 100, s.vad_silence_ms), `${s.vad_silence_ms} мс`);
+      row("Чувствительность микрофона", range("vad_threshold", 0.003, 0.08, 0.001, s.vad_threshold),
+          `порог ${s.vad_threshold} — меньше значит чувствительнее (слышит тихий голос, но и шум)`);
+      const ad = document.createElement("input"); ad.type = "checkbox"; ad.checked = s.adaptive_vad !== false; ad.dataset.name = "adaptive_vad";
+      row("Подстраивать порог под шум комнаты", ad, "в шумной комнате порог поднимается сам");
+    }
     const stream = document.createElement("input"); stream.type = "checkbox"; stream.checked = s.stream_sentences; stream.dataset.name = "stream_sentences";
     row("Говорить по предложениям, пока ответ печатается", stream);
 
@@ -1021,7 +1339,8 @@
     for (const el of box.querySelectorAll("[data-name]")) {
       el.addEventListener("change", async () => {
         const value = el.type === "checkbox" ? el.checked : el.value;
-        try { await postJSON("/api/voice/settings", { [el.dataset.name]: value }); await loadVoice(); pickVoice(); }
+        const num = el.type === "range" ? Number(value) : value;
+        try { await postJSON("/api/voice/settings", { [el.dataset.name]: num }); await loadVoice(); pickVoice(); applyVoiceMode(); }
         catch (e) { toast("Не сохранилось: " + e.message); loadVoice().catch(() => {}); }
         if (el.dataset.name === "stt_engine" && state.micOn) { setMic(false); toast("Распознавание переключено — включите микрофон снова."); }
       });
@@ -1094,76 +1413,7 @@
   }
 
   // ---------- память ----------
-  async function openMemory() {
-    const [profile, reminders, facts] = await Promise.all([api("/api/profile"), api("/api/reminders"), api("/api/memory")]);
-    const labels = { name: "Имя", city: "Город", language: "Язык", address: "Обращение", about: "О себе" };
-    const p = Object.entries(profile);
-    els.profileView.textContent = p.length ? p.map(([k, v]) => `${labels[k] || k}: ${v}`).join(" · ") : "Пока пусто — Джарвис спросит при знакомстве.";
-    fillList(els.reminderList, reminders, (r) => `${r.due.replace("T", " ").slice(0, 16)}${r.repeat !== "none" ? " 🔁" : ""} — ${r.text}`,
-      (r) => api(`/api/reminders/${r.id}`, { method: "DELETE" }), "Напоминаний нет.");
-    renderFacts(facts);
-    showDialog(els.memoryDialog);
-  }
-
-  // Факты: ★ важное, правка по щелчку, удаление.
-  function renderFacts(facts) {
-    const ul = els.factList;
-    ul.innerHTML = "";
-    if (!facts.length) { const li = document.createElement("li"); li.className = "muted"; li.textContent = els.factSearch.value ? "Ничего не нашлось." : "Память пока пуста."; ul.append(li); return; }
-    for (const f of facts) {
-      const li = document.createElement("li");
-      const star = document.createElement("button");
-      star.type = "button"; star.className = "star" + (f.important ? " on" : "");
-      star.textContent = f.important ? "★" : "☆"; star.title = f.important ? "Важное — снять отметку" : "Отметить как важное";
-      star.addEventListener("click", async () => {
-        try { const nf = await api(`/api/memory/${f.id}`, { method: "PATCH", body: JSON.stringify({ important: !f.important }) });
-          Object.assign(f, nf); star.className = "star" + (f.important ? " on" : ""); star.textContent = f.important ? "★" : "☆"; }
-        catch (e) { toast("Не получилось: " + e.message); }
-      });
-      const span = document.createElement("span");
-      span.className = "fact-text"; span.textContent = f.text; span.title = "Нажмите, чтобы исправить"; span.tabIndex = 0;
-      const edit = () => {
-        const input = document.createElement("input");
-        input.value = f.text; input.className = "fact-edit"; input.maxLength = 2000;
-        span.replaceWith(input); input.focus();
-        let done = false;
-        const save = async (keep) => {
-          if (done) return; done = true;
-          const text = input.value.trim();
-          if (keep && text && text !== f.text) {
-            try { Object.assign(f, await api(`/api/memory/${f.id}`, { method: "PATCH", body: JSON.stringify({ text }) })); }
-            catch (e) { toast("Не сохранилось: " + e.message); }
-          }
-          span.textContent = f.text; input.replaceWith(span);
-        };
-        input.addEventListener("keydown", (e) => { if (e.key === "Enter") save(true); else if (e.key === "Escape") save(false); });
-        input.addEventListener("blur", () => save(true));
-      };
-      span.addEventListener("click", edit);
-      span.addEventListener("keydown", (e) => { if (e.key === "Enter") edit(); });
-      const del = document.createElement("button");
-      del.type = "button"; del.textContent = "✕"; del.title = "Забыть";
-      del.addEventListener("click", async () => { if (!confirm(`Забыть: «${f.text}»?`)) return; await api(`/api/memory/${f.id}`, { method: "DELETE" }); li.remove(); });
-      li.append(star, span, del);
-      ul.append(li);
-    }
-  }
-
-  let factTimer = null;
-  els.factSearch.addEventListener("input", () => {
-    clearTimeout(factTimer);
-    factTimer = setTimeout(async () => { try { renderFacts(await api("/api/memory?q=" + encodeURIComponent(els.factSearch.value))); } catch {} }, 250);
-  });
-  els.factAdd.addEventListener("click", async () => {
-    const text = prompt("Что запомнить? Одной фразой, например: «Хозяин не ест острое».");
-    if (!text || !text.trim()) return;
-    try { await postJSON("/api/memory", { text }); els.factSearch.value = ""; renderFacts(await api("/api/memory")); }
-    catch (e) { toast("Не получилось: " + e.message); }
-  });
-  els.memBackup.addEventListener("click", async () => {
-    try { const r = await postJSON("/api/memory/backup", {}); toast("Копия базы сохранена: " + r.path); }
-    catch (e) { toast("Не получилось: " + e.message); }
-  });
+  // Раздел «Память» (факты, граф, проверка, копии) — в features.js.
 
   // Поиск по разговорам в боковой панели
   let chatTimer = null;
@@ -1182,7 +1432,7 @@
       const t = document.createElement("span"); t.className = "t"; t.textContent = c.title || "Без названия";
       const sn = document.createElement("small"); sn.className = "muted snippet"; sn.textContent = c.snippet;
       b.append(t, sn);
-      b.addEventListener("click", () => { openChat(c.id); els.sidebar.classList.remove("open"); });
+      b.addEventListener("click", () => { openChat(c.id); showView("chat"); els.sidebar.classList.remove("open"); });
       els.chatList.append(b);
     }
   }
@@ -1572,8 +1822,7 @@
   }
 
   // ---------- разделы ----------
-  const DIALOGS = () => [els.memoryDialog, els.settingsDialog, els.voiceDialog, els.toolsDialog, els.monitorDialog,
-                         els.appDialog, els.aboutDialog];
+  const DIALOGS = () => [...document.querySelectorAll("dialog")];
   // Разделы — панели рядом с полосой разделов (не модальные): между ними можно переключаться сразу.
   function showDialog(dlg) {
     for (const d of DIALOGS()) if (d !== dlg && d.open) d.close();
@@ -1589,8 +1838,19 @@
   function markSection(name) {
     for (const b of document.querySelectorAll(".rail-btn")) b.classList.toggle("active", b.dataset.section === name);
   }
+  // Главная панель и разговор — два вида основной части окна; разделы-панели открываются поверх.
+  function showView(view) {
+    if (view !== "home" && view !== "chat") return;
+    const changed = state.view !== view;
+    state.view = view;
+    document.documentElement.dataset.view = view;
+    if (!DIALOGS().some((d) => d.open)) markSection(view);
+    if (changed) { if (core.refresh) core.refresh(); emit("view", view); }
+  }
+  const closeDialogs = () => { for (const d of DIALOGS()) if (d.open) d.close(); };
   const SECTIONS = {
-    home: async () => { for (const d of DIALOGS()) if (d.open) d.close(); els.sidebar.classList.remove("open"); els.input.focus(); },
+    home: async () => { closeDialogs(); els.sidebar.classList.remove("open"); showView("home"); },
+    chat: async () => { closeDialogs(); els.sidebar.classList.remove("open"); showView("chat"); els.input.focus(); },
     history: async () => {
       for (const d of DIALOGS()) if (d.open) d.close();
       if (window.matchMedia("(max-width: 760px)").matches) els.sidebar.classList.add("open");
@@ -1598,7 +1858,6 @@
       if (!document.documentElement.classList.contains("side-collapsed")) els.chatSearch.focus();
       localStorage.setItem("altron.side", document.documentElement.classList.contains("side-collapsed") ? "hidden" : "shown");
     },
-    memory: () => openMemory(),
     tools: () => openTools(),
     ai: () => openSettings(),
     voice: () => openVoice(),
@@ -1609,10 +1868,15 @@
   async function openSection(name) {
     const fn = SECTIONS[name];
     if (!fn) return;
-    markSection(name === "history" ? "home" : name);
-    try { await fn(); } catch (e) { toast("Не удалось открыть раздел: " + e.message); markSection("home"); }
+    markSection(name === "history" ? state.view : name);
+    try { await fn(); } catch (e) { toast("Не удалось открыть раздел: " + e.message); markSection(state.view); }
   }
-  for (const d of DIALOGS()) d.addEventListener("close", () => { if (!DIALOGS().some((x) => x.open)) { markSection("home"); stopMonitor(); } });
+  function watchDialog(d) {
+    if (d.dataset.watched) return;
+    d.dataset.watched = "1";
+    d.addEventListener("close", () => { if (!DIALOGS().some((x) => x.open)) { markSection(state.view); stopMonitor(); } });
+  }
+  DIALOGS().forEach(watchDialog);
 
   async function openVoice() {
     showDialog(els.voiceDialog);
@@ -1787,6 +2051,7 @@
       applyStatus(st);
       if (st.voice) state.voice = { ...state.voice, ...st.voice };
       if (st.voice_engines) { state.engines = { ...state.engines, ...st.voice_engines }; pickVoice(); }
+      applyVoiceMode();
       updateBanner(st.providers || []);
       showMode((st.providers || []).find((p) => p.id === "ollama"));
       if (st.ollama) onOllamaState({ ...st.ollama, state: st.ollama.state === "ready" ? "idle" : st.ollama.state });
@@ -1796,9 +2061,11 @@
     // В своём окне без распознавания речи кнопки микрофона не гасим: они предложат голосовой режим в браузере.
     if (!SR && !state.desktop && !usesLocalStt()) { els.micToggle.disabled = true; els.pushToTalk.disabled = true; els.micToggle.title = "Распознавание речи недоступно в этом браузере"; }
     try { await openChat(state.chatId); } catch {}
+    showView(state.view);
     listenEvents();
     refreshOrb();
-    setInterval(refreshOrb, 1000);
+    setInterval(() => { refreshOrb(); checkDialogIdle(); }, 1000);
+    emit("ready", {});
     document.body.dataset.ready = "1";  // проверка запуска Jarvis.exe ждёт эту отметку
   }
 
@@ -1806,7 +2073,7 @@
   els.input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); els.composer.requestSubmit(); } });
   const autosize = () => { els.input.style.height = "auto"; els.input.style.height = Math.min(els.input.scrollHeight, 200) + "px"; };
   els.input.addEventListener("input", autosize);
-  els.newChat.addEventListener("click", () => { openChat(null); els.sidebar.classList.remove("open"); els.input.focus(); });
+  els.newChat.addEventListener("click", () => { openChat(null); showView("chat"); els.sidebar.classList.remove("open"); els.input.focus(); });
   els.micToggle.addEventListener("click", () => setMic(!state.micOn));
   els.pushToTalk.addEventListener("click", pushToTalk);
   function setSpeak(on) {
@@ -1822,6 +2089,7 @@
   $("zoomIn").addEventListener("click", () => stepZoom(1));
   $("zoomReset").addEventListener("click", () => stepZoom(0));
   els.stopBtn.addEventListener("click", stopAnswer);
+  els.vdStop.addEventListener("click", stopMicNow);
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !e.defaultPrevented && (state.busy || state.speaking) && !DIALOGS().some((d) => d.open)) { e.preventDefault(); stopAnswer(); }
   });
@@ -1867,6 +2135,17 @@
     } catch (e) { toast("Не получилось: " + e.message); }
   });
   for (const h of document.querySelectorAll(".hint")) h.addEventListener("click", () => send(h.textContent));
+
+  // ---------- для разделов из features.js ----------
+  // Главная панель, документы, память и зрение живут в features.js и пользуются этим же окном:
+  // запросами к серверу, отправкой в разговор, голосом, ядром, панелями и подтверждениями.
+  window.Jarvis = {
+    api, postJSON, toast, esc, markdown, fmtTime, GB, meter, fillList,
+    send, say, stopSpeaking, pushToTalk, setMic, stopAnswer,
+    openChat, loadChats, showView, showDialog, openSection, watchDialog, markSection,
+    sections: SECTIONS, confirmKinds, on, emit, state, core, els,
+    voiceMode, BRAIN_NAMES,
+  };
 
   init();
 })();
