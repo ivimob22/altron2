@@ -275,3 +275,15 @@ def test_auto_language_and_voice_modes(client, store):
                                        ("Сәлем, қалайсың?", "kk"), ("Їжак і ґанок", "uk"), ("123 !!", "")])
 def test_guess_lang(text, lang):
     assert voice.guess_lang(text) == lang
+
+
+def test_voice_logic_in_window():
+    """Логика голоса окна (voice-logic.js): конец фразы, шум, перебивание, эхо, язык — проверка на Node."""
+    import shutil
+    from pathlib import Path
+    node = shutil.which("node") or next((p for p in ("/opt/node22/bin/node",) if Path(p).exists()), None)
+    if not node:
+        pytest.skip("нет Node.js")
+    script = Path(__file__).parent / "web" / "voice_logic_check.js"
+    r = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr

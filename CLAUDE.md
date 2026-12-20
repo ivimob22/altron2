@@ -84,3 +84,21 @@ Edge и Safari. Если в окне Джарвиса распознавание
   Данные Jarvis.exe — `config.default_home()`: рядом с exe или `%LOCALAPPDATA%\Jarvis`, не в `_MEIPASS`.
 - Интерфейс: разделы — панели `<dialog>` (`showDialog`), состояния ядра — `AltronCore.setState()`:
   idle, listening, processing, thinking, executing, speaking, error; анимация ≤30 FPS.
+  `app.js` — разговор, голос, разделы; наружу — `window.Jarvis` (api, send, showDialog, confirmKinds, on/emit…).
+  `features.js` — главная, документы, память, зрение — только через `window.Jarvis`, без копий кода `app.js`.
+  Вид — `html[data-view=home|chat]` (`Jarvis.showView`); тема — `data-theme` jarvis/altron и
+  `PlasmaCore.setPalette()`; красная тема «Альтрон» — только по выбору человека на главной.
+- Главная (`altron/dashboard.py`, `/api/dashboard*`): раскладка — JSON в настройке `dashboard`,
+  виджеты — `WIDGETS`; данные виджетов только настоящие (без заглушек), обновляются, пока главная видна.
+- Документы (`altron/documents.py`): только в `workspace`, фрагменты + FTS5 + смысл; удаление — в `data/trash`,
+  правка — после копии в `data/doc_backups`, перезапись — через `confirm`. Текст документа уходит во внешний
+  мозг только с согласия (`tools.DOCS_EXTERNAL`, `brain_external`, `allow_docs` у `/api/chat`).
+- Память 2.0 (`altron/memory.py`, `altron/semantic.py`): категории `CATEGORIES`, повторы `DUPLICATE`,
+  граф, проверка, копии. Секреты (`find_secret`) не сохраняются ни при каком пути; факты из документов и
+  экрана — только `propose_memories` → карточка → человек отмечает. Модель смысла Ollama — по желанию.
+- Зрение (`altron/vision.py`): снимок только после `confirm` вида `screenshot` (предпросмотр, область,
+  «Не отправлять»), окно на время снимка прячется; снимки в памяти (`SHOT_TTL`), на диск — только по
+  кнопке или настройке; внешнему мозгу — только с согласия. Модели со зрением не качать.
+- Голос 2.0 в окне: чистая логика — `altron/web/voice-logic.js` (VAD, перебивание, эхо, язык; проверка
+  `node tests/web/voice_logic_check.js`, её же запускает `tests/test_voice.py`). Режимы `VOICE_MODES`
+  (button, dialog, wake); микрофон только кнопкой, кнопка ■ голосовой панели обрывает всё сразу.

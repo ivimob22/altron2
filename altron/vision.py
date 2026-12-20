@@ -281,7 +281,7 @@ def where(brain: Any, provider: str, model: str) -> str:
     from .providers import NAMES  # noqa: PLC0415
 
     if provider == "ollama":
-        return f"своей модели {model} в Ollama" + (" на этом компьютере" if not is_external(brain, provider)
+        return f"своя модель {model} в Ollama" + (" на этом компьютере" if not is_external(brain, provider)
                                                      else f" по адресу {brain.ollama_url()}")
     company = {"claude": "Anthropic", "gemini": "Google", "grok": "xAI"}[provider]
     return f"{NAMES[provider]} ({company}, {model}) — через интернет"

@@ -276,7 +276,7 @@
     documents(b, d) {
       const ul = el("ul");
       for (const x of d.items) {
-        ul.append(el("li", {}, el("span", { class: "fmt", text: (x.format || x.ext || "").replace(".", "").toUpperCase().slice(0, 4) }),
+        ul.append(el("li", {}, el("span", { class: "fmt", text: (x.ext || "").replace(".", "").toUpperCase() }),
           el("button", { type: "button", class: "link grow", text: x.name, title: x.path, onclick: () => openDocs(x.path) }),
           el("span", { class: "when", text: fmtDate(x.opened > x.mtime ? x.opened : x.mtime) })));
       }
@@ -394,7 +394,7 @@
       const status = { ready: "", new: " · не прочитан", changed: " · изменён — перечитаю", error: " · ошибка чтения" }[d.status] ?? "";
       const dir = d.path.includes("/") ? d.path.slice(0, d.path.lastIndexOf("/")) + " · " : "";
       const item = el("div", { class: "doc-item" + (d.path === docs.current ? " active" : ""), tabIndex: 0, dataset: { path: d.path } },
-        el("span", { class: "fmt", text: (d.format || d.ext).replace(".", "").toUpperCase().slice(0, 4) }),
+        el("span", { class: "fmt", text: (d.ext || "").replace(".", "").toUpperCase() }),
         el("span", { class: "name", text: d.name, title: d.path }), pick,
         el("span", { class: "sub", text: `${dir}${fmtDate(d.mtime)} · ${fmtSize(d.size)}${status}` }));
       item.addEventListener("click", () => previewDoc(d.path));
@@ -732,7 +732,7 @@
     return { w, h, dpr };
   }
   function nodePos(n, w, h) {
-    const R = Math.min(w, h) * 0.46 * view.scale;
+    const R = Math.min(w, h) * 0.36 * view.scale;   // запас по краям для подписей
     const r = mem.graph.maxDepth ? (n.depth / mem.graph.maxDepth) * R : 0;
     return { x: w / 2 + view.x + Math.cos(n.angle) * r, y: h / 2 + view.y + Math.sin(n.angle) * r };
   }
@@ -1099,6 +1099,10 @@
     vis.crop = crop;
     $("visSelNote").textContent = crop ? `Уйдёт область ${crop[2]}×${crop[3]}.` : "Уйдёт вся картинка. Выделите мышью область, чтобы отправить только её.";
   }, () => vis.shot || { width: 1, height: 1 });
+  $("visClearHistory").addEventListener("click", async () => {
+    if (!confirm("Очистить историю анализов? Сами снимки не хранятся, удалятся только записи.")) return;
+    try { await del("/api/vision/history"); loadVision(); } catch (e) { fail("Не очистилось")(e); }
+  });
   $("visClearSel").addEventListener("click", () => { vis.crop = null; $("visSel").hidden = true; $("visSelNote").textContent = "Уйдёт вся картинка."; });
   $("visDrop").addEventListener("click", async () => {
     if (vis.shot) await del(`/api/vision/shot/${vis.shot.id}`).catch(() => {});
@@ -1114,7 +1118,7 @@
     if (!vis.shot || vis.busy) return;
     const t = (vis.info && vis.info.target) || {};
     if (t.error) { J.toast(t.error); return; }
-    if (t.external && !confirm(`Снимок${vis.crop ? " (выделенная область)" : ""} будет отправлен в ${t.where}. Отправить?`)) return;
+    if (t.external && !confirm(`Снимок${vis.crop ? " (выделенная область)" : ""} уйдёт во внешний сервис: ${t.where}. Отправить?`)) return;
     vis.busy = true;
     const b = $("visAnalyze");
     b.disabled = true; const label = b.textContent; b.textContent = "Смотрю…";

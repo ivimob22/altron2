@@ -443,7 +443,11 @@
   const bargeOn = () => !!VL && state.engines.barge_in !== false && state.micOn && voiceMode() !== "button";
   const baseLang = () => state.voice.lang || "ru-RU";
   const spoken = { text: "", at: 0 };
-  function rememberSpoken(t) { spoken.text = (spoken.text + " " + t).slice(-800); spoken.at = Date.now(); }
+  // Эхо сверяется только с текущей речью: прошлые ответы, после которых была тишина, не в счёт.
+  function rememberSpoken(t) {
+    if (!state.speaking && Date.now() - spoken.at > 2500) spoken.text = "";
+    spoken.text = (spoken.text + " " + t).slice(-800); spoken.at = Date.now();
+  }
   // Это Джарвис услышал сам себя? (говорит сейчас или только что договорил)
   function echoOf(text) {
     if (!VL || !spoken.text) return false;
