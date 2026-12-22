@@ -73,7 +73,14 @@ Edge и Safari. В окне Джарвиса при первом нажатии 
   не обещай, что 9B поместится в 8 ГБ.
 - Своё окно — `altron/desktop.py` (pywebview): окно в главном потоке, сервер и службы (`scheduler.Services`)
   в фоновых. В тестах pywebview и реестр подменяются (`tests/test_desktop.py`). Пустого окна быть не должно:
-  сначала заставка, потом интерфейс или страница с ошибкой.
+  сначала заставка, потом интерфейс или страница с ошибкой. Пока запускается сам WebView2 (холодный — 6–12 с,
+  на медленном диске и дольше 20) и если он не запустился, страницу рисовать некому: окно закрывает надпись
+  Windows — `altron/cover.py` (вторая попытка, потом объяснение и кнопка «Открыть в браузере»).
+  Методы pywebview ждут окно только 20 с и бросают `Main window failed to start`: сначала ждать событие
+  (`wait_window`). `E_ABORT` в журнале — следствие закрытия окна во время запуска, а не причина.
+  Настоящий Windows — `tests/test_live_window.py`; `tests/slow_webview2.py` изображает медленный компьютер.
+  Свойства окна из фонового потока не менять (`window.on_top = …`, `form.Text = …`): pythonnet держит GIL, пока
+  пишет свойство, и Джарвис изредка замирает целиком. Только `cover.in_window_thread` (методы `.NET` — можно).
 - JARVIS MiniBrain (`jarvis_brain/`, вход — `Brain._mini_turn` до истории и памяти): сеть отдаёт только намерение
   и уверенность, действие — генератор в `intents.HANDLERS`, вызовы — через `tools.run_tool` и только из `intents.ALLOWED`.
   Не справился — `Handoff` до первого изменения: тогда отвечает большая модель. Для человека названия — только
@@ -94,10 +101,11 @@ Edge и Safari. В окне Джарвиса при первом нажатии 
   Сам не слушает и не думает: `app.js` шлёт состояние в `/api/app/core` → событие `core`; нажатия идут обратно
   событиями `ui` (`widget_talk`, `widget_mic`), выполняет одна страница (`/api/app/claim`). Подписка виджета —
   `bus.subscribe(watcher=True)`: он не считается открытым окном, «Разрешить?» и напоминания на него не рассчитывают.
-  Новое состояние — и в `widget.STATES`, и в `widget.css`. Закрывается вместе с главным окном
+  Новое состояние — и в `widget.STATES`, и в `widget.css`. Открывается после того, как главное окно нарисовано
+  (не вместе с ним), закрывается вместе с главным окном
   (`close(finish=True)`), иначе Джарвис не завершится. Проверки: `tests/test_widget.py`,
   `tests/web/widget_check.js` (стенд `widget_host.py`), настоящий Windows — `tests/test_live_widget.py`
-  (`ALTRON_LIVE_WIDGET=1`, задание `widget-windows` в сборке).
+  (`ALTRON_LIVE_WIDGET=1`, задание `widget-windows` в сборке, вместе с `test_live_window.py`).
 - «Лицо» Джарвиса — `altron/web/plasma-core.js`: процедурное плазменное ядро (WebGL, запасной canvas 2D),
   `window.PlasmaCore` = `window.AltronCore`: `setState()`, `kick()`, `refresh()`; каждое `.orb` — своё ядро.
   Состояния — записи `LOOKS` (все 7 состояний окна), настройки — `PlasmaCore.configure()`, `localStorage["altron.plasma"]`.
