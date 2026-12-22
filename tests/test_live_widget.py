@@ -42,6 +42,8 @@ def test_real_widget_on_windows(tmp_path):
     assert r["page"] == {"hidden": False, "api": True, "ready": "1"}
     assert r["taskbar"] is False
     assert r["moved"] == [-300, -200] and r["drag_actions"] == []
+    assert r["moved_late"] == [120, 80], "нажатие дошло с опозданием — ядро всё равно под курсором"
+    assert r["moved_after"] == [-90, 60], "нажатие дошло, когда мышь уже отпустили"
     assert "widget_talk" in r["click_actions"], "щелчок должен включать разговор"
     assert r["front"] == r["front_drag"] == ["другая программа"], "виджет не должен отнимать фокус у программы"
     assert "thinking" in r["states"], "окно спрятано в трей, а виджет показывает, что Джарвис думает"
@@ -179,7 +181,16 @@ def main(home: str, out: str, shots: str) -> int:
         before = len(actions())
         report["front_drag"] = watch_front(lambda: mouse(-300, -200))
         x1, y1, _ = w._win.rect(w.hwnd)
-        report["moved"], report["drag_actions"] = [x1 - x0, y1 - y0], actions()[before:]
+        report["moved"] = [x1 - x0, y1 - y0]
+        for name, delay, dx, dy in (("moved_late", 0.25, 120, 80), ("moved_after", 1.0, -90, 60)):
+            x0, y0, _ = w._win.rect(w.hwnd)
+            w.drag = lambda *a, d=delay: (time.sleep(d), Widget.drag(w, *a))[1]   # медленный компьютер
+            mouse(dx, dy)
+            time.sleep(delay)
+            x1, y1, _ = w._win.rect(w.hwnd)
+            report[name] = [x1 - x0, y1 - y0]
+        del w.drag
+        report["drag_actions"] = actions()[before:]
         report["saved"] = store.get_setting("widget_pos", "")
         # думает: главное окно при этом спрятано
         u.SetCursorPos(5, 5)

@@ -179,12 +179,12 @@ class WidgetApi:
     def __init__(self, widget: "Widget"):
         self._widget = widget
 
-    def drag(self, press: int) -> dict:
-        """Кнопку нажали: вести окно за мышью, пока не отпустят. {"moved": False} — это был щелчок."""
-        return {"moved": self._widget.drag(int(press))}
+    def drag(self, press: int, x: float, y: float) -> dict:
+        """Кнопку нажали в точке (x, y) окна: вести его за мышью, пока не отпустят. {"moved": False} — щелчок."""
+        return {"moved": self._widget.drag(int(press), (round(x), round(y)))}
 
-    def release(self, press: int) -> None:
-        self._widget.release(int(press))
+    def release(self, press: int, x: float, y: float) -> None:
+        self._widget.release(int(press), (round(x), round(y)))
 
     def action(self, name: str) -> bool:
         return self._widget.act(str(name))
@@ -204,6 +204,7 @@ class Widget:
         self._lock = threading.RLock()
         self._drag_lock = threading.Lock()
         self._released = 0      # номер последнего отпущенного нажатия (номера даёт страница)
+        self._release_at = (0, 0)  # и точка окна, над которой его отпустили
         self._paused = False    # спрятан на время снимка экрана
         self._finished = False  # Джарвис выключается: новое окно не дало бы ему закрыться
         self.window: Any = None
@@ -325,9 +326,11 @@ class Widget:
         return self.set_size(names[max(0, min(len(names) - 1, names.index(self.size) + step))])
 
     # --- мышь ---
-    def drag(self, press: int) -> bool:
+    def drag(self, press: int, grab: tuple[int, int]) -> bool:
         """Вести окно за мышью, пока кнопка нажата. True — окно двигали, False — это щелчок.
 
+        grab — за какую точку окна взяли (физические пиксели). Её сообщает страница: пока нажатие дошло сюда,
+        мышь могла уехать, и если считать от того места, где она сейчас, ядро отставало бы от курсора.
         Конец — по настоящей кнопке мыши или по отпусканию, о котором сообщила страница: когда впереди
         программа с правами администратора, Windows не говорит нам о кнопке, и остаётся только страница."""
         hwnd = self.hwnd
@@ -335,7 +338,8 @@ class Widget:
             return True  # уже ведём: второе нажатие — не щелчок
         try:
             win = self._win
-            (cx, cy), (x0, y0, side) = win.cursor(), win.rect(hwnd)
+            x0, y0, side = win.rect(hwnd)
+            cx, cy = x0 + grab[0], y0 + grab[1]
             moved = seen = False
             last = (x0, y0)
             deadline = time.monotonic() + DRAG_LIMIT_S
@@ -352,6 +356,12 @@ class Widget:
                         last = spot
                         win.move(hwnd, *spot)
                 time.sleep(0.008)
+            if not moved and self._released == press and self.hwnd == hwnd:
+                # Подвинули и отпустили раньше, чем нажатие дошло: поставить туда, где отпустили.
+                dx, dy = self._release_at[0] - grab[0], self._release_at[1] - grab[1]
+                if max(abs(dx), abs(dy)) >= DRAG_START:
+                    moved, last = True, (x0 + dx, y0 + dy)
+                    win.move(hwnd, *last)
             if moved and self.hwnd == hwnd:
                 x, y = fit(*last, side, win.work_area(last[0] + side // 2, last[1] + side // 2))
                 if (x, y) != last:
@@ -361,8 +371,9 @@ class Widget:
         finally:
             self._drag_lock.release()
 
-    def release(self, press: int) -> None:
-        self._released = max(self._released, press)
+    def release(self, press: int, at: tuple[int, int]) -> None:
+        if press > self._released:
+            self._release_at, self._released = at, press
 
     def act(self, name: str) -> bool:
         fn = self._actions.get(name)
