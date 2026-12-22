@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="jarvis" data-state="idle">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Джарвис — виджет</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/tokens.css">
+<link rel="stylesheet" href="/static/widget.css">
+</head>
+<body>
+<!-- Виджет: ядро Джарвиса поверх всех программ (окно — altron/widget.py). Фон прозрачный. -->
+<main class="stage" id="stage" title="Нажмите и говорите. Потяните — подвинуть, колёсико — размер.">
+  <div class="glass"></div>
+  <div class="orb" id="orb"></div>
+  <svg class="ring" viewBox="0 0 100 100" aria-hidden="true">
+    <circle class="track" cx="50" cy="50" r="41"/>
+    <circle class="arc" cx="50" cy="50" r="41" pathLength="100"/>
+  </svg>
+  <span class="mic-dot" title="Микрофон включён"></span>
+  <div class="caption" id="caption" role="status" aria-live="polite" hidden></div>
+  <div class="controls">
+    <button type="button" id="micBtn" title="Слушать постоянно" aria-label="Слушать постоянно" aria-pressed="false">
+      <svg viewBox="0 0 24 24"><rect x="9" y="3.4" width="6" height="11" rx="3"/><path d="M5.6 11.4a6.4 6.4 0 0 0 12.8 0M12 17.8v2.8"/></svg></button>
+    <button type="button" id="openBtn" title="Открыть Джарвиса" aria-label="Открыть Джарвиса">
+      <svg viewBox="0 0 24 24"><rect x="3.4" y="4.6" width="17.2" height="14.8" rx="2.2"/><path d="M3.4 8.8h17.2"/></svg></button>
+    <button type="button" id="offBtn" title="Убрать виджет (вернуть — значок в трее или ⚙ Программа)" aria-label="Убрать виджет">
+      <svg viewBox="0 0 24 24"><path d="M6.6 6.6l10.8 10.8M17.4 6.6 6.6 17.4"/></svg></button>
+  </div>
+</main>
+<script src="/static/plasma-core.js"></script>
+<script src="/static/widget.js"></script>
+</body>
+</html>

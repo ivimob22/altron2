@@ -31,6 +31,7 @@ MENU = [
     ("Настройки", "settings"),
     ("Завершить работу", "quit"),
 ]
+WIDGET_ITEM = ("Показать или спрятать виджет", "widget")  # только там, где виджет есть (Windows)
 
 
 def _load_pystray() -> Any:
@@ -89,8 +90,9 @@ class Tray:
         if ps is None:
             return False
         try:
+            menu = MENU[:-1] + [WIDGET_ITEM] * ("widget" in self.actions) + MENU[-1:]
             items = [ps.MenuItem(label, self._do(action), default=(action == "show"))
-                     for label, action in MENU]
+                     for label, action in menu]
             items.insert(len(items) - 1, ps.Menu.SEPARATOR)
             try:
                 self.icon = ps.Icon("altron", self._image(False), self.title, ps.Menu(*items))
