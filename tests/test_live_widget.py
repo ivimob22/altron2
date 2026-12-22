@@ -43,7 +43,7 @@ def test_real_widget_on_windows(tmp_path):
     assert r["taskbar"] is False
     assert r["moved"] == [-300, -200] and r["drag_actions"] == []
     assert "widget_talk" in r["click_actions"], "щелчок должен включать разговор"
-    assert r["focus_kept"], "щелчок по виджету не должен отнимать фокус у программы"
+    assert r["front"] == r["front_drag"] == ["другая программа"], "виджет не должен отнимать фокус у программы"
     assert "thinking" in r["states"], "окно спрятано в трей, а виджет показывает, что Джарвис думает"
     assert p.returncode == 0 and r["quit_s"] < 15
 
@@ -72,6 +72,7 @@ def main(home: str, out: str, shots: str) -> int:
     u.WindowFromPoint.argtypes, u.WindowFromPoint.restype = [wintypes.POINT], wintypes.HWND
     u.GetAncestor.argtypes, u.GetAncestor.restype = [wintypes.HWND, wintypes.UINT], wintypes.HWND
     u.GetForegroundWindow.restype = wintypes.HWND
+    u.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
     u.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
 
     ollama = ThreadingHTTPServer(("127.0.0.1", 0), fake_ollama.Handler)
@@ -120,6 +121,32 @@ def main(home: str, out: str, shots: str) -> int:
         u.mouse_event(0x4, 0, 0, 0, 0)
         time.sleep(0.6)
 
+    def front() -> str:
+        """Чьё окно сейчас впереди."""
+        h = u.GetForegroundWindow() or 0
+        pid = wintypes.DWORD()
+        u.GetWindowThreadProcessId(h, ctypes.byref(pid))
+        if h == made[0].hwnd:
+            return "виджет"
+        return {os.getpid(): "Джарвис", back.pid: "другая программа"}.get(pid.value, f"неизвестно {h}")
+
+    def watch_front(do) -> list[str]:
+        """Кто был впереди, пока выполнялось do(): по порядку, без повторов подряд."""
+        seen, done = [front()], threading.Event()
+
+        def look() -> None:
+            while not done.is_set():
+                now = front()
+                if now != seen[-1]:
+                    seen.append(now)
+                time.sleep(0.005)
+        t = threading.Thread(target=look)
+        t.start()
+        do()
+        done.set()
+        t.join()
+        return seen
+
     def check() -> None:
         w = wait("виджет не открылся", lambda: made and made[0].hwnd and made[0])
         js = w.window.evaluate_js
@@ -145,13 +172,12 @@ def main(home: str, out: str, shots: str) -> int:
         def top() -> bool:
             x, y, s = w._win.rect(w.hwnd)
             return u.GetAncestor(u.WindowFromPoint(wintypes.POINT(x + s // 2, y + s // 2)), 2) == w.hwnd
-        front = u.GetForegroundWindow()
         report["on_top"] = top()
 
         # перетащить
         x0, y0, _ = w._win.rect(w.hwnd)
         before = len(actions())
-        mouse(-300, -200)
+        report["front_drag"] = watch_front(lambda: mouse(-300, -200))
         x1, y1, _ = w._win.rect(w.hwnd)
         report["moved"], report["drag_actions"] = [x1 - x0, y1 - y0], actions()[before:]
         report["saved"] = store.get_setting("widget_pos", "")
@@ -165,11 +191,13 @@ def main(home: str, out: str, shots: str) -> int:
         wait("ответ не закончился", lambda: js("document.documentElement.dataset.state") == "idle", 40)
         report["states"] = [e["state"] for e in events if e.get("type") == "core" and e.get("state")]
         report["frames"] = js("(window.PlasmaCore.stats && JSON.stringify(window.PlasmaCore.stats())) || ''")
-        # щелчок
+        # щелчок сам по себе: кто впереди до, во время и после (разговор на этот раз не начинается)
+        talk, w._actions["talk"] = w._actions["talk"], lambda: None
+        report["front"] = watch_front(lambda: mouse(0, 0))
+        w._actions["talk"] = talk
+        # щелчок по-настоящему: здесь микрофон не разрешён, и Джарвис откроет главное окно, чтобы спросить
         before = len(actions())
-        front = u.GetForegroundWindow()
-        mouse(0, 0)
-        report["focus_kept"] = u.GetForegroundWindow() == front and front != w.hwnd
+        report["front_talk"] = watch_front(lambda: mouse(0, 0))
         report["click_actions"] = actions()[before:]
         time.sleep(1.5)
         grab("click")
@@ -192,7 +220,7 @@ def main(home: str, out: str, shots: str) -> int:
         made.append(Widget(*a))
         return made[0]
 
-    back = subprocess.Popen([sys.executable, "-c", BACKDROP])
+    back = subprocess.Popen([sys.executable, "-c", BACKDROP])  # белое окно «другой программы» под виджетом
     time.sleep(2)
     try:
         threading.Thread(target=driver, daemon=True).start()
