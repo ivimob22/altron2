@@ -77,8 +77,13 @@ function check(name, ok, detail = "") {
   await page.selectOption("#miniIntent", "OPEN_BROWSER");
   await page.waitForFunction(() => /обучение \d+/.test(document.getElementById("miniExamplesInfo").textContent));
   await page.fill("#miniAddBox textarea", "распахни окошко в сеть\nвыпусти меня в сеть");
+  await page.fill("#miniSearch", "браузер");                       // поиск не стирает набранное
+  await page.waitForFunction(() => [...document.querySelectorAll("#miniExamples .fact-text")].every((x) => /браузер/i.test(x.textContent)));
+  check("Набранные фразы не пропадают при поиске", (await page.inputValue("#miniAddBox textarea")).includes("распахни"));
+  await page.fill("#miniSearch", "");
   await page.click("#miniAddBox .btn");
   await page.waitForFunction(() => document.getElementById("miniExamples").textContent.includes("распахни окошко в сеть"));
+  check("После добавления поле пустое", (await page.inputValue("#miniAddBox textarea")) === "");
   check("Фразы добавлены в датасет", (await page.locator("#miniExamples li:has-text('своя')").count()) === 2);
   await page.waitForTimeout(400);
   await shot("data");

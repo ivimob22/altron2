@@ -148,7 +148,7 @@
     S.offset = more ? S.offset + 100 : 0;
     const r = await J.api(`/api/minibrain/examples?intent=${enc(intent)}&q=${enc(q)}&offset=${S.offset}`);
     const ul = $("miniExamples");
-    if (!more) { ul.innerHTML = ""; drawAdd(intent); }
+    if (!more) { ul.innerHTML = ""; if (S.addFor !== intent) drawAdd(intent); }
     ul.querySelector(".mini-more")?.remove();
     for (const x of r.items) ul.append(exampleRow(x));
     if (!r.total) ul.append(el("li", { class: "muted", text: "Ничего не нашлось." }));
@@ -184,12 +184,14 @@
   }
   function drawAdd(intent) {
     const box = $("miniAddBox"), i = S.data.intents.find((x) => x.intent === intent);
+    const typed = box.querySelector("textarea")?.value || "";         // набранное не пропадает при смене намерения
+    S.addFor = intent;
     if (!i) { clear(box, el("p", { class: "muted small", text: "Выберите намерение, чтобы добавить к нему фразы." })); return; }
-    const area = el("textarea", { class: "voice-text", placeholder: "Каждый вариант фразы — с новой строки", "aria-label": "Новые фразы", rows: 3 });
+    const area = el("textarea", { class: "voice-text", placeholder: "Каждый вариант фразы — с новой строки", "aria-label": "Новые фразы", rows: 3, value: typed });
     const add = btn("Добавить фразы", async () => {
       const texts = area.value.split("\n").map((t) => t.trim()).filter(Boolean);
       if (!texts.length) return;
-      try { const r = await post("/examples", { intent, texts }); reportAdd(r); await loadData(); await loadExamples(); } catch (e) { fail("Не добавилось")(e); }
+      try { const r = await post("/examples", { intent, texts }); area.value = ""; reportAdd(r); await loadData(); await loadExamples(); } catch (e) { fail("Не добавилось")(e); }
     });
     clear(box, el("div", { class: "mini-form", style: "margin-top:12px" }, el("label", { class: "full" }, `Новые фразы: ${i.title}`, area)),
       el("div", { class: "mini-acts", style: "margin-top:8px" }, add, i.builtin ? null : btn("Удалить команду", async () => {
