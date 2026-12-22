@@ -12,7 +12,9 @@ FastAPI-сервером, только Chrome для этого не нужен.
 - без WebView2 окно не открывается (pywebview иначе молча взял бы старый движок Internet
   Explorer, и окно было бы пустым): Джарвис объясняет, как поставить WebView2, и открывается в браузере;
 - второй запуск не поднимает второго Джарвиса, а показывает уже открытое окно;
-- закрыли окно — останавливаются сервер и фоновые службы, своя модель выгружается из видеопамяти.
+- закрыли окно — останавливаются сервер и фоновые службы, своя модель выгружается из видеопамяти;
+- в Windows рядом живёт второе окно — виджет: ядро поверх всех программ (altron/widget.py). Оно закрывается
+  вместе с главным: иначе pywebview не завершил бы работу.
 """
 from __future__ import annotations
 
@@ -26,6 +28,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 import webbrowser
 from html import escape
 from pathlib import Path
@@ -334,9 +337,19 @@ def _is_foreground(window: Any) -> bool | None:
         return None
 
 
+def _allow_sound_without_click() -> None:
+    """WebView2 не даёт странице звук и обработку микрофона, пока по ней не щёлкнули. А Джарвис бывает
+    запущен свёрнутым в трей, и щёлкают по виджету: без этого он «слушал» бы тишину и отвечал молча."""
+    name, flag = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--autoplay-policy=no-user-gesture-required"
+    old = os.environ.get(name, "")
+    if "--autoplay-policy" not in old:
+        os.environ[name] = f"{old} {flag}".strip()
+
+
 def run(cfg: Any, store: Any, brain: Any, bus: Any, *, services: Any, create_app: Callable[..., Any],
         smoke_test: bool = False, start_hidden: bool = False, webview_mod: Any = None,
-        tray_factory: Callable[..., Any] | None = None, hotkey_factory: Callable[..., Any] | None = None) -> int:
+        tray_factory: Callable[..., Any] | None = None, hotkey_factory: Callable[..., Any] | None = None,
+        widget_factory: Callable[..., Any] | None = None) -> int:
     """Открыть окно Джарвиса и вернуть код выхода, когда его закроют.
 
     services — фоновые службы (напоминания, Telegram, своя модель): start() после запуска сервера,
@@ -389,7 +402,12 @@ def run(cfg: Any, store: Any, brain: Any, bus: Any, *, services: Any, create_app
 
     def quit_() -> None:
         state["quitting"] = True
+        close_widget()
         holder["window"].destroy()
+
+    def close_widget() -> None:
+        if holder.get("widget") is not None:
+            holder["widget"].close(finish=True)
 
     def ui(action: str, *, front: bool = False) -> Callable[[], None]:
         def do() -> None:
@@ -398,13 +416,31 @@ def run(cfg: Any, store: Any, brain: Any, bus: Any, *, services: Any, create_app
             bus.publish({"type": "ui", "action": action})
         return do
 
+    # Виджет: ядро поверх всех программ. Действия выполняет страница главного окна, как и пункты трея;
+    # микрофон при этом не скрыт — на виджете видно, что Джарвис слушает.
+    from . import widget as widget_mod  # noqa: PLC0415
+    if app is not None and not smoke_test and (widget_factory or sys.platform == "win32"):
+        def ask_page(action: str) -> Callable[[], None]:
+            # pages — сколько страниц это увидит: окно и, может быть, вкладка браузера. Выполнит одна (/api/app/claim).
+            return lambda: bus.publish({"type": "ui", "action": action, "id": uuid.uuid4().hex, "pages": bus.listeners})
+
+        def set_widget(on: bool) -> None:
+            holder["widget"].set_enabled(on)
+            bus.publish({"type": "widget", "available": True, "on": holder["widget"].enabled,
+                         "size": holder["widget"].size})
+
+        holder["widget"] = app.state.widget = (widget_factory or widget_mod.Widget)(
+            webview, f"http://127.0.0.1:{port}/widget" + (f"?{urllib.parse.urlencode({'token': token})}" if token else ""),
+            store, {"talk": ask_page("widget_talk"), "mic": ask_page("widget_mic"), "open": show, "off": lambda: set_widget(False)})
+
     # Значок в трее. Микрофон из трея включается только вместе с показом окна: скрытно он не слушает.
     from . import tray as tray_mod  # noqa: PLC0415
     tray = None
     if not smoke_test and app is not None:  # к чужому серверу (Джарвис для браузера) трей не цепляем
         tray = (tray_factory or tray_mod.Tray)(title, {
             "show": show, "mic_on": ui("mic_on", front=True), "mic_off": ui("mic_off"),
-            "voice_pause": ui("voice_pause"), "settings": ui("settings", front=True), "quit": quit_})
+            "voice_pause": ui("voice_pause"), "settings": ui("settings", front=True), "quit": quit_,
+            **({"widget": lambda: set_widget(not holder["widget"].enabled)} if holder.get("widget") else {})})
         if not tray.start():
             tray = None
 
@@ -448,6 +484,8 @@ def run(cfg: Any, store: Any, brain: Any, bus: Any, *, services: Any, create_app
     def on_closing() -> bool:
         """Крестик: при работающем трее — спрятать окно, а не выключать Джарвиса."""
         if state["quitting"] or tray is None or store.get_setting("close_to_tray", "1") != "1":
+            state["quitting"] = True
+            threading.Thread(target=close_widget, daemon=True).start()  # обработчик идёт в потоке окна
             return True
         state["visible"] = False
         threading.Thread(target=window.hide, daemon=True).start()  # обработчик идёт в потоке окна
@@ -470,11 +508,15 @@ def run(cfg: Any, store: Any, brain: Any, bus: Any, *, services: Any, create_app
             shot_state["was_visible"] = state["visible"]
             if state["visible"]:
                 hide()
+            if holder.get("widget"):
+                holder["widget"].pause()
 
         def show_after_shot() -> None:
             if shot_state.pop("was_visible", False):
                 show()
             shot_state["was_visible"] = False
+            if holder.get("widget"):
+                holder["widget"].resume()
 
         from . import vision  # noqa: PLC0415
 
@@ -517,6 +559,8 @@ def run(cfg: Any, store: Any, brain: Any, bus: Any, *, services: Any, create_app
                 if combo and sys.platform == "win32" and not hotkey.start(combo):
                     log.warning("глобальная клавиша: %s", hotkey.error)
         window.load_url(url)
+        if holder.get("widget") and holder["widget"].enabled and not state["quitting"]:
+            holder["widget"].open()
         if smoke_test:
             result["code"] = 0 if _smoke_check(window) else 1
             window.destroy()
@@ -524,6 +568,8 @@ def run(cfg: Any, store: Any, brain: Any, bus: Any, *, services: Any, create_app
     settings = getattr(webview, "settings", None)
     if isinstance(settings, dict) or hasattr(settings, "__setitem__"):
         settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True  # ссылки target=_blank — в обычный браузер
+    if sys.platform == "win32":
+        _allow_sound_without_click()
     storage = cfg.data_dir / "webview"  # здесь окно хранит localStorage и разрешение на микрофон
     extra = {}
     icon = ICON_FILE

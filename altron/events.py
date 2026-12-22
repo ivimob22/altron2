@@ -13,25 +13,29 @@ class EventBus:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._queues: list[queue.Queue] = []
+        self._watchers: list[queue.Queue] = []
         self._handlers: list[Callable[[dict], Any]] = []
         self.closed = False
 
-    def subscribe(self) -> queue.Queue:
+    def subscribe(self, watcher: bool = False) -> queue.Queue:
+        """watcher — тот, кто только смотрит (виджет): события получает, но открытым окном не считается —
+        разрешить действие или прочитать напоминание там нельзя."""
         q: queue.Queue = queue.Queue(maxsize=200)
         with self._lock:
-            self._queues.append(q)
+            (self._watchers if watcher else self._queues).append(q)
         return q
 
     def unsubscribe(self, q: queue.Queue) -> None:
         with self._lock:
-            if q in self._queues:
-                self._queues.remove(q)
+            for queues in (self._queues, self._watchers):
+                if q in queues:
+                    queues.remove(q)
 
     def close(self) -> None:
         """Джарвис выключается: открытые потоки событий получают None и сразу завершаются."""
         with self._lock:
             self.closed = True
-            queues = list(self._queues)
+            queues = self._queues + self._watchers
         for q in queues:
             try:
                 q.put_nowait(None)
@@ -56,7 +60,7 @@ class EventBus:
 
     def publish(self, event: dict) -> None:
         with self._lock:
-            queues, handlers = list(self._queues), list(self._handlers)
+            queues, handlers = self._queues + self._watchers, list(self._handlers)
         for q in queues:
             try:
                 q.put_nowait(event)

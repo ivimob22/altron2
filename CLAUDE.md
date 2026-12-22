@@ -65,6 +65,14 @@ Edge и Safari. Если в окне Джарвиса распознавание
   если Anthropic сразу отказала быстрой модели (400/403/404), тот же шаг повторяет основная `model`.
 - Вход без ключа — `ant auth login` (аккаунт Console, `config.anthropic_login_exists`). Подписку Claude Pro/Max
   (claude.ai) в Джарвиса не встраивай: Anthropic разрешает её только в своих приложениях.
+- Виджет — `altron/widget.py` и `altron/web/widget.*` (только Windows): второе окно pywebview, круглое и прозрачное.
+  Сам не слушает и не думает: `app.js` шлёт состояние в `/api/app/core` → событие `core`; нажатия идут обратно
+  событиями `ui` (`widget_talk`, `widget_mic`), выполняет одна страница (`/api/app/claim`). Подписка виджета —
+  `bus.subscribe(watcher=True)`: он не считается открытым окном, «Разрешить?» и напоминания на него не рассчитывают.
+  Новое состояние — и в `widget.STATES`, и в `widget.css`. Закрывается вместе с главным окном
+  (`close(finish=True)`), иначе Джарвис не завершится. Проверки: `tests/test_widget.py`,
+  `tests/web/widget_check.js` (стенд `widget_host.py`), настоящий Windows — `tests/test_live_widget.py`
+  (`ALTRON_LIVE_WIDGET=1`, задание `widget-windows` в сборке).
 - «Лицо» Джарвиса — `altron/web/plasma-core.js`: процедурное плазменное ядро (WebGL, запасной canvas 2D),
   `window.PlasmaCore` = `window.AltronCore`: `setState()`, `kick()`, `refresh()`; каждое `.orb` — своё ядро.
   Состояния — записи `LOOKS` (все 7 состояний окна), настройки — `PlasmaCore.configure()`, `localStorage["altron.plasma"]`.

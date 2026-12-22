@@ -1,0 +1,65 @@
+/* Виджет «Ядро поверх окон». Окно круглое, поэтому всё — внутри круга, вписанного в страницу. */
+html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+body { font: 500 12px/1.2 "Segoe UI", system-ui, sans-serif; color: var(--text); user-select: none; -webkit-user-select: none; }
+
+.stage { position: fixed; inset: 0; margin: auto; width: 100vmin; height: 100vmin; border-radius: 50%; cursor: grab; touch-action: none;
+  --tone: var(--accent-rgb); --e: 0; }
+html.held .stage { cursor: grabbing; }
+
+/* Тёмное стекло под ядром: плазма прозрачная, и без него она терялась бы на белых окнах. */
+.glass { position: absolute; inset: 0; margin: auto; width: calc(var(--sphere, 63%) * 1.12); height: calc(var(--sphere, 63%) * 1.12);
+  border-radius: 50%; background: radial-gradient(closest-side, rgba(3, 9, 18, .93) 0 62%, rgba(3, 9, 18, .78) 84%, rgba(3, 9, 18, 0)); }
+html[data-theme="altron"] .glass { background: radial-gradient(closest-side, rgba(10, 5, 6, .93) 0 62%, rgba(10, 5, 6, .78) 84%, rgba(10, 5, 6, 0)); }
+.orb { position: absolute; inset: 0; pointer-events: none; }
+
+/* Кольцо вокруг ядра: то же состояние, но заметное и на маленьком виджете. */
+.ring { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; fill: none; transform-origin: 50% 50%;
+  transform: scale(calc(1 + var(--e) * .06)); }
+.ring circle { transform-origin: 50% 50%; stroke: rgba(var(--tone), .9); stroke-width: 1.3; stroke-linecap: round;
+  transition: stroke .4s, opacity .4s; }
+.ring .track { opacity: .16; stroke-width: .7; }
+.ring .arc { opacity: 0; }
+
+html[data-state="listening"] .arc { opacity: calc(.55 + var(--e) * .45); stroke-dasharray: 100 0; stroke-width: 1.7; }
+html[data-state="processing"] .arc { opacity: .85; stroke-dasharray: 14 86; animation: spin 1.5s linear infinite; }
+html[data-state="thinking"] .arc { opacity: .9; stroke-dasharray: 18 15.33; animation: spin 3.4s linear infinite; }
+html[data-state="executing"] .stage { --tone: var(--gold-rgb); }
+html[data-state="executing"] .arc { opacity: .95; stroke-dasharray: 38 62; animation: spin .95s linear infinite; }
+html[data-state="speaking"] .arc { opacity: calc(.35 + var(--e) * .65); stroke-dasharray: 2.4 2.6; stroke-width: 2.2; }
+html[data-state="error"] .stage { --tone: var(--bad-rgb); }
+html[data-state="error"] .arc { opacity: .9; stroke-dasharray: 100 0; animation: blink .5s steps(2) 4; }
+/* Нужен ответ человека — золотое кольцо зовёт, что бы Джарвис ни делал. */
+html[data-notice="confirm"] .stage { --tone: var(--gold-rgb); }
+html[data-notice="confirm"] .arc { opacity: 1; stroke-dasharray: 100 0; stroke-width: 2.2; animation: call 1.1s ease-in-out infinite; }
+
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes blink { 50% { opacity: .15; } }
+@keyframes call { 50% { opacity: .3; } }
+
+/* Красная точка — микрофон слушает. Она видна всегда: скрытно Джарвис не слушает. */
+.mic-dot { position: absolute; left: 50%; top: 5%; width: 9px; height: 9px; margin-left: -4.5px; border-radius: 50%;
+  background: var(--rec); box-shadow: 0 0 0 2px rgba(3, 9, 18, .75), 0 0 9px rgba(var(--rec-rgb), .9); opacity: 0; transition: opacity .2s; pointer-events: none; }
+html[data-mic="1"] .mic-dot { opacity: 1; }
+
+.caption, .controls { position: absolute; left: 50%; bottom: 12%; transform: translateX(-50%); }
+.caption { box-sizing: border-box; max-width: 72%; padding: 4px 10px; border-radius: 20px; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; text-align: center; background: rgba(3, 9, 18, .88); border: 1px solid rgba(var(--tone), .45); pointer-events: none; }
+.caption[hidden] { display: none; }
+
+.controls { display: flex; gap: 6px; opacity: 0; pointer-events: none; transition: opacity .15s; }
+.stage:hover .controls { opacity: 1; pointer-events: auto; }
+.stage:hover .caption { opacity: 0; }
+html.held .controls { opacity: 0; pointer-events: none; }
+.controls button { width: 28px; height: 28px; padding: 0; display: grid; place-items: center; border-radius: 50%; cursor: pointer;
+  color: var(--text); background: rgba(6, 16, 28, .94); border: 1px solid rgba(var(--accent-rgb), .45); }
+.controls button:hover { background: rgba(var(--accent-rgb), .28); }
+.controls button[aria-pressed="true"] { color: #fff; background: rgba(var(--rec-rgb), .85); border-color: var(--rec); }
+.controls svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+@media (max-width: 170px) {                     /* маленький виджет */
+  body { font-size: 11px; }
+  .caption { padding: 3px 8px; }
+  .controls button { width: 24px; height: 24px; }
+  .controls svg { width: 14px; height: 14px; }
+}
+@media (prefers-reduced-motion: reduce) { .ring .arc { animation: none !important; } .ring { transform: none; } }

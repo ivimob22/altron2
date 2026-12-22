@@ -24,6 +24,7 @@
     speakToggleBox: $("speakToggleBox"), zoomValue: $("zoomValue"), appNoWindow: $("appNoWindow"),
     aboutList: $("aboutList"), aboutName: $("aboutName"), aboutVersion: $("aboutVersion"), emptyName: $("emptyName"),
     homeState: $("homeState"), homeTask: $("homeTask"),
+    widgetRow: $("widgetRow"), widgetBox: $("widgetBox"), widgetSize: $("widgetSize"),
     voiceDock: $("voiceDock"), vdMic: $("vdMic"), vdStage: $("vdStage"), vdLevel: $("vdLevel"), vdMode: $("vdMode"), vdStop: $("vdStop"),
   };
   const BRAIN_NAMES = { claude: "Claude", gemini: "Gemini", grok: "Grok", ollama: "Ollama", minibrain: "JARVIS MiniBrain" };
@@ -57,6 +58,8 @@
     // Что сейчас делает ядро, пока идёт ответ: processing — отправка и подготовка, thinking — модель думает
     // и пишет, executing — выполняет команду (инструмент). errorUntil — сколько ещё показывать ошибку.
     phase: "processing",
+    action: "",            // какая команда выполняется (подпись на виджете)
+    widgetAt: 0,           // когда нажали на виджет: его просьбы и ошибки показывает это окно
     errorUntil: 0,
     transcribing: false,
     activeBrain: null,
@@ -67,6 +70,47 @@
     heardLang: "",         // язык последней фразы (Whisper, «язык — сам»)
     view: "home",          // home — главная панель, chat — разговор
   };
+
+  // ---------- виджет: ядро поверх окон ----------
+  // Виджет (widget.js) повторяет это окно: сюда — что изменилось, дальше /api/app/core → события → виджет.
+  // Просьбы идут по одной, поэтому виджет не застрянет в прошлом состоянии; промежуточные склеиваются.
+  const IDLE = '["idle","",false]';
+  const mirror = { on: false, sent: IDLE, next: null, busy: false, kick: 0, kickAt: 0 };
+  async function mirrorSend(change) {
+    if (!mirror.on) return;
+    mirror.next = { ...mirror.next, ...change };
+    if (mirror.busy) return;
+    mirror.busy = true;
+    try {
+      while (mirror.next) {
+        const body = JSON.stringify(mirror.next);
+        mirror.next = null;
+        await fetch("/api/app/core", { method: "POST", headers: { "Content-Type": "application/json" }, body });
+      }
+    } catch { mirror.next = null; mirror.sent = ""; }   // Джарвис не ответил — состояние уйдёт со следующей проверкой
+    finally { mirror.busy = false; }
+  }
+  function mirrorState(name, label, mic) {
+    const key = JSON.stringify([name, label, mic]);
+    if (!mirror.on || key === mirror.sent) return;
+    mirror.sent = key;
+    mirrorSend({ state: name, label, mic });
+  }
+  function mirrorKick(v) {
+    if (!mirror.on) return;
+    mirror.kick = Math.min(1, mirror.kick + v);
+    if (Date.now() - mirror.kickAt < 100) return;       // не чаще 10 раз в секунду
+    mirror.kickAt = Date.now();
+    mirrorSend({ kick: mirror.kick });
+    mirror.kick = 0;
+  }
+  const ownKick = core.kick.bind(core);
+  core.kick = (v = 0.4) => { ownKick(v); mirrorKick(v); };
+  // Страница закрывается посреди ответа или записи — виджет не должен «слушать» вечно.
+  window.addEventListener("pagehide", () => {
+    if (!mirror.on || mirror.sent === IDLE) return;
+    navigator.sendBeacon("/api/app/core", new Blob([JSON.stringify({ state: "idle", label: "", mic: false })], { type: "application/json" }));
+  });
 
   // ---------- своё окно (Windows: WebView2) ----------
   const desktopApi = () => (window.pywebview && window.pywebview.api) || null;
@@ -326,6 +370,8 @@
     els.stateText.textContent = s === "idle" ? idle : STATE_TEXT[s] || s;
     if (els.homeState) els.homeState.textContent = els.stateText.textContent;
     els.stopBtn.hidden = !(state.busy || state.speaking);
+    mirrorState(s, s === "idle" ? "" : s === "executing" && state.action ? state.action : els.stateText.textContent,
+                !!(state.micOn || ptt || (local.once && local.stream)));
     updateDock();
   }
 
@@ -461,6 +507,7 @@
             if (action) setTask(quoteShort(text) + " · " + ev.label);
             ans.tools.appendChild(liveChip);
             if (!action) liveChip = null;
+            state.action = action ? ev.label : "";
             state.phase = action ? "executing" : "thinking"; refreshOrb();
             core.kick(0.35);
             scrollDown();
@@ -844,6 +891,7 @@
     row.append(open, close);
     els.voiceBanner.append(text, row);
     els.voiceBanner.hidden = false;
+    tellFromWidget();
     return true;
   }
 
@@ -865,7 +913,7 @@
     try {
       local.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
     } catch (e) {
-      toast("Нет доступа к микрофону: " + (e.message || e.name) + ". Разрешите его, когда окно спросит.");
+      toast("Нет доступа к микрофону: " + (e.message || e.name) + ". Разрешите его, когда окно спросит.", "error");
       return false;
     }
     local.once = once;
@@ -1133,6 +1181,50 @@
     refreshOrb();
   }
 
+  // ---------- нажатия на виджет ----------
+  // Окно в это время обычно спрятано или за другими. Если человеку нужно что-то увидеть — вопрос о доступе
+  // к микрофону, ошибку, «в этом окне нет распознавания речи», — окно показывается само.
+  const showWindow = () => (state.desktop ? postJSON("/api/app/show", {}).catch(() => {}) : Promise.resolve());
+  function tellFromWidget() { if (Date.now() - state.widgetAt < 20000) { state.widgetAt = 0; showWindow(); } }
+  async function micAllowed() {
+    let answer = "";
+    try { answer = (await navigator.permissions.query({ name: "microphone" })).state; } catch {}
+    if (answer !== "granted") await showWindow();
+  }
+  // Щелчок по ядру: замолчать, если Джарвис говорит или отвечает, иначе — слушать одну фразу.
+  async function widgetTalk() {
+    state.widgetAt = Date.now();
+    if (state.busy || state.speaking) { stopAnswer(); return; }
+    if (state.transcribing) return;
+    if (state.micOn) {                                   // микрофон уже включён: щелчок вместо имени «Джарвис»
+      touchDialog();
+      if (Date.now() < state.followUntil) state.followUntil = 0; else openFollowUp();
+      refreshOrb();
+      return;
+    }
+    if (!ptt && !local.once) await micAllowed();
+    pushToTalk();
+  }
+  async function widgetMic() {
+    if (state.micOn) { setMic(false); return; }
+    if (voiceMode() === "button") { widgetTalk(); return; }   // постоянное прослушивание выключено в настройках
+    state.widgetAt = Date.now();
+    await micAllowed();
+    setMic(true);
+  }
+  // Открыты и окно, и вкладка браузера (голосовой режим) — отвечает одна страница: та, что занята делом,
+  // потом та, что умеет слушать, и только потом окно без распознавания речи (оно объяснит, что включить).
+  const WIDGET_ACTIONS = { widget_talk: widgetTalk, widget_mic: widgetMic };
+  async function onWidgetAction(ev) {
+    if (ev.pages > 1) {
+      const active = state.busy || state.speaking || state.micOn || ptt || local.once;
+      const able = usesLocalStt() || (SR && !state.desktop);
+      if (!active) await new Promise((r) => setTimeout(r, able ? 120 : 1500));
+      try { if (!(await postJSON("/api/app/claim", { id: ev.id })).ok) return; } catch { return; }
+    }
+    WIDGET_ACTIONS[ev.action]();
+  }
+
   // ---------- индикаторы голоса ----------
   let level = 0, dockNote = "", dockNoteUntil = 0;
   function showLevel(v) {
@@ -1193,6 +1285,7 @@
     const t = document.createElement("div");
     t.className = "toast";
     t.dataset.kind = kind;
+    if (kind === "error") tellFromWidget();
     t.setAttribute("role", kind === "error" ? "alert" : "status");
     t.innerHTML = icon(TOAST_ICON[kind] || "info") + "<span></span>";
     t.querySelector("span").textContent = text;
@@ -1299,7 +1392,15 @@
       try { ev = JSON.parse(m.data); } catch { return; }
       if (ev.type === "ollama") { onOllamaState(ev); return; }
       if (ev.type === "minibrain" && ev.what === "mode") refreshStatus();
-      if (ev.type === "ui") { onTrayAction(ev.action); return; }
+      if (ev.type === "ui") { if (WIDGET_ACTIONS[ev.action]) onWidgetAction(ev); else onTrayAction(ev.action); return; }
+      if (ev.type === "core") return;                     // это окно и рассказало
+      if (ev.type === "widget") {
+        if (ev.on && !mirror.on) mirror.sent = "";        // виджет только что открыт — рассказать ему всё
+        mirror.on = ev.on;
+        refreshOrb();
+        renderWidgetSettings(ev);
+        return;
+      }
       if (ev.type === "confirm") { showConfirm(ev); return; }
       if (ev.type === "confirm_done") { const c = document.getElementById("confirm-" + ev.id); if (c) c.remove(); return; }
       if (ev.type !== "reminder") { emit(ev.type, ev); return; }
@@ -1371,7 +1472,16 @@
     renderWindowSettings(st);
   }
 
+  function renderWidgetSettings(w) {
+    els.widgetRow.hidden = !(w && w.available);
+    if (els.widgetRow.hidden) return;
+    els.widgetBox.checked = w.on;
+    els.widgetSize.value = w.size;
+    els.widgetSize.disabled = !w.on;
+  }
+
   function renderWindowSettings(st) {
+    renderWidgetSettings(st.widget);
     els.closeToTray.checked = st.close_to_tray;
     els.closeToTray.disabled = !st.tray;
     els.autostartBox.checked = !!(st.autostart && st.autostart.enabled);
@@ -1618,6 +1728,7 @@
     const name = st.name || "Джарвис";
     els.assistantName.textContent = name;
     if (els.emptyName) els.emptyName.textContent = name;
+    mirror.on = !!(st.app && st.app.widget);
     if (st.ollama) setOllamaChip(st.ollama.state, st.ollama.message);
   }
 
@@ -2488,6 +2599,8 @@
     catch (e) { toast("Не получилось: " + e.message); }
   });
   els.closeToTray.addEventListener("change", () => saveWindowSettings({ close_to_tray: els.closeToTray.checked }));
+  els.widgetBox.addEventListener("change", () => saveWindowSettings({ widget: els.widgetBox.checked }));
+  els.widgetSize.addEventListener("change", () => saveWindowSettings({ widget_size: els.widgetSize.value }));
   els.autostartBox.addEventListener("change", () => saveWindowSettings({ autostart: els.autostartBox.checked }));
   els.hotkeySave.addEventListener("click", () => saveWindowSettings({ hotkey: els.hotkeyInput.value }));
   els.brainSelect.addEventListener("change", async () => {

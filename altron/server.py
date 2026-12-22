@@ -1,6 +1,7 @@
 """Веб-сервер Джарвиса: окно чата с голосом на http://127.0.0.1:7777 и API для него."""
 from __future__ import annotations
 
+import collections
 import datetime as dt
 import hmac
 import json
@@ -20,6 +21,7 @@ from pydantic import BaseModel, Field
 from . import __version__, apps, autostart, features_api, hardware, minibrain_api, monitor, providers, websearch
 from . import tray as tray_mod
 from . import voice as voice_mod
+from . import widget as widget_mod
 from .brain import SPEEDS, Brain
 from .config import Config, delete_provider_key, save_provider_key
 from .events import EventBus
@@ -60,6 +62,20 @@ class AppSettingsIn(BaseModel):
     close_to_tray: bool | None = None
     hotkey: str | None = Field(default=None, max_length=40)
     autostart: bool | None = None
+    widget: bool | None = None
+    widget_size: str | None = Field(default=None, max_length=10)
+
+
+class CoreIn(BaseModel):
+    """Чем сейчас занят Джарвис: окно сообщает это виджету. None — не менялось."""
+    state: str | None = Field(default=None, max_length=20)
+    label: str | None = Field(default=None, max_length=200)
+    mic: bool | None = None
+    kick: float | None = Field(default=None, ge=0, le=1)  # всплеск ядра: слово, громкость голоса
+
+
+class ClaimIn(BaseModel):
+    id: str = Field(min_length=1, max_length=40)
 
 
 class MicIn(BaseModel):
@@ -193,6 +209,11 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
         """Plasma Core Lab: отдельная страница для настройки и проверки ядра."""
         return FileResponse(WEB / "plasma-lab.html", headers={"Cache-Control": "no-store"})
 
+    @app.get("/widget")
+    def widget_page() -> FileResponse:
+        """Виджет: одно ядро на прозрачном фоне, для окна altron/widget.py."""
+        return FileResponse(WEB / "widget.html", headers={"Cache-Control": "no-store"})
+
     @app.get("/manifest.webmanifest")
     def manifest() -> FileResponse:
         return FileResponse(WEB / "manifest.webmanifest", media_type="application/manifest+json")
@@ -218,7 +239,43 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
     def app_info() -> dict:
         desk = getattr(app.state, "desktop", None) or {}
         return {"window": bool(getattr(app.state, "on_show", None)), "can_quit": bool(getattr(app.state, "on_quit", None)),
-                "tray": bool(desk.get("tray"))}
+                "tray": bool(desk.get("tray")), "widget": widget_info()["on"]}
+
+    # Виджет: последнее состояние ядра хранится здесь, чтобы только что открытый виджет сразу показал правду.
+    core = {"state": "idle", "label": "", "mic": False}
+
+    def widget_info() -> dict:
+        w = getattr(app.state, "widget", None)
+        return {"available": w is not None, "on": bool(w and w.enabled),
+                "size": w.size if w else widget_mod.DEFAULT_SIZE}
+
+    @app.get("/api/widget")
+    def widget_state() -> dict:
+        return {**widget_info(), "core": core}
+
+    @app.post("/api/app/core")
+    def app_core(body: CoreIn) -> dict:
+        """Окно сообщает, что изменилось: состояние, подпись, микрофон или всплеск. Это повторяет виджет."""
+        change = body.model_dump(exclude_none=True)
+        if body.state is not None and body.state not in widget_mod.STATES:
+            raise HTTPException(400, "state: " + ", ".join(widget_mod.STATES))
+        core.update({k: v for k, v in change.items() if k in core})
+        on = widget_info()["on"]
+        if on and change:
+            bus.publish({"type": "core", **change})
+        return {"on": on}
+
+    claims: collections.deque[str] = collections.deque(maxlen=50)
+    claims_lock = threading.Lock()
+
+    @app.post("/api/app/claim")
+    def app_claim(body: ClaimIn) -> dict:
+        """Нажатие на виджет видят все открытые страницы Джарвиса, а выполнить его должна одна — первая."""
+        with claims_lock:
+            if body.id in claims:
+                return {"ok": False}
+            claims.append(body.id)
+            return {"ok": True}
 
     @app.get("/api/status")
     def status() -> dict:
@@ -569,7 +626,7 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
         return {"tray": bool(desk.get("tray")), "hotkey_supported": bool(desk.get("hotkey")),
                 "close_to_tray": store.get_setting("close_to_tray", "1") == "1",
                 "hotkey": store.get_setting("hotkey", tray_mod.DEFAULT_HOTKEY), "hotkey_error": hotkey_error,
-                "autostart": autostart.status()}
+                "autostart": autostart.status(), "widget": widget_info()}
 
     @app.get("/api/app/settings")
     def app_settings_get() -> dict:
@@ -601,6 +658,18 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
                 autostart.enable(cfg.home) if body.autostart else autostart.disable()
             except OSError as e:
                 raise HTTPException(500, f"Не удалось изменить автозапуск: {e}") from None
+        if body.widget is not None or body.widget_size is not None:
+            w = getattr(app.state, "widget", None)
+            if w is None:
+                raise HTTPException(400, "Виджет есть только в своём окне Джарвиса в Windows.")
+            try:
+                if body.widget_size is not None:
+                    w.set_size(body.widget_size)
+            except ValueError as e:
+                raise HTTPException(400, str(e)) from None
+            if body.widget is not None and w.set_enabled(body.widget) != body.widget:
+                raise HTTPException(500, "Виджет не открылся — подробности в журнале altron.log.")
+            bus.publish({"type": "widget", **widget_info()})
         return _app_settings(error)
 
     @app.post("/api/app/mic")
@@ -754,8 +823,8 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
         return {"ok": store.cancel_reminder(reminder_id)}
 
     @app.get("/api/events")
-    def events() -> StreamingResponse:
-        q = bus.subscribe()
+    def events(widget: bool = False) -> StreamingResponse:
+        q = bus.subscribe(watcher=widget)
 
         def stream() -> Iterator[str]:
             try:

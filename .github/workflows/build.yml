@@ -31,6 +31,32 @@ jobs:
         run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
       - run: python -m pytest -q -rs
 
+  # Настоящее окно виджета: прозрачность, «поверх всех», мышь. Отдельно, чтобы не задерживать сборку.
+  widget-windows:
+    name: Виджет в настоящем окне Windows
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Открыть, подвинуть, щёлкнуть, закрыть
+        env:
+          ALTRON_LIVE_WIDGET: "1"
+          ALTRON_LIVE_SHOTS: widget-shots
+          PYTHONUTF8: "1"
+        run: python -m pytest -q -s -rs tests/test_live_widget.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Снимки виджета
+          path: widget-shots
+          if-no-files-found: ignore
+
   # Сборка не ждёт тестов на других системах: очередь на macOS бывает долгой.
   windows-exe:
     name: Тесты и Jarvis.exe для Windows

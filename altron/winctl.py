@@ -43,6 +43,7 @@ SETTINGS_PAGES = {
     "startup_apps": ("Автозагрузка", "ms-settings:startupapps"),
 }
 ACTIONS = ("focus", "minimize", "maximize", "restore", "close")
+OVERLAYS: set[int] = set()  # виджет Джарвиса: в списке окон его нет, свернуть или закрыть его инструментом нельзя
 DANGEROUS = {"close"}
 
 
@@ -98,7 +99,7 @@ class Win32Backend:
         def cb(hwnd: int, _lp: int) -> bool:
             # только видимые окна верхнего уровня с заголовком, без «служебных» (у которых есть владелец)
             if self.user32.IsWindowVisible(hwnd) and self.user32.GetWindowTextLengthW(hwnd) and \
-                    not self.user32.GetWindow(hwnd, 4):  # GW_OWNER
+                    not self.user32.GetWindow(hwnd, 4) and int(hwnd) not in OVERLAYS:  # 4 — GW_OWNER
                 found.append(int(hwnd))
             return True
         self.user32.EnumWindows(proto(cb), 0)
