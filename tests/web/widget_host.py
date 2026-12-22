@@ -41,12 +41,14 @@ class Event(threading.Event):
 class Window:
     def __init__(self, title: str, **kw) -> None:
         self.title, self.kw, self.log = title, kw, []
-        self.events = types.SimpleNamespace(loaded=Event(), closed=Event(), closing=Event(), resized=Event())
+        self.events = types.SimpleNamespace(loaded=Event(), closed=Event(), closing=Event(), resized=Event(),
+                                            before_show=Event(), shown=Event())
         self.native = types.SimpleNamespace(Handle=types.SimpleNamespace(ToInt64=lambda: 4242))
         self.gone = threading.Event()
 
     def load_url(self, url: str) -> None:
         self.log.append("load")
+        self.events.loaded.set()  # главное окно готово — можно открывать виджет
 
     load_html = load_url
 
@@ -73,6 +75,7 @@ class Webview:
         return self.windows[-1]
 
     def start(self, func, **kw) -> None:
+        self.windows[0].events.shown.set()
         threading.Thread(target=func).start()
         self.windows[0].gone.wait()
 

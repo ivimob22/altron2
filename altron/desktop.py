@@ -9,12 +9,15 @@ FastAPI-сервером, только Chrome для этого не нужен.
   и прогрев модели работают в фоновых потоках;
 - окно сразу показывает заставку и переходит на интерфейс, только когда сервер ответил, а если
   сервер не поднялся — объясняет, что случилось: пустого окна не бывает;
+- пока сам WebView2 запускается (на медленном диске — до полминуты) и если он не запустился, окно
+  закрывает надпись Windows (altron/cover.py): страницу в это время показать ещё некому;
 - без WebView2 окно не открывается (pywebview иначе молча взял бы старый движок Internet
   Explorer, и окно было бы пустым): Джарвис объясняет, как поставить WebView2, и открывается в браузере;
 - второй запуск не поднимает второго Джарвиса, а показывает уже открытое окно;
 - закрыли окно — останавливаются сервер и фоновые службы, своя модель выгружается из видеопамяти;
-- в Windows рядом живёт второе окно — виджет: ядро поверх всех программ (altron/widget.py). Оно закрывается
-  вместе с главным: иначе pywebview не завершил бы работу.
+- в Windows рядом живёт второе окно — виджет: ядро поверх всех программ (altron/widget.py). Оно открывается,
+  когда главное уже нарисовано (действия виджета выполняет его страница), и закрывается вместе с главным:
+  иначе pywebview не завершил бы работу.
 """
 from __future__ import annotations
 
@@ -349,7 +352,7 @@ def _allow_sound_without_click() -> None:
 def run(cfg: Any, store: Any, brain: Any, bus: Any, *, services: Any, create_app: Callable[..., Any],
         smoke_test: bool = False, start_hidden: bool = False, webview_mod: Any = None,
         tray_factory: Callable[..., Any] | None = None, hotkey_factory: Callable[..., Any] | None = None,
-        widget_factory: Callable[..., Any] | None = None) -> int:
+        widget_factory: Callable[..., Any] | None = None, cover_factory: Callable[..., Any] | None = None) -> int:
     """Открыть окно Джарвиса и вернуть код выхода, когда его закроют.
 
     services — фоновые службы (напоминания, Telegram, своя модель): start() после запуска сервера,
@@ -479,6 +482,26 @@ def run(cfg: Any, store: Any, brain: Any, bus: Any, *, services: Any, create_app
         width=width, height=height, min_size=MIN_SIZE, background_color=BG, text_select=True, zoomable=True)
     holder["window"] = window
     result = {"code": 0}
+
+    def engine_failed(_why: str) -> None:
+        result["code"] = 1
+        if tray is not None and not state["visible"]:
+            tray.notify("Окно Джарвиса не открылось: не запустился WebView2. Откройте окно — там подробности.")
+
+    cover = None
+    if cover_factory or sys.platform == "win32":
+        from . import cover as cover_mod  # noqa: PLC0415
+        cover = (cover_factory or cover_mod.Cover)(window, url, closing=lambda: state["quitting"], on_failed=engine_failed,
+                                                   log_path=str(cfg.data_dir / "altron.log"))
+
+    def wait_window(event: Any) -> bool:
+        """Дождаться события окна. Без срока: холодный WebView2 на медленном диске запускается и полминуты,
+        а pywebview сам ждёт 20 секунд и бросает исключение. False — окно закрывают или WebView2 не запустился."""
+        while not event.wait(0.1):
+            if state["quitting"] or (cover is not None and cover.failed):
+                return False
+        return True
+
     size: dict[str, tuple[int, int]] = {}
 
     def on_closing() -> bool:
@@ -543,6 +566,8 @@ def run(cfg: Any, store: Any, brain: Any, bus: Any, *, services: Any, create_app
             if smoke_test:
                 window.destroy()
             return
+        if not wait_window(window.events.shown):
+            return
         if server is not None:
             if not server.wait_ready():
                 why = f"{type(server.error).__name__}: {server.error}" if server.error else "сервер не ответил вовремя"
@@ -559,7 +584,9 @@ def run(cfg: Any, store: Any, brain: Any, bus: Any, *, services: Any, create_app
                 if combo and sys.platform == "win32" and not hotkey.start(combo):
                     log.warning("глобальная клавиша: %s", hotkey.error)
         window.load_url(url)
-        if holder.get("widget") and holder["widget"].enabled and not state["quitting"]:
+        # Виджет — только после главного окна: два холодных WebView2 сразу не нужны, и без его страницы
+        # нажатия на виджет некому выполнить.
+        if holder.get("widget") and wait_window(window.events.loaded) and holder["widget"].enabled and not state["quitting"]:
             holder["widget"].open()
         if smoke_test:
             result["code"] = 0 if _smoke_check(window) else 1
@@ -580,6 +607,7 @@ def run(cfg: Any, store: Any, brain: Any, bus: Any, *, services: Any, create_app
                       storage_path=str(storage), debug=bool(os.environ.get("ALTRON_DEBUG")), **extra)
     finally:
         # окно закрыто: останавливаем всё, что запускали
+        state["quitting"] = True  # и boot(), если он ещё ждёт окно
         try:
             if "last" in size and not smoke_test:
                 store.set_setting("window_size", "%dx%d" % size["last"])
@@ -595,9 +623,10 @@ def run(cfg: Any, store: Any, brain: Any, bus: Any, *, services: Any, create_app
     return result["code"]
 
 
-def _smoke_check(window: Any, timeout: float = 30) -> bool:
-    """Проверка сборки: интерфейс загрузился, скрипты работают, сервер отвечает изнутри окна."""
-    if not window.events.loaded.wait(timeout):
+def _smoke_check(window: Any, timeout: float = 30, load_timeout: float = 75) -> bool:
+    """Проверка сборки: интерфейс загрузился, скрипты работают, сервер отвечает изнутри окна.
+    load_timeout больше: первый запуск WebView2 на сервере сборки бывает и дольше 20 секунд."""
+    if not window.events.loaded.wait(load_timeout):
         print("smoke: страница не загрузилась", file=sys.stderr)
         return False
     deadline = time.monotonic() + timeout

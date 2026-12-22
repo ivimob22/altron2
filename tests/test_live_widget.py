@@ -69,7 +69,7 @@ def main(home: str, out: str, shots: str) -> int:
     from .test_desktop import FakeHotkey, FakeServices, FakeTray
     from .web import fake_ollama
 
-    logging.basicConfig(level=logging.INFO, stream=sys.stderr)
+    logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     u = ctypes.WinDLL("user32")
     u.WindowFromPoint.argtypes, u.WindowFromPoint.restype = [wintypes.POINT], wintypes.HWND
     u.GetAncestor.argtypes, u.GetAncestor.restype = [wintypes.HWND, wintypes.UINT], wintypes.HWND
@@ -221,6 +221,11 @@ def main(home: str, out: str, shots: str) -> int:
         try:
             wait("нет главного окна", lambda: made)
             desktop_window.append(made[0]._webview.windows[0])
+            # Первый WebView2 на холодном сервере запускается 6–12 секунд, а бывает и дольше 20 — столько ждёт
+            # evaluate_js, прежде чем бросить «Main window failed to start». Поэтому сначала ждём само окно.
+            t = time.monotonic()
+            wait("WebView2 не нарисовал главное окно за 90 секунд", desktop_window[0].events.loaded.is_set, 90)
+            report["start_s"] = round(time.monotonic() - t, 1)
             check()
         except Exception as e:  # noqa: BLE001 — причина нужна в отчёте
             report["error"] = f"{type(e).__name__}: {e}"

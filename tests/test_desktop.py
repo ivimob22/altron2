@@ -1,6 +1,7 @@
 """Своё окно Джарвиса (altron/desktop.py) без настоящего окна: pywebview и реестр Windows подменены."""
 from __future__ import annotations
 
+import functools
 import json
 import socket
 import sys
@@ -11,7 +12,7 @@ import urllib.request
 
 import pytest
 
-from altron import desktop
+from altron import cover, desktop
 from altron.brain import Brain
 from altron.events import EventBus
 from altron.server import create_app
@@ -107,17 +108,38 @@ class FakeEvent:
             fn(*a)
 
 
+class LoadedEvent(threading.Event):
+    """events.loaded: его и ждут, и вешают на него обработчики."""
+
+    def __init__(self):
+        super().__init__()
+        self.handlers = []
+
+    def __iadd__(self, fn):
+        self.handlers.append(fn)
+        return self
+
+    def set(self):
+        super().set()
+        for fn in self.handlers:
+            fn()
+
+
 class FakeWindow:
+    slow = False   # True — WebView2 ещё запускается: страницу рисовать некому, loaded придёт позже
+
     def __init__(self, title, html, **kw):
         self.title, self.kw = title, kw
         self.pages = [("html", html)]
         self.destroyed = threading.Event()
-        self.events = types.SimpleNamespace(resized=FakeEvent(), loaded=threading.Event(), closing=FakeEvent())
+        self.events = types.SimpleNamespace(resized=FakeEvent(), loaded=LoadedEvent(), closing=FakeEvent(),
+                                            before_show=FakeEvent(), shown=threading.Event())
         self.shown = self.hidden = 0
 
     def load_url(self, url):
         self.pages.append(("url", url))
-        self.events.loaded.set()
+        if not self.slow:
+            self.events.loaded.set()
 
     def load_html(self, html):
         self.pages.append(("html", html))
@@ -151,7 +173,8 @@ class FakeWindow:
 class FakeWebview:
     """Как pywebview: start() вызывает func в отдельном потоке и ждёт, пока окно закроют."""
 
-    def __init__(self, user_closes=True):
+    def __init__(self, user_closes=True, slow=False):
+        self.slow = slow
         self.windows: list[FakeWindow] = []
         self.settings = {}
         self.renderer = "qt"
@@ -162,11 +185,14 @@ class FakeWebview:
 
     def create_window(self, title, html=None, **kw):
         w = FakeWindow(title, html, **kw)
+        w.slow = self.slow
         self.windows.append(w)
         return w
 
     def start(self, func, **kw):
         self.start_kw = kw
+        self.windows[0].events.before_show.fire()
+        self.windows[0].events.shown.set()
         t = threading.Thread(target=func)
         t.start()
         t.join(30)
@@ -476,3 +502,132 @@ def test_reminder_is_shown_by_tray_when_window_is_hidden(window_env):
     desktop.run(cfg, store, brain, bus, services=FakeServices(), create_app=create_app, webview_mod=wv,
                 tray_factory=FakeTray, hotkey_factory=FakeHotkey)
     assert "⏰ Напоминание: чай" in FakeTray.made[0].notes
+
+
+# ---------- пока WebView2 запускается и если не запустился (altron/cover.py) ----------
+E_ABORT = "(0x80004004): Operation aborted (Exception from HRESULT: 0x80004004 (E_ABORT))"
+
+
+class FakeNative:
+    """Надпись и WebView2 вместо WinForms. fails — сколько первых попыток запустить WebView2 не удастся."""
+    made: list = []
+    fails = 0
+
+    def __init__(self, window):
+        self.window, self.shown, self.buttons, self.log, self.tries = window, None, {}, [], 0
+        FakeNative.made.append(self)
+
+    def show(self, text, button="", on_click=None):
+        self.shown = text
+        self.log.append(text)
+        if button:
+            self.buttons[button] = on_click
+
+    def hide(self):
+        self.shown = None
+
+    def watch(self, done):
+        self.done = done
+
+    def retry(self):
+        self.engine()
+
+    def engine(self):
+        """WebView2 закончил запускаться: удачно (и страница загрузилась) или нет."""
+        self.tries += 1
+        ok = self.tries > self.fails
+        self.done(ok, "" if ok else E_ABORT)
+        if ok:
+            self.window.events.loaded.set()
+
+
+@pytest.fixture
+def slow_start(window_env, monkeypatch):
+    """Запуск, в котором WebView2 оживает (или нет), только когда скажет тест: при нём идёт during(native, wv)."""
+    cfg, store, bus, brain = window_env
+    FakeNative.made = []
+
+    def go(during, *, fails=0, services=None, **kw):
+        monkeypatch.setattr(FakeNative, "fails", fails)
+        wv = FakeWebview(user_closes=False, slow=True)
+        errors = []
+
+        def script():
+            try:
+                wait_for(lambda: wv.windows and wv.windows[0].pages[-1][0] == "url")   # интерфейс уже попросили открыть
+                during(FakeNative.made[0], wv)
+            except Exception as e:  # noqa: BLE001 — иначе ошибка потеряется в потоке
+                errors.append(e)
+            finally:
+                FakeTray.made[0].actions["quit"]()
+        t = threading.Thread(target=script)
+        t.start()
+        code = desktop.run(cfg, store, brain, bus, services=services or FakeServices(), create_app=create_app, webview_mod=wv,
+                           tray_factory=FakeTray, hotkey_factory=FakeHotkey,
+                           cover_factory=functools.partial(cover.Cover, native=FakeNative, delay=0.05), **kw)
+        t.join(10)
+        if errors:
+            raise errors[0]
+        return code
+    return go
+
+
+def wait_for(fn, seconds=10):
+    end = time.monotonic() + seconds
+    while not fn():
+        assert time.monotonic() < end, "не дождались"
+        time.sleep(0.01)
+
+
+def test_window_is_not_empty_while_webview2_starts(slow_start):
+    def during(native, wv):
+        assert native.log == [cover.STARTING] and native.shown == cover.STARTING   # страницы ещё нет, но окно не пустое
+        native.engine()
+        assert native.shown is None                                                # страница нарисована — надписи нет
+    assert slow_start(during) == 0
+
+
+def test_webview2_gets_second_chance(slow_start):
+    def during(native, wv):
+        native.engine()
+        assert native.shown == cover.STARTING              # первая неудача: ещё не ошибка
+        wait_for(lambda: native.tries == 2 and native.shown is None)
+        assert native.buttons == {} and wv.windows[0].events.loaded.is_set()
+    assert slow_start(during, fails=1) == 0
+
+
+def test_dead_webview2_is_explained_in_window(slow_start, monkeypatch):
+    opened, services = [], FakeServices()
+    monkeypatch.setattr(cover.webbrowser, "open", opened.append)
+
+    def during(native, wv):
+        native.engine()
+        wait_for(lambda: native.buttons)
+        assert "не открылось" in native.shown and "E_ABORT" in native.shown and "altron.log" in native.shown
+        native.buttons["Открыть в браузере"]()
+        assert desktop.probe_altron(int(opened[0].split(":")[2].strip("/")))        # сам Джарвис работает
+        assert native.tries == 2 and not services.stopped
+        assert FakeTray.made[0].notes == []                # окно на виду — всё написано в нём
+    assert slow_start(during, fails=9, services=services) == 1
+
+
+def test_dead_webview2_is_reported_from_tray(slow_start):
+    def during(native, wv):
+        native.engine()
+        wait_for(lambda: FakeTray.made[0].notes)
+        assert "не запустился WebView2" in FakeTray.made[0].notes[0]
+    assert slow_start(during, fails=9, start_hidden=True) == 1
+
+
+def test_abort_after_closing_is_not_a_failure(slow_start, caplog):
+    """Окно закрыли, пока WebView2 запускался: он отвечает E_ABORT, и это не повод пробовать ещё раз."""
+    natives = []
+
+    def during(native, wv):
+        natives.append(native)
+        old = wv.windows[0].destroy
+        wv.windows[0].destroy = lambda: (native.done(False, E_ABORT), old())       # как DestroyWindow в Windows
+    assert slow_start(during) == 0
+    time.sleep(0.2)
+    assert natives[0].tries == 0 and natives[0].log == [cover.STARTING]
+    assert "следствие" in caplog.text and "не запустился" not in caplog.text

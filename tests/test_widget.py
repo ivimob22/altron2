@@ -368,6 +368,36 @@ def test_widget_lives_and_closes_with_main_window(window_env):  # noqa: F811
     assert [e["action"] for e in ui] == ["widget_talk"] and ui[0]["id"] and ui[0]["pages"] == 1
 
 
+@pytest.mark.parametrize("quit_early", [False, True])
+def test_widget_waits_for_main_window(window_env, quit_early):  # noqa: F811
+    """Холодный WebView2 запускается и 20 секунд. Второе окно в это время не создаётся: ни мешать первому, ни ждать
+    вместе с ним ему незачем. Выключили Джарвиса раньше — виджет не появляется вовсе."""
+    cfg, store, bus, brain = window_env
+    wv, extra, seen = FakeWebview(user_closes=False, slow=True), WidgetWebview(), {}
+
+    def script():
+        deadline = time.monotonic() + 10
+        while (not wv.windows or wv.windows[0].pages[-1][0] != "url") and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.5)
+        seen["while_starting"] = len(extra.windows)
+        if not quit_early:
+            wv.windows[0].events.loaded.set()
+            while not extra.windows and time.monotonic() < deadline:
+                time.sleep(0.01)
+            time.sleep(0.1)
+        seen["after"] = len(extra.windows)
+        FakeTray.made[0].actions["quit"]()
+    t = threading.Thread(target=script)
+    t.start()
+    desktop.run(cfg, store, brain, bus, services=FakeServices(), create_app=create_app, webview_mod=wv,
+                tray_factory=FakeTray, hotkey_factory=FakeHotkey, start_hidden=True,
+                widget_factory=lambda _wv, *a: Widget(extra, *a, win=FakeWin(), clear_background=lambda _w: None))
+    t.join(10)
+    assert seen == {"while_starting": 0, "after": 0 if quit_early else 1}
+    assert len(extra.windows) == seen["after"]
+
+
 def test_no_widget_outside_windows_and_in_smoke_test(window_env):  # noqa: F811
     cfg, store, bus, brain = window_env
     wv = FakeWebview()
