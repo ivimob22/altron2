@@ -4,6 +4,7 @@
  *                и гистерезисом (начало — громче порога, конец — тише 0,7 порога), короткий щелчок — не фраза.
  * createBargeIn — перебивание: пока Джарвис говорит, микрофон слушает; голос заметно громче эха
  *                собственной речи держится ≥ holdMs — значит, человек перебивает.
+ * wakeWords    — обращение по имени: «Джарвис» узнаётся и тогда, когда расслышано «джарвиз» или «жарвис».
  * isEcho       — браузерное распознавание услышало то, что Джарвис сам только что сказал.
  * guessLang    — язык текста по буквам (ru, uk, kk, en), как voice.guess_lang на сервере.
  */
@@ -94,6 +95,48 @@
     return same / h.length >= share;
   }
 
+  // Как слово звучит: буквы, которые распознавание путает в незнакомом имени, считаются одинаковыми.
+  const sound = (w) => w.replace(/дж/g, "ж").replace(/з/g, "с").replace(/[еёэыйи]/g, "и").replace(/о/g, "а")
+    .replace(/[ьъ]/g, "").replace(/(.)\1+/g, "$1");
+  function distance(a, b) {              // сколько букв надо вставить, убрать или заменить
+    let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) {
+      const next = [i];
+      for (let j = 1; j <= b.length; j++) next[j] = Math.min(next[j - 1] + 1, row[j] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      row = next;
+    }
+    return row[b.length];
+  }
+  function soundsLike(heard, name) {
+    const h = sound(heard), n = sound(name);
+    // Начало имени должно совпасть: иначе «сервис» — это «джервис». «Дж» слышится и как «д» или «ч».
+    if (h[0] !== n[0] && !(name.startsWith("дж") && /^[дч]/.test(heard))) return false;
+    return distance(h, n) <= (n.length >= 6 ? 1 : 0);   // короткое имя легко спутать с обычным словом
+  }
+  const FILLERS = new Set(["эй", "э", "ээ", "а", "ну", "так", "ок", "окей", "ok", "hey", "хей", "хэй", "слушай", "привет", "алло"]);
+  // Сколько первых слов занимает обращение («Джарвис», «Эй, Джарвис»); -1 — обращения нет.
+  // text и names — уже без знаков препинания и заглавных букв.
+  function wakeWords(text, names) {
+    const toks = text.split(" ").filter(Boolean);
+    for (let skip = 0; skip <= 2 && skip < toks.length; skip++) {
+      if (skip && !FILLERS.has(toks[skip - 1])) break;
+      const words = (n) => (skip + n <= toks.length ? toks.slice(skip, skip + n).join(" ") : "");
+      const size = (name) => name.split(" ").length;
+      const exact = names.find((name) => words(size(name)) === name);
+      if (exact) return skip + size(exact);
+      // «Джарвиса», «Джарвису» — говорят о нём, а не с ним
+      if (names.some((name) => words(size(name)).startsWith(name))) continue;
+      const like = names.find((name) => words(size(name)) && soundsLike(words(size(name)), name));
+      if (like) return skip + size(like);
+      const split = names.find((name) => {               // имя, расслышанное в два слова: «джар вис»
+        const two = words(size(name) + 1);
+        return two && sound(two.replace(/ /g, "")) === sound(name.replace(/ /g, ""));
+      });
+      if (split) return skip + size(split) + 1;
+    }
+    return -1;
+  }
+
   // Как voice.guess_lang на сервере: больше половины букв кириллица — ru (kk, uk по особым буквам), латиница — en.
   function guessLang(text) {
     const letters = String(text || "").toLowerCase().match(/\p{L}/gu) || [];
@@ -111,7 +154,7 @@
   const BCP = { ru: "ru-RU", en: "en-US", uk: "uk-UA", kk: "kk-KZ" };
   const bcp47 = (lang) => BCP[lang] || "";
 
-  const api = { rms, createVad, createBargeIn, isEcho, guessLang, bcp47, norm };
+  const api = { rms, createVad, createBargeIn, wakeWords, isEcho, guessLang, bcp47, norm };
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.VoiceLogic = api;
 })(typeof window !== "undefined" ? window : globalThis);
