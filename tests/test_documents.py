@@ -174,3 +174,97 @@ def test_chunk_text_overlaps_and_limits():
     chunks = D.chunk_text(text, size=500, overlap=80)
     assert len(chunks) > 10 and all(len(c) <= 600 for c in chunks)
     assert chunks[1][:20] in chunks[0] or chunks[0][-30:].split()[-1] in chunks[1]   # перекрытие
+
+
+# ---------- найдено при проверке проекта ----------
+def test_delete_never_takes_a_similar_document(lib):
+    """Файл уже убран (второй щелчок по «Удалить») — похожий документ в корзину не уходит."""
+    lib.create("отчёт.md", "первый")
+    lib.create("годовой отчёт.md", "второй")
+    lib.delete("отчёт.md")
+    with pytest.raises(D.DocError):
+        lib.delete("отчёт.md")
+    assert lib.resolve("годовой отчёт.md").is_file()
+
+
+def test_trash_keeps_both_files_with_one_name(lib, cfg):
+    lib.create("а/план.txt", "один")
+    lib.create("б/план.txt", "два")
+    lib.delete("а/план.txt")
+    lib.delete("б/план.txt")
+    assert len(list((cfg.data_dir / "trash").iterdir())) == 2
+
+
+def test_backups_of_other_documents_are_not_pruned(lib, cfg):
+    lib.create("май-отчёт.txt", "майский")
+    lib.edit("май-отчёт.txt", "append", text="ещё")
+    lib.create("отчёт.txt", "общий")
+    for i in range(12):
+        lib.edit("отчёт.txt", "append", text=str(i))
+    names = [p.name for p in (cfg.data_dir / "doc_backups").iterdir()]
+    assert sum(n.endswith("май-отчёт.txt") for n in names) == 1
+    assert sum(n.endswith("-отчёт.txt") and "май" not in n for n in names) == 10
+    lib.create("смета [2026].txt", "1")                            # скобки в имени — не шаблон поиска
+    for i in range(12):
+        lib.edit("смета [2026].txt", "append", text=str(i))
+    assert sum("смета" in p.name for p in (cfg.data_dir / "doc_backups").iterdir()) == 10
+
+
+def test_title_is_kept_in_text_formats(lib):
+    lib.create("заметка.md", "текст", title="Планы")
+    lib.create("заметка2.txt", "текст", title="Планы")
+    assert lib.resolve("заметка.md").read_text(encoding="utf-8").startswith("# Планы")
+    assert lib.resolve("заметка2.txt").read_text(encoding="utf-8").startswith("Планы\n")
+
+
+def test_list_filter_ignores_case_and_yo(lib):
+    lib.create("Отчёт за май.md", "x")
+    for q in ("отчёт", "ОТЧЕТ", "Отчёт"):
+        assert [d["name"] for d in lib.list_docs(q)] == ["Отчёт за май.md"], q
+
+
+def test_find_sees_more_than_500_documents(lib, cfg):
+    import os
+    cfg.workspace.mkdir(parents=True, exist_ok=True)
+    for i in range(510):
+        (cfg.workspace / f"f{i:04}.txt").write_text("x", encoding="utf-8")
+    old = cfg.workspace / "договор.txt"
+    old.write_text("старый", encoding="utf-8")
+    os.utime(old, (1_000_000_000, 1_000_000_000))
+    assert lib.find("договор").name == "договор.txt"
+
+
+def test_link_outside_workspace_does_not_break_the_list(lib, cfg, tmp_path):
+    outside = tmp_path / "secret.txt"
+    outside.write_text("чужое", encoding="utf-8")
+    lib.create("свой.txt", "x")
+    try:
+        (cfg.workspace / "link.txt").symlink_to(outside)
+    except OSError:
+        pytest.skip("ссылки недоступны")
+    assert [d["name"] for d in lib.scan()] == ["свой.txt"]
+
+
+def test_docx_replace_counts_merged_cells_once(lib):
+    import docx
+    lib.root.mkdir(parents=True, exist_ok=True)
+    doc = docx.Document()
+    t = doc.add_table(rows=1, cols=3)
+    t.cell(0, 0).merge(t.cell(0, 2)).text = "цена"
+    doc.save(str(lib.root / "т.docx"))
+    assert "1 раз" in lib.edit("т.docx", "replace", find="цена", replace="цена (новая)")
+    assert docx.Document(str(lib.root / "т.docx")).tables[0].cell(0, 0).text == "цена (новая)"
+
+
+def test_document_vectors_stay_on_this_computer(cfg, store):
+    """Модель смысла на чужом сервере: текст документов туда не уходит без разрешения из «Документов»."""
+    from altron import semantic
+    from tests.conftest import FakeHttp
+    http = FakeHttp([], routes={"/api/embed": lambda body: {"embeddings": [[1.0, 0.0]] * len(body["input"])}})
+    store.set_setting(semantic.SETTING, "bge-m3")
+    store.set_setting("ollama_url", "http://10.0.0.5:11434")
+    lib = D.DocLibrary(cfg, store, request=http)
+    lib.create("тайна.txt", "секретный проект Омега")
+    assert lib.search("проект") and not http.calls
+    store.set_setting("docs_external", "always")
+    assert lib.search("проект") and http.calls

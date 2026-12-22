@@ -388,15 +388,19 @@
     }
   }
 
+  let chatTurn = 0;
   async function openChat(id) {
     clearMessages();
     state.chatId = id;
+    const turn = ++chatTurn;   // быстро открыли другой разговор — опоздавший ответ не подмешивается
     if (!id) { localStorage.removeItem("altron.chat"); loadChats(); return; }
     try {
       const chat = await api(`/api/chats/${encodeURIComponent(id)}`);
+      if (turn !== chatTurn) return;
       localStorage.setItem("altron.chat", id);
       for (const m of chat.messages) addMessage(m.role, m.text, m);
     } catch {
+      if (turn !== chatTurn) return;
       state.chatId = null;
       localStorage.removeItem("altron.chat");
     }
@@ -415,6 +419,8 @@
     if (!text || state.busy) return;
     showView("chat");
     state.busy = true;
+    state.busyChat = state.chatId;   // «Стоп» — этому разговору, даже если открыли другой
+    const turn = chatTurn;
     state.phase = "processing";
     els.send.disabled = true;
     refreshOrb();
@@ -437,7 +443,8 @@
       if (!res.ok || !res.body) throw new Error(`сервер ответил ${res.status}`);
       await readSSE(res, (ev) => {
           if (ev.type === "chat") {
-            if (state.chatId !== ev.id) { state.chatId = ev.id; localStorage.setItem("altron.chat", ev.id); }
+            state.busyChat = ev.id;
+            if (turn === chatTurn && state.chatId !== ev.id) { state.chatId = ev.id; localStorage.setItem("altron.chat", ev.id); }
             state.phase = "thinking"; refreshOrb();
           } else if (ev.type === "text") {
             if (state.phase !== "thinking") { state.phase = "thinking"; refreshOrb(); }
@@ -481,6 +488,8 @@
       if (speaker) speaker.end();
       state.busy = false;
       els.send.disabled = false;
+      // Уходили в другой разговор и вернулись, пока Джарвис отвечал: показать готовый ответ.
+      if (turn !== chatTurn && state.busyChat && state.chatId === state.busyChat) openChat(state.chatId);
       if (viaVoice) {
         // Можно продолжить без имени — но только когда Джарвис договорит.
         if (state.speaking || piperBusy() ||
@@ -490,7 +499,7 @@
       }
       refreshOrb();
       loadChats();
-      emit("answered", { chatId: state.chatId, text: full });
+      emit("answered", { chatId: state.busyChat, text: full });
       if (state.queuedVoice) { const q = state.queuedVoice; state.queuedVoice = ""; setTimeout(() => send(q, true), 30); }
     }
   }
@@ -1170,7 +1179,7 @@
     const tile = (el, on, text) => { el.textContent = text; el.closest(".vs-tile").dataset.on = on ? "1" : "0"; };
     const micOn = state.micOn || recording;
     tile(mic, micOn, micOn ? (local.talking || recording ? "слышит голос" : "включён · " + MODE_TEXT[voiceMode()]) : "выключен");
-    const sttName = usesLocalStt() ? "Whisper на этом ПК" : SR ? "распознавание браузера" : "недоступно";
+    const sttName = usesLocalStt() ? `${state.engines.stt_engine === "sherpa" ? "sherpa-onnx" : "Whisper"} на этом ПК` : SR ? "распознавание браузера" : "недоступно";
     tile(stt, !!state.transcribing, state.transcribing ? "распознаю…" : sttName);
     const ttsName = !state.speakOn ? "выключена" : state.engines.tts_engine === "piper" && state.engines.piper_voice ? "Piper" : "голос системы";
     tile(tts, !!state.speaking, state.speaking ? "говорю · " + ttsName : ttsName);
@@ -1437,6 +1446,9 @@
       for (const [v, text, disabled] of options) { const o = new Option(text, v); o.disabled = !!disabled; el.add(o); }
       el.value = value; return el;
     };
+    const range = (name, min, max, step, value) => {
+      const el = document.createElement("input"); el.type = "range"; el.min = min; el.max = max; el.step = step; el.value = value; el.dataset.name = name; return el;
+    };
     const note = (text, cls = "muted small") => { const p = document.createElement("p"); p.className = cls; p.textContent = text; box.append(p); return p; };
 
     const h = document.createElement("h3"); h.textContent = "Как слушать"; box.append(h);
@@ -1521,9 +1533,6 @@
       note("Голосов мало? В Windows: Параметры → Время и язык → Речь → «Добавить голоса» → русский. " +
            "Живее всего звучат голоса Piper на этом компьютере (выберите «Озвучка: Piper»).");
     }
-    const range = (name, min, max, step, value) => {
-      const el = document.createElement("input"); el.type = "range"; el.min = min; el.max = max; el.step = step; el.value = value; el.dataset.name = name; return el;
-    };
     row("Скорость речи", range("rate", 0.5, 2, 0.05, s.rate), `${s.rate}×`);
     row("Высота голоса", range("pitch", 0.5, 1.5, 0.05, s.pitch ?? 1),
         `${s.pitch ?? 1}× — меньше 1 ниже и глуше, больше 1 выше`);
@@ -2301,8 +2310,8 @@
   async function stopAnswer() {
     stopSpeaking();
     state.pendingFollow = false;
-    if (state.busy && state.chatId) {
-      try { await postJSON("/api/chat/stop", { chat_id: state.chatId }); } catch (e) { toast("Не получилось остановить: " + e.message); }
+    if (state.busy && state.busyChat) {
+      try { await postJSON("/api/chat/stop", { chat_id: state.busyChat }); } catch (e) { toast("Не получилось остановить: " + e.message); }
     }
   }
 
@@ -2409,7 +2418,15 @@
     document.body.dataset.ready = "1";  // проверка запуска Jarvis.exe ждёт эту отметку
   }
 
-  els.composer.addEventListener("submit", (e) => { e.preventDefault(); const t = els.input.value; els.input.value = ""; autosize(); send(t); });
+  function waitAnswer() {
+    if (state.busy) toast("Джарвис ещё отвечает. Дождитесь ответа или нажмите «Стоп».");
+    return state.busy;
+  }
+  els.composer.addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (waitAnswer()) return;   // набранное остаётся в поле
+    const t = els.input.value; els.input.value = ""; autosize(); send(t);
+  });
   els.input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); els.composer.requestSubmit(); } });
   const autosize = () => { els.input.style.height = "auto"; els.input.style.height = Math.min(els.input.scrollHeight, 200) + "px"; };
   els.input.addEventListener("input", autosize);
@@ -2474,14 +2491,14 @@
       toast({ fast: "Claude отвечает быстро.", normal: "Claude отвечает как обычно.", smart: "Claude думает вдумчивее." }[r.speed]);
     } catch (e) { toast("Не получилось: " + e.message); }
   });
-  for (const h of document.querySelectorAll(".hint")) h.addEventListener("click", () => send(h.textContent));
+  for (const h of document.querySelectorAll(".hint")) h.addEventListener("click", () => { if (!waitAnswer()) send(h.textContent); });
 
   // ---------- для разделов из features.js ----------
   // Главная панель, документы, память и зрение живут в features.js и пользуются этим же окном:
   // запросами к серверу, отправкой в разговор, голосом, ядром, панелями и подтверждениями.
   window.Jarvis = {
     api, postJSON, toast, esc, markdown, fmtTime, GB, meter, fillList,
-    send, say, stopSpeaking, pushToTalk, setMic, stopAnswer,
+    send, waitAnswer, say, stopSpeaking, pushToTalk, setMic, stopAnswer,
     openChat, loadChats, showView, showDialog, openSection, watchDialog, markSection,
     sections: SECTIONS, confirmKinds, on, emit, state, core, els, ask, askText, modal, icon, copyText, setTask,
     liveMeter, sparkSvg, pushHist, applyPerf,

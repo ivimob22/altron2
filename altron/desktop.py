@@ -408,6 +408,15 @@ def run(cfg: Any, store: Any, brain: Any, bus: Any, *, services: Any, create_app
         if not tray.start():
             tray = None
 
+    def on_reminder(ev: dict) -> None:
+        """Окно в трее, за другими окнами или ещё грузится: напоминание — уведомлением Windows, иначе его не увидеть."""
+        if ev.get("type") == "reminder" and tray is not None and (
+                not state["visible"] or not bus.listeners or _is_foreground(holder.get("window")) is False):
+            tray.notify(str(ev.get("message") or ev.get("text") or ""))
+
+    if tray is not None:
+        bus.on(on_reminder)
+
     def toggle() -> None:
         if not state["visible"]:
             show()

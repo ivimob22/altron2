@@ -629,7 +629,8 @@ class DocLibrary:
                 if f.startswith((".", "~$")):     # ~$… — временные файлы открытого Word/Excel
                     continue
                 p = Path(dirpath) / f
-                if p.suffix.lower() in FORMATS:
+                # ссылка наружу: содержимое не в рабочей папке, работать с ним нельзя
+                if p.suffix.lower() in FORMATS and p.resolve().is_relative_to(self.root):
                     yield p
                     n += 1
                     if n >= MAX_DOCS:
@@ -659,7 +660,7 @@ class DocLibrary:
                 for rel, d in known.items():
                     if rel not in seen:
                         self._forget(con, d["id"])
-            return self.list_docs()
+            return self.list_docs(limit=MAX_DOCS)
 
     def _forget(self, con: Any, doc_id: int) -> None:
         con.execute("DELETE FROM vectors WHERE kind = 'chunk' AND ref IN (SELECT id FROM doc_chunks WHERE doc_id = ?)",
@@ -673,13 +674,13 @@ class DocLibrary:
         if ext:
             where.append("ext = ?")
             args.append(ext if ext.startswith(".") else "." + ext)
-        if query.strip():
-            where.append("(lower(path) LIKE ?)")
-            args.append(f"%{query.strip().lower()}%")
         if where:
             sql += " WHERE " + " AND ".join(where)
-        sql += " ORDER BY mtime DESC LIMIT ?"
-        docs = self.store.rows(sql, (*args, limit))
+        docs = self.store.rows(sql + " ORDER BY mtime DESC", tuple(args))
+        key = query.strip().lower().replace("ё", "е")
+        if key:  # не в SQL: lower() и LIKE в SQLite не знают кириллицы
+            docs = [d for d in docs if key in d["path"].lower().replace("ё", "е")]
+        docs = docs[:limit]
         for d in docs:
             d["format"] = FORMATS.get(d["ext"], d["ext"])
             d["outline"] = _json_list(d["outline"])
@@ -894,11 +895,11 @@ class DocLibrary:
         if target.exists() and not overwrite:
             raise DocError(f"файл {self.rel(target)} уже есть — выберите другое имя или разрешите перезапись")
         if target.exists():
-            self._backup(target)
+            self.backup(target)
         if len(content) > 2_000_000:
             raise DocError("слишком большой текст (больше 2 млн символов)")
         target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_name(f".{target.name}.tmp")
+        tmp = target.with_name(f".tmp-{target.name}")  # с тем же расширением: по нему выбирается вид заголовка
         try:
             WRITERS[target.suffix.lower()](tmp, content, title)
             os.replace(tmp, target)
@@ -915,7 +916,8 @@ class DocLibrary:
         self.log(self.rel(target), "create" if not overwrite else "rewrite", f"{len(content)} символов", source)
         return doc
 
-    def _backup(self, path: Path) -> Path:
+    def backup(self, path: Path) -> Path:
+        """Копия файла в data/doc_backups; хранятся 10 последних копий каждого имени."""
         folder = self.cfg.data_dir / "doc_backups"
         folder.mkdir(parents=True, exist_ok=True)
         dest = folder / f"{now_local():%Y%m%d-%H%M%S}-{path.name}"
@@ -924,7 +926,10 @@ class DocLibrary:
             n += 1
             dest = folder / f"{now_local():%Y%m%d-%H%M%S}-{n}-{path.name}"
         shutil.copy2(path, dest)
-        backups = sorted(folder.glob(f"*-{path.name}"), key=lambda p: p.stat().st_mtime)
+        mine = re.compile(r"\d{8}-\d{6}-(?:\d+-)?" + re.escape(path.name))  # «май-отчёт» — не копия «отчёт»
+        # mtime копии — от самого файла, поэтому порядок — по времени в имени
+        backups = sorted((p for p in folder.iterdir() if mine.fullmatch(p.name)),
+                         key=lambda p: (p.name[:15], p.stat().st_ctime_ns, len(p.name), p.name))
         for extra in backups[:-10]:
             extra.unlink(missing_ok=True)
         return dest
@@ -942,7 +947,7 @@ class DocLibrary:
                            "(create_document) или сохранить правку в DOCX")
         if action == "set_cells" and ext != ".xlsx":
             raise DocError("set_cells — только для таблиц Excel (.xlsx)")
-        backup = self._backup(path)
+        backup = self.backup(path)
         try:
             if ext in (".txt", ".md", ".markdown", ".csv"):
                 detail = self._edit_text(path, action, text, find, replace)
@@ -993,9 +998,9 @@ class DocLibrary:
         count = 0
         paras = list(doc.paragraphs)
         for t in doc.tables:
-            for row in t.rows:
-                for c in row.cells:
-                    paras += c.paragraphs
+            cells = {c._tc: c for row in t.rows for c in row.cells}  # объединённая ячейка встречается несколько раз
+            for c in cells.values():
+                paras += c.paragraphs
         for p in paras:
             if find not in p.text:
                 continue
@@ -1070,12 +1075,19 @@ class DocLibrary:
         return detail
 
     def delete(self, name: str, source: str = "web") -> str:
-        """Убрать документ в корзину Джарвиса (data/trash) — не стирается насовсем."""
-        path = self.find(name)
+        """Убрать документ в корзину Джарвиса (data/trash) — не стирается насовсем.
+        Только по точному пути: похожее имя (find) здесь опасно — в корзину ушёл бы чужой документ."""
+        path = self.resolve(name)
+        if not path.is_file():
+            raise DocError(f"нет такого документа в рабочей папке: {name}")
         rel = self.rel(path)
         trash = self.cfg.data_dir / "trash"
         trash.mkdir(parents=True, exist_ok=True)
         dest = trash / f"{now_local():%Y%m%d-%H%M%S}-{path.name}"
+        n = 1
+        while dest.exists():
+            n += 1
+            dest = trash / f"{now_local():%Y%m%d-%H%M%S}-{n}-{path.name}"
         try:
             shutil.move(str(path), str(dest))
         except PermissionError:

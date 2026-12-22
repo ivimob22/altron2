@@ -287,3 +287,23 @@ def test_voice_logic_in_window():
     script = Path(__file__).parent / "web" / "voice_logic_check.js"
     r = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_fixes_work_for_words_with_e_and_yo():
+    assert voice.apply_fixes("открой джемини", voice.DEFAULT_FIXES) == "открой Gemini"
+    for heard in ("телеграм", "Телеграм"):
+        assert voice.apply_fixes(f"открой {heard}", "телеграм = Telegram") == "открой Telegram"
+    assert voice.apply_fixes("елка и ёлка", "ёлка = Tree") == "Tree и Tree"
+
+
+def test_truncated_piper_download_is_not_kept(cfg, store):
+    import io
+
+    class Short(io.BytesIO):
+        headers = {"Content-Length": "1000"}
+
+    v = voice.Voice(cfg, store)
+    with pytest.raises(voice.VoiceError):
+        v.download_piper("ru_RU-irina-medium", opener=lambda url, timeout: Short(b"x" * 10))
+    assert not voice.piper_voices(cfg.data_dir)
+    assert not [p for p in (cfg.data_dir / "voice" / "piper").iterdir()]

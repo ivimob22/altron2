@@ -174,6 +174,10 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
                 return JSONResponse({"error": "нужен токен доступа"}, status_code=401)
             set_cookie = request.query_params.get("token") is not None
         response = await call_next(request)
+        # Чужая страница не должна вложить Джарвиса в себя и подставить щелчок по «Разрешить».
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
+        response.headers["X-Content-Type-Options"] = "nosniff"
         if set_cookie:
             response.set_cookie(TOKEN_COOKIE, cfg.token, httponly=True, samesite="strict", max_age=3600 * 24 * 365)
         return response

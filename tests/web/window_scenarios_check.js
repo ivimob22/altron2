@@ -407,7 +407,40 @@ async function main() {
     await page.evaluate(() => fetch("/api/dashboard/reset", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }));
   }
 
-  // ---------- 10. Без лишнего ----------
+  // ---------- 10. Пока Джарвис отвечает: набранное не пропадает, «Стоп» работает и из другого разговора ----------
+  {
+    await page.click('[data-section="chat"]');
+    await page.click("#newChat");
+    await page.fill("#input", "Расскажи долго");
+    await page.click("#send");
+    await page.waitForFunction(() => /длинный ответ/.test(document.querySelector("#messages").textContent), null, { timeout: 10000 });
+    await page.fill("#input", "следующий вопрос");
+    await page.press("#input", "Enter");
+    check("Пока идёт ответ, набранный текст остаётся в поле", (await page.inputValue("#input")) === "следующий вопрос");
+    const first = await page.evaluate(() => localStorage.getItem("altron.chat"));
+    await page.click("#newChat");
+    const stopped = page.waitForRequest((r) => r.url().endsWith("/api/chat/stop"), { timeout: 3000 }).then((r) => r.postDataJSON().chat_id, () => "");
+    await page.evaluate(() => window.Jarvis.stopAnswer());
+    check("«Стоп» из нового разговора останавливает тот, где идёт ответ", !!first && (await stopped) === first);
+    await page.waitForFunction(() => !document.querySelector("#send").disabled, null, { timeout: 20000 }).catch(() => {});
+    await page.fill("#input", "");
+  }
+
+  // ---------- 11. Раздел «Голос» открывается целиком в каждом режиме ----------
+  for (const mode of ["dialog", "wake"]) {
+    const v = await page.evaluate(async (m) => {
+      await window.Jarvis.postJSON("/api/voice/settings", { mode: m });
+      document.querySelector('[data-section="voice"]').click();
+      await new Promise((r) => setTimeout(r, 700));
+      const has = (n) => !!document.querySelector(`#voiceBox [data-name="${n}"]`);
+      const out = { fixes: has("fixes"), volume: has("volume"), idle: has("dialog_idle_s") };
+      document.querySelectorAll("dialog[open]").forEach((d) => d.close());
+      return out;
+    }, mode);
+    check(`Раздел «Голос», режим ${mode}: все настройки на месте`, v.fixes && v.volume && v.idle === (mode === "dialog"), JSON.stringify(v));
+  }
+
+  // ---------- 12. Без лишнего ----------
   {
     const cnt = await page.evaluate(() => ({ s: window.PlasmaCore.stats(), canvases: document.querySelectorAll("canvas").length }));
     check("Нет ошибок в консоли", errors.length === 0, errors.slice(0, 3).join(" | "));

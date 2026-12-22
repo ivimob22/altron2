@@ -1,9 +1,12 @@
 """Простая шина событий: напоминания и уведомления расходятся по открытым окнам и в Telegram."""
 from __future__ import annotations
 
+import logging
 import queue
 import threading
 from typing import Any, Callable
+
+log = logging.getLogger("altron")
 
 
 class EventBus:
@@ -45,6 +48,12 @@ class EventBus:
         with self._lock:
             return len(self._queues)
 
+    @property
+    def receivers(self) -> int:
+        """Сколько получателей у событий: открытые окна и обработчики (трей, Telegram, терминал)."""
+        with self._lock:
+            return len(self._queues) + len(self._handlers)
+
     def publish(self, event: dict) -> None:
         with self._lock:
             queues, handlers = list(self._queues), list(self._handlers)
@@ -57,4 +66,4 @@ class EventBus:
             try:
                 h(event)
             except Exception:  # noqa: BLE001 — сбой одного получателя не мешает остальным
-                pass
+                log.exception("обработчик события %s", event.get("type"))

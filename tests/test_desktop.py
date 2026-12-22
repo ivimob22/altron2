@@ -463,3 +463,16 @@ def test_hidden_start_needs_working_tray(window_env):
     desktop.run(cfg, store, brain, bus.__class__(), services=FakeServices(), create_app=create_app, webview_mod=wv,
                 start_hidden=True, tray_factory=lambda t, a: FakeTray(t, a, works=False), hotkey_factory=FakeHotkey)
     assert wv.windows[0].kw["hidden"] is False          # трея нет — окно не прячем, иначе его не найти
+
+
+def test_reminder_is_shown_by_tray_when_window_is_hidden(window_env):
+    cfg, store, bus, brain = window_env
+    wv = FakeWebview()
+
+    def after_hide():
+        bus.publish({"type": "reminder", "text": "чай", "message": "⏰ Напоминание: чай"})
+        FakeTray.made[0].actions["quit"]()
+    wv.after_hide = after_hide
+    desktop.run(cfg, store, brain, bus, services=FakeServices(), create_app=create_app, webview_mod=wv,
+                tray_factory=FakeTray, hotkey_factory=FakeHotkey)
+    assert "⏰ Напоминание: чай" in FakeTray.made[0].notes

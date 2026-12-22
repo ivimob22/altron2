@@ -453,3 +453,118 @@ def test_new_tool_schemas_work_for_gemini():
         g = gemini_schema(BY_NAME[name].schema)
         assert g["type"] == "OBJECT" and "additionalProperties" not in g
         assert "oneOf" not in str(g) and "$ref" not in str(g)
+
+
+# ---------- найдено при проверке проекта ----------
+@pytest.mark.parametrize("name", ["x.bat", "x.CMD", "x.vbs", "x.ps1", "x.js", "x.lnk", "x.exe", "x.py", "x.hta", "x.url",
+                                  "x.docm", "x.bat.", "x.bat "])
+def test_open_file_never_runs_programs(cfg, store, name):
+    """Модель может записать файл и открыть его: запуск программ и сценариев так обходил бы список программ."""
+    opened = []
+    c = ctx(cfg, store, open_path=opened.append)
+    cfg.workspace.mkdir(parents=True, exist_ok=True)
+    (cfg.workspace / name).write_text("calc", encoding="utf-8")
+    out, err = run_tool(c, "open_file", {"path": name})
+    assert err and not opened
+
+
+def test_read_file_asks_before_sending_document_to_external_brain(cfg, store):
+    c = ctx(cfg, store)
+    run_tool(c, "write_file", {"path": "дневник.txt", "content": "личное"})
+    c.brain = "gemini"
+    out, err = run_tool(c, "read_file", {"path": "дневник.txt"})
+    assert err and "личное" not in out
+    asked = []
+    c.request = lambda kind, text, payload: (asked.append(kind) or True, "", {})
+    assert run_tool(c, "read_file", {"path": "дневник.txt"}) == ("личное", False) and asked == ["docs"]
+
+
+def test_read_file_understands_windows_encoding(cfg, store):
+    cfg.workspace.mkdir(parents=True, exist_ok=True)
+    (cfg.workspace / "старый.txt").write_bytes("Привет, мир! Это старый файл.".encode("cp1251"))
+    assert "Привет, мир" in run_tool(ctx(cfg, store), "read_file", {"path": "старый.txt"})[0]
+
+
+def test_write_file_overwrites_document_only_with_permission_and_copy(cfg, store):
+    c = ctx(cfg, store)
+    run_tool(c, "write_file", {"path": "план.md", "content": "важное"})
+    out, err = run_tool(c, "write_file", {"path": "план.md", "content": "пусто"})
+    assert err and (cfg.workspace / "план.md").read_text(encoding="utf-8") == "важное"
+    c.confirm = lambda text: (True, "")
+    assert not run_tool(c, "write_file", {"path": "план.md", "content": "новое"})[1]
+    copies = list((cfg.data_dir / "doc_backups").iterdir())
+    assert [p.read_text(encoding="utf-8") for p in copies] == ["важное"]
+
+
+def test_append_keeps_old_windows_text_readable(cfg, store):
+    cfg.workspace.mkdir(parents=True, exist_ok=True)
+    f = cfg.workspace / "старый.txt"
+    f.write_bytes("Список покупок: молоко\n".encode("cp1251"))
+    assert not run_tool(ctx(cfg, store), "write_file", {"path": "старый.txt", "content": "хлеб", "append": True})[1]
+    assert f.read_text(encoding="utf-8") == "Список покупок: молоко\nхлеб"
+
+
+def test_search_language_is_a_code(cfg, store, monkeypatch):
+    from altron import websearch
+    seen = []
+    monkeypatch.setattr(websearch, "search", lambda cfg, q, count, lang: seen.append(lang) or ("brave", []))
+    for value in ("русский", "English", "казахский", ""):
+        store.update_profile(language=value)
+        run_tool(ctx(cfg, store), "internet_search", {"query": "погода"})
+    assert seen == ["ru", "en", "", "ru"]
+
+
+def test_unknown_search_language_is_not_sent(cfg):
+    from altron import websearch
+    from altron.config import save_provider_key
+    save_provider_key(cfg, "brave", "BSA-test-key-1234567890")
+    urls = []
+    websearch.search(cfg, "погода", lang="", http=lambda m, url, *a, **k: urls.append(url) or {})
+    assert "search_lang" not in urls[0]
+
+
+def test_confirmation_ends_when_answer_is_stopped():
+    import threading
+    import time
+    bus = EventBus()
+    q = bus.subscribe()
+    stop = threading.Event()
+    threading.Timer(0.3, stop.set).start()
+    started = time.monotonic()
+    ok, why, _ = Confirmations(bus).request("confirm", "Закрыть?", timeout=20, stopped=stop.is_set)
+    assert not ok and "остановил" in why and time.monotonic() - started < 5
+    assert q.get_nowait()["type"] == "confirm" and q.get_nowait()["type"] == "confirm_done"
+
+
+def test_overdue_reminder_waits_for_someone_to_see_it(store):
+    store.add_reminder("таблетки", now_local() - dt.timedelta(minutes=1))
+    bus = EventBus()
+    loop = ReminderLoop(store, bus, interval=0.05)
+    assert loop.tick() == [] and store.list_reminders()     # окна ещё нет — напоминание не пропало
+    q = bus.subscribe()
+    loop.start()
+    assert q.get(timeout=5)["text"] == "таблетки"
+    loop.stop()
+    loop.join(5)                                             # поток останавливается и его можно дождаться
+    assert not loop.is_alive()
+
+
+def test_telegram_bot_survives_broken_answers(cfg, store):
+    from http.client import IncompleteRead
+    from altron.telegram_bot import TelegramBot
+    bot = TelegramBot(cfg, store, None, EventBus())
+    replies = [IncompleteRead(b""), ValueError("не JSON"), [{"update_id": 1}]]
+
+    def call(method, **kw):
+        if not replies:
+            bot.stop()
+            return []
+        r = replies.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+    bot.call = call
+    bot.RETRY = 0.01
+    bot.start()
+    bot.join(5)
+    assert not bot.is_alive() and not replies
