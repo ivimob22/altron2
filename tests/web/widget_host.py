@@ -110,7 +110,9 @@ def main() -> None:
         (Path(tmp) / "config").mkdir()
         (Path(tmp) / "config" / "config.yaml").write_text(
             f"brain: ollama\nollama_url: http://127.0.0.1:{ollama.server_port}\nollama_model: 'fake:1b'\n"
-            f"server: {{host: 127.0.0.1, port: {port}}}\n", encoding="utf-8")
+            f"server: {{host: 127.0.0.1, port: {port}}}\n"
+            # здесь проверяется ход большой модели: JARVIS MiniBrain выполнила бы «запомни…» быстрее, чем видно
+            "minibrain: {mode: ollama}\n", encoding="utf-8")
         cfg = config.load(tmp)
         store, bus, win, webview = Store(cfg.db_path), EventBus(), Win(), Webview()
         brain = Brain(cfg, store, bus)

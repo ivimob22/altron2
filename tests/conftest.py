@@ -9,7 +9,7 @@ import pytest
 from anthropic import DefaultHttpxClient
 
 from altron import config as config_mod
-from altron import monitor
+from altron import monitor, providers
 from altron.brain import Brain
 from altron.events import EventBus
 from altron.storage import Store
@@ -33,6 +33,12 @@ def fresh_metrics(monkeypatch):
     """Журнал скорости и снимок компьютера общие на процесс — каждому тесту свои."""
     monkeypatch.setattr(monitor, "METRICS", monitor.Metrics())
     monkeypatch.setattr(monitor, "_snap", (0.0, {}))
+
+
+@pytest.fixture(autouse=True)
+def no_waiting(monkeypatch):
+    """Повторы после сбоев — без настоящих пауз."""
+    monkeypatch.setattr(providers, "RETRY_DELAYS", (0.0, 0.0))
 
 
 class FakeHttp:
@@ -85,8 +91,30 @@ class FakeStream:
 def cfg(tmp_path: Path):
     (tmp_path / "config").mkdir()
     (tmp_path / "config" / "config.yaml").write_text(
-        f"workspace: {tmp_path / 'files'}\nallow_open_url: true\n", encoding="utf-8")
+        f"workspace: {tmp_path / 'files'}\nallow_open_url: true\n"
+        # выбор модели по просьбе и фоновый пересказ проверяются отдельно (tests/test_brain2.py)
+        "speed: normal\nollama_mode: fast\nauto_summary: false\n", encoding="utf-8")
     return config_mod.load(tmp_path)
+
+
+@pytest.fixture
+def without_minibrain(cfg):
+    """Проверяем саму большую модель: известные команды не должен перехватывать JARVIS MiniBrain."""
+    cfg.data["minibrain"] = {**cfg.data["minibrain"], "mode": "off"}
+
+
+@pytest.fixture
+def opened_urls(monkeypatch):
+    """Сайты, которые Джарвис «открыл» в этом тесте: настоящий браузер не запускается."""
+    urls: list[str] = []
+    real = Brain._tool_context
+
+    def patched(self, *a):
+        ctx = real(self, *a)
+        ctx.open_browser = urls.append
+        return ctx
+    monkeypatch.setattr(Brain, "_tool_context", patched)
+    return urls
 
 
 @pytest.fixture

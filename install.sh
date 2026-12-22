@@ -2,14 +2,17 @@
 # Установка Джарвиса на macOS или Linux.
 #   ./install.sh              — пакеты и настройки
 #   ./install.sh --autostart  — ещё и запуск при входе в систему
+#   ./install.sh --training   — ещё и PyTorch, чтобы обучать JARVIS MiniBrain (сотни мегабайт и больше)
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT="$(pwd)"
 
 AUTOSTART=0
+TRAINING=0
 for arg in "$@"; do
   case "$arg" in
     --autostart) AUTOSTART=1 ;;
+    --training) TRAINING=1 ;;
     *) echo "Неизвестный параметр: $arg"; exit 2 ;;
   esac
 done
@@ -38,6 +41,10 @@ venv/bin/python -m pip install --quiet -r requirements.txt
 # Голос без браузера: только движок (≈20 МБ). Модель скачивается потом, кнопкой в окне и с согласия.
 venv/bin/python -m pip install --quiet "sherpa-onnx>=1.10" ||
   echo "→ Распознавание речи на этом компьютере не поставилось — голос будет работать через браузер"
+if [ "$TRAINING" = 1 ]; then
+  echo "→ Ставлю PyTorch для обучения JARVIS MiniBrain"
+  venv/bin/python -m pip install --quiet -r requirements-training.txt
+fi
 
 mkdir -p config
 if [ ! -f config/config.yaml ]; then

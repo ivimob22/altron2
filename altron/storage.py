@@ -72,7 +72,7 @@ CREATE TRIGGER IF NOT EXISTS doc_chunks_ad AFTER DELETE ON doc_chunks BEGIN
 
 # Версия схемы (PRAGMA user_version). Миграции только добавляют: ничего из памяти, разговоров,
 # ключей и настроек не удаляется. Перед миграцией базы с данными делается копия в data/backups.
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 MIGRATIONS: dict[int, list[str]] = {
     # 1: важные факты (всегда в контексте) и время правки
     1: ["ALTER TABLE facts ADD COLUMN important INTEGER NOT NULL DEFAULT 0",
@@ -114,6 +114,8 @@ MIGRATIONS: dict[int, list[str]] = {
             answer TEXT NOT NULL DEFAULT '', brain TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
             width INTEGER NOT NULL DEFAULT 0, height INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT '',
             saved_path TEXT NOT NULL DEFAULT '', chat_id TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '')"""],
+    # 4: Джарвис 2.5 — сколько первых сообщений разговора уже пересказано в summary
+    4: ["ALTER TABLE chats ADD COLUMN summary_upto INTEGER NOT NULL DEFAULT 0"],
 }
 KEEP_BACKUPS = 5
 
@@ -459,8 +461,10 @@ class Store:
         return chat
 
     def save_chat(self, chat_id: str, *, api_messages: list | None = None, display: list | None = None,
-                  title: str | None = None, summary: str | None = None) -> None:
-        sets, vals = ["updated = ?"], [_iso()]
+                  title: str | None = None, summary: str | None = None, summary_upto: int | None = None) -> None:
+        """summary_upto — сколько первых сообщений display пересказано в summary: пишутся вместе, одной записью."""
+        sets: list[str] = []
+        vals: list[Any] = []
         if api_messages is not None:
             sets.append("api_messages = ?")
             vals.append(json.dumps(api_messages, ensure_ascii=False))
@@ -473,6 +477,12 @@ class Store:
         if summary is not None:
             sets.append("summary = ?")
             vals.append(summary)
+        if summary_upto is not None:
+            sets.append("summary_upto = ?")
+            vals.append(int(summary_upto))
+        if summary is None or len(sets) > 2:  # пересказ в фоне — не новое сообщение: порядок разговоров не меняет
+            sets.append("updated = ?")
+            vals.append(_iso())
         with self._tx() as con:
             con.execute(f"UPDATE chats SET {', '.join(sets)} WHERE id = ?", (*vals, chat_id))
 
@@ -519,6 +529,45 @@ class Store:
                         "score": hits})
         out.sort(key=lambda c: -c["score"])  # при равенстве — как были: свежие сверху
         return out[:limit]
+
+    def search_messages(self, query: str, limit: int = 6, *, skip_local: bool = False,
+                        skip_last_of: str = "") -> tuple[list[dict], int]:
+        """Сообщения из всех разговоров, где больше всего слов запроса: (найденные, сколько скрыто).
+        skip_local — не отдавать сказанное своей моделью в Ollama или JARVIS MiniBrain и вопросы к ним (только посчитать);
+        skip_last_of — разговор, последнее сообщение которого — сам этот вопрос."""
+        want = [t.replace("ё", "е") for t in search_terms(query) or query.lower().split()]
+        if not want:
+            return [], 0
+        with self._lock:
+            rows = self._con.execute("SELECT id, title, updated, display FROM chats ORDER BY updated DESC LIMIT 2000"
+                                     ).fetchall()
+        hits: list[dict] = []
+        hidden = 0
+        for r in rows:
+            try:
+                display = [m for m in json.loads(r["display"]) if isinstance(m, dict)]
+            except ValueError:
+                continue
+            last = len(display) - 1 if r["id"] == skip_last_of else len(display)
+            for i, m in enumerate(display[:last]):
+                text = str(m.get("text") or "")
+                low = text.lower().replace("ё", "е")
+                score = sum(1 for w in want if w in low)
+                if not score:
+                    continue
+                reply = m if m.get("role") != "user" else next((n for n in display[i + 1:i + 2]), {})
+                if skip_local and reply.get("brain") in ("ollama", "minibrain"):
+                    hidden += 1
+                    continue
+                pos = min(low.find(w) for w in want if w in low)
+                start = max(0, pos - 120)
+                snippet = " ".join(text[start:pos + 320].split())
+                hits.append({"chat_id": r["id"], "title": r["title"], "ts": str(m.get("ts") or r["updated"]),
+                             "role": m.get("role"), "score": score,
+                             "text": ("…" if start else "") + snippet + ("…" if pos + 320 < len(text) else "")})
+        hits.sort(key=lambda h: h["ts"], reverse=True)
+        hits.sort(key=lambda h: -h["score"])  # больше слов запроса — выше; поровну — свежие выше
+        return hits[:limit], hidden
 
     def delete_chat(self, chat_id: str) -> bool:
         with self._tx() as con:

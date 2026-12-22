@@ -92,13 +92,16 @@ DEFAULTS: dict[str, Any] = {
     "model": "claude-opus-5-5",
     # Глубина размышлений: low | medium | high | xhigh | max. medium — быстрые ответы для голоса и чата.
     "effort": "medium",
-    # Скорость ответа Claude: fast — лёгкая модель fast_model почти без раздумий (лучше всего для голоса),
-    # normal — model и effort отсюда, smart — model с глубокими раздумьями. Выбор в окне настроек важнее.
-    "speed": "normal",
+    # Скорость ответа Claude: auto — по просьбе (простое — fast, трудное — smart, остальное — normal),
+    # fast — лёгкая модель fast_model почти без раздумий, normal — model и effort отсюда,
+    # smart — model с глубокими раздумьями. Выбор в окне настроек важнее.
+    "speed": "auto",
     "fast_model": "claude-haiku-5-5",
     "max_tokens": 64000,
     # Резервная модель на стороне Anthropic, если основная откажется отвечать.
     "fallbacks": True,
+    # Длинный разговор: его начало пересказывается в фоне тем же мозгом, который отвечал, чтобы не забываться.
+    "auto_summary": True,
     # Поиск и чтение страниц в интернете (инструменты Anthropic, оплачиваются отдельно).
     "web_search": True,
     # Какой «мозг» отвечает: auto (первый, у которого есть ключ, по порядку brain_order) | claude | gemini | grok
@@ -113,7 +116,7 @@ DEFAULTS: dict[str, Any] = {
     "ollama_url": "http://127.0.0.1:11434",
     "ollama_model": "",
     "ollama_smart_model": "",         # необязательная модель побольше для SMART, например qwen3.5:9b-q4_K_M
-    "ollama_mode": "fast",            # fast — без размышлений, быстро; smart — с размышлениями
+    "ollama_mode": "auto",            # auto — думает над трудным; fast — без размышлений; smart — думает всегда
     "ollama_num_ctx": 8192,           # сколько токенов модель держит в голове: больше — помнит дольше, но ест память
     "ollama_num_predict": 400,        # предел длины ответа в FAST (в токенах; -1 — без предела)
     "ollama_num_predict_smart": 2048,  # в SMART размышления тоже считаются в этот предел
@@ -122,6 +125,16 @@ DEFAULTS: dict[str, Any] = {
     "ollama_keep_alive": "10m",       # сколько держать модель в памяти после ответа (-1 — всегда)
     "ollama_warmup": True,            # загрузить модель в память при запуске, чтобы первый ответ был быстрым
     "ollama_unload_on_exit": True,    # при выходе освободить видеопамять
+    # JARVIS MiniBrain — своя маленькая нейросеть для известных команд (папка jarvis_brain).
+    # Режим меняется в окне (раздел «JARVIS MiniBrain»), выбор там важнее этих строк.
+    "minibrain": {
+        "mode": "hybrid",             # minibrain — только она; hybrid — остальное большой модели; ollama — без неё; off
+        "threshold": None,            # порог уверенности 0.4–0.99; пусто — подобранный при обучении
+        "device": "auto",             # auto и cpu — процессор (доли миллисекунды); cuda — видеокарта (нужен PyTorch)
+        "home_page": "https://www.google.com",   # что открыть по команде «открой браузер»
+        "search_url": "https://www.google.com/search?q=",
+        "music": "",                  # программа («Spotify») или адрес для «включи музыку»; пусто — подобрать
+    },
     # Как открывать Джарвиса: auto — своё окно (на Windows), а если его нет — браузер; window; browser.
     "ui": "auto",
     # Открывать ссылки в браузере на этом компьютере по просьбе.

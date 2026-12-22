@@ -291,6 +291,14 @@ def cmd_doctor(args: argparse.Namespace) -> int:
          "или положите его в config/anthropic.key, gemini.key или xai.key; "
          f"или подключите там свою модель в Ollama ({providers.OLLAMA_RECOMMENDED})")
 
+    mini = brain.minibrain.status()
+    if mini["ready"]:
+        test = (mini["metrics"] or {}).get("test") or {}
+        line(True, f"JARVIS MiniBrain: режим {mini['mode']}, модель {mini['version']}, намерений {mini['labels']}"
+             + (f", на тесте верно {test['correct']} из {test['n']}" if test.get("n") else ""))
+    else:
+        line(False, f"JARVIS MiniBrain: {mini['error']}", "Джарвис работает и без неё; поставить пакеты: ./install.sh", soft=True)
+
     for g in hardware.gpus():
         line(True, f"видеокарта {g.name}: свободно {hardware.gb(g.free)} из {hardware.gb(g.total)} ГБ видеопамяти")
     mem = hardware.memory()

@@ -77,6 +77,7 @@
     <button class="rail-btn" type="button" data-section="vision" aria-label="Зрение" data-tip="Зрение: снимок экрана и картинки" data-key="Alt+6"><svg class="i"><use href="#i-vision"/></svg><small>Зрение</small></button>
     <button class="rail-btn" type="button" data-section="tools" aria-label="Инструменты" data-tip="Что Джарвис умеет делать сам" data-key="Alt+7"><svg class="i"><use href="#i-tools"/></svg><small>Инструменты</small></button>
     <button class="rail-btn" type="button" data-section="ai" id="openSettings" aria-label="Модели ИИ" data-tip="Модели ИИ: мозг, ключи, своя нейросеть" data-key="Alt+8"><svg class="i"><use href="#i-ai"/></svg><small>Модели ИИ</small></button>
+    <button class="rail-btn" type="button" data-section="minibrain" aria-label="JARVIS MiniBrain" data-tip="JARVIS MiniBrain: своя нейросеть для команд и её обучение" data-key="Alt+B"><svg class="i"><use href="#i-chip"/></svg><small>MiniBrain</small></button>
     <button class="rail-btn" type="button" data-section="voice" aria-label="Голос" data-tip="Голос: распознавание и озвучка" data-key="Alt+9"><svg class="i"><use href="#i-voice"/></svg><small>Голос</small></button>
     <button class="rail-btn" type="button" data-section="monitor" aria-label="Монитор" data-tip="Мониторинг компьютера" data-key="Alt+0"><svg class="i"><use href="#i-monitor"/></svg><small>Монитор</small></button>
     <span class="rail-gap" aria-hidden="true"></span>
@@ -106,11 +107,12 @@
       </div>
       <div class="status-bar" aria-label="Состояние">
         <span class="chip" id="brainChip" title="Кто отвечает">ИИ: …</span>
+        <button class="chip" id="miniChip" type="button" hidden title="Режим JARVIS MiniBrain">MiniBrain</button>
         <span class="chip" id="ollamaChip" hidden title="Своя модель в Ollama">Ollama</span>
         <span class="chip link" id="linkChip" data-on="0" title="Связь окна с Джарвисом">связь…</span>
       </div>
       <div class="top-actions">
-        <button class="pill mode-pill" id="modeToggle" type="button" hidden title="Режим своей модели: FAST — быстро, без размышлений; SMART — думает дольше, отвечает вдумчивее">FAST</button>
+        <button class="pill mode-pill" id="modeToggle" type="button" hidden title="Режим своей модели: AUTO — думает только над трудным; FAST — быстро, без размышлений; SMART — думает всегда">AUTO</button>
         <button class="pill mic-pill" id="micToggle" type="button" aria-pressed="false" title="Слушать всё время и отзываться на имя (Alt+M)"><svg class="i"><use href="#i-mic"/></svg><span class="mic-label"> Микрофон выкл</span></button>
         <button class="icon-btn" id="speakToggle" type="button" aria-pressed="true" title="Озвучивать ответы" aria-label="Озвучивать ответы"><svg class="i"><use href="#i-speaker"/></svg></button>
         <button class="icon-btn" id="helpBtn" type="button" title="Горячие клавиши (F1)" aria-label="Горячие клавиши"><svg class="i"><use href="#i-keyboard"/></svg></button>
@@ -384,25 +386,28 @@
   <h3>Кто отвечает</h3>
   <label class="brain-pick">
     <select id="brainSelect" aria-label="Кто отвечает">
-      <option value="auto">Авто — первый, у кого есть ключ</option>
+      <option value="auto">Авто — первый, кто подключён</option>
       <option value="claude">Claude (Anthropic)</option>
       <option value="gemini">Gemini (Google)</option>
       <option value="grok">Grok (xAI)</option>
       <option value="ollama">Ollama — своя нейросеть на компьютере</option>
     </select>
   </label>
+  <p class="muted small">Известные команды выполняет JARVIS MiniBrain, здесь выбирается, кто отвечает на остальное. В режиме Hybrid Mode
+    «Авто» — это Ollama, если она подключена.</p>
   <p class="muted small">Если выбранный не сможет ответить (кончились деньги, лимит, нет связи), сразу ответит следующий, у кого есть ключ.
     Поиск в интернете у Claude свой, у остальных — по ключу Brave Search или Tavily (ниже); открывать сайты и программы
     умеют все (у Ollama — если модель умеет инструменты).</p>
   <h3>Скорость Claude</h3>
   <label class="brain-pick">
     <select id="speedSelect" aria-label="Скорость ответа Claude">
-      <option value="fast">Быстро — лёгкая модель, почти без раздумий (лучше для голоса)</option>
-      <option value="normal">Обычно</option>
-      <option value="smart">Вдумчиво — дольше, но умнее</option>
+      <option value="auto">Авто — простое быстро, над трудным думает дольше</option>
+      <option value="fast">Быстро — всегда лёгкая модель, почти без раздумий</option>
+      <option value="normal">Обычно — всегда основная модель</option>
+      <option value="smart">Вдумчиво — всегда думает дольше</option>
     </select>
   </label>
-  <p class="muted small">Чем быстрее, тем дешевле. Какая модель отвечает сейчас, видно в карточке Claude ниже.</p>
+  <p class="muted small">Чем быстрее, тем дешевле. Какая модель ответила, написано под каждым ответом.</p>
   <h3>Своя нейросеть</h3>
   <div id="ollamaBox" class="providers"></div>
   <h3>Ключи</h3>
@@ -541,6 +546,68 @@
     в папке data; перед изменением схемы базы делается копия в data/backups.</p>
 </dialog>
 
+<dialog id="miniDialog" class="wide-dlg">
+  <form method="dialog" class="dlg-head">
+    <span class="dlg-ico"><svg class="i"><use href="#i-chip"/></svg></span><h2>JARVIS MiniBrain</h2>
+    <button class="icon-btn ghost dlg-close" aria-label="Закрыть" title="Закрыть (Esc)"><svg class="i"><use href="#i-close"/></svg></button>
+  </form>
+  <div class="tabs" role="tablist" id="miniTabs">
+    <button type="button" role="tab" data-tab="mode" class="active">Режим</button>
+    <button type="button" role="tab" data-tab="data">Команды и фразы</button>
+    <button type="button" role="tab" data-tab="train">Обучение</button>
+    <button type="button" role="tab" data-tab="versions">Версии</button>
+  </div>
+  <section data-pane="mode">
+    <p class="muted small">Своя маленькая нейросеть Джарвиса: узнаёт команды прямо на этом компьютере, без интернета и без Ollama.
+      Сама она ничего не запускает — только называет намерение, а действие выполняют обычные инструменты Джарвиса.</p>
+    <div class="mini-modes" id="miniModes" role="radiogroup" aria-label="Режим работы"></div>
+    <div id="miniState" class="mem-stats muted small"></div>
+    <h3>Проверить фразу</h3>
+    <form class="mem-tools" id="miniCheck">
+      <input id="miniPhrase" maxlength="500" placeholder="Например: врубай ютубчик" aria-label="Фраза для проверки" autocomplete="off">
+      <button class="btn" type="submit">Проверить</button>
+    </form>
+    <div id="miniResult" aria-live="polite"><p class="muted small">Покажу, как нейросеть поймёт фразу. Ничего не выполняется.</p></div>
+    <h3>Последние фразы</h3>
+    <p class="muted small">Поняла неверно? Выберите правильное намерение — фраза станет примером для следующего обучения. Список хранится только до выключения Джарвиса.</p>
+    <ul id="miniJournal" class="item-list facts"></ul>
+    <h3>Настройки команд</h3>
+    <div class="mini-form">
+      <label>Порог уверенности
+        <select id="miniThreshold"></select></label>
+      <label>«Открой браузер» открывает
+        <input id="miniHome" maxlength="300" placeholder="https://www.google.com"></label>
+      <label>«Включи музыку» открывает
+        <input id="miniMusic" maxlength="300" placeholder="программу или адрес; пусто — подобрать"></label>
+    </div>
+  </section>
+  <section data-pane="data" hidden>
+    <p class="muted small">Датасет JARVIS Training System: фразы и намерения, которым учится нейросеть. Свои фразы хранятся отдельно, в папке данных,
+      и действуют после обучения.</p>
+    <div class="mem-tools">
+      <select id="miniIntent" aria-label="Намерение"></select>
+      <input id="miniSearch" type="search" placeholder="Найти фразу…" aria-label="Найти фразу">
+      <button class="btn" id="miniNew" type="button"><svg class="i"><use href="#i-plus"/></svg> Новая команда</button>
+    </div>
+    <div id="miniNewBox" hidden></div>
+    <div id="miniAddBox"></div>
+    <div id="miniExamplesInfo" class="mem-stats muted small"></div>
+    <ul id="miniExamples" class="item-list facts"></ul>
+  </section>
+  <section data-pane="train" hidden>
+    <p class="muted small">JARVIS Training System учит нейросеть на этом компьютере отдельным процессом: Джарвис продолжает работать. Новая версия
+      включится сама, если точность на проверочной выборке не упала больше чем на 2 процентных пункта.</p>
+    <div id="miniTrain"></div>
+    <h3>Качество действующей версии</h3>
+    <div id="miniQuality"><p class="muted small">Проверяю…</p></div>
+  </section>
+  <section data-pane="versions" hidden>
+    <p class="muted small">Каждое обучение — новая версия, прежние остаются. Вернуться к любой можно сразу, без перезапуска.</p>
+    <div class="mem-tools"><button class="btn" id="miniRollback" type="button"><svg class="i"><use href="#i-history"/></svg> Вернуть предыдущую</button></div>
+    <ul id="miniVersions" class="item-list"></ul>
+  </section>
+</dialog>
+
 <div class="confirms" id="confirms" aria-live="assertive"></div>
 <div class="toasts" id="toasts" aria-live="polite"></div>
 <div class="modal-layer" id="modalLayer" hidden></div>
@@ -548,5 +615,6 @@
 <script src="/static/voice-logic.js"></script>
 <script src="/static/app.js"></script>
 <script src="/static/features.js"></script>
+<script src="/static/minibrain.js"></script>
 </body>
 </html>

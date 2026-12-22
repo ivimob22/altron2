@@ -17,7 +17,7 @@
     hotkeyInput: $("hotkeyInput"), hotkeySave: $("hotkeySave"), windowNote: $("windowNote"), voiceBox: $("voiceBox"),
     winctlBox: $("winctlBox"), factSearch: $("factSearch"), factAdd: $("factAdd"), memBackup: $("memBackup"),
     chatSearch: $("chatSearch"), searchBox: $("searchBox"), winctlToggle: $("winctlToggle"), confirms: $("confirms"),
-    stopBtn: $("stopBtn"), brainChip: $("brainChip"), ollamaChip: $("ollamaChip"), linkChip: $("linkChip"),
+    stopBtn: $("stopBtn"), brainChip: $("brainChip"), miniChip: $("miniChip"), ollamaChip: $("ollamaChip"), linkChip: $("linkChip"),
     voiceDialog: $("voiceDialog"), toolsDialog: $("toolsDialog"), monitorDialog: $("monitorDialog"),
     appDialog: $("appDialog"), aboutDialog: $("aboutDialog"), toolList: $("toolList"), toolStats: $("toolStats"),
     monGrid: $("monGrid"), monWarn: $("monWarn"), monModel: $("monModel"), monTools: $("monTools"), monAdvice: $("monAdvice"),
@@ -27,7 +27,7 @@
     widgetRow: $("widgetRow"), widgetBox: $("widgetBox"), widgetSize: $("widgetSize"),
     voiceDock: $("voiceDock"), vdMic: $("vdMic"), vdStage: $("vdStage"), vdLevel: $("vdLevel"), vdMode: $("vdMode"), vdStop: $("vdStop"),
   };
-  const BRAIN_NAMES = { claude: "Claude", gemini: "Gemini", grok: "Grok", ollama: "Ollama" };
+  const BRAIN_NAMES = { claude: "Claude", gemini: "Gemini", grok: "Grok", ollama: "Ollama", minibrain: "JARVIS MiniBrain" };
   // События окна для разделов из features.js: события сервера (memory_proposal, documents_changed, …),
   // а также view, answered, ready.
   const listeners = {};
@@ -284,6 +284,9 @@
     return isNaN(d) ? "" : d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
   }
 
+  // Кто ответил: «· Claude (claude-haiku-5-5)». В «Авто» модель у каждого ответа своя.
+  const brainLabel = (brain, model) => (BRAIN_NAMES[brain] ? `· ${BRAIN_NAMES[brain]}${model ? ` (${model})` : ""}` : "");
+
   function addMessage(role, text, opts = {}) {
     els.empty.hidden = true; $("stageOrb").hidden = false;
     const wrap = document.createElement("div");
@@ -298,7 +301,7 @@
     const meta = document.createElement("div");
     meta.className = "meta";
     meta.textContent = [fmtTime(opts.ts), opts.channel === "voice" ? "· голосом" : opts.channel === "telegram" ? "· Telegram" : "",
-      BRAIN_NAMES[opts.brain] ? "· " + BRAIN_NAMES[opts.brain] : ""].filter(Boolean).join(" ");
+      brainLabel(opts.brain, opts.model)].filter(Boolean).join(" ");
     if (role === "assistant") wrap.appendChild(tools);
     wrap.appendChild(bubble);
     if (opts.error) wrap.appendChild(errorBox(opts.error));
@@ -476,7 +479,7 @@
     const ans = addMessage("assistant", "");
     ans.bubble.classList.add("cursor");
     let full = "";
-    let brain = "";
+    let brain = "", model = "";
     let liveChip = null;
     const speaker = viaVoice && state.speakOn ? new SentenceSpeaker(state.engines.stream_sentences !== false) : null;
 
@@ -513,8 +516,8 @@
             core.kick(0.35);
             scrollDown();
           } else if (ev.type === "done") {
-            brain = ev.brain || "";
-            if (brain) setBrainChip(brain);
+            brain = ev.brain || ""; model = ev.model || "";
+            if (brain && brain !== "minibrain") setBrainChip(brain);   // чип — про большую модель
           } else if (ev.type === "error") {
             showError();
             ans.wrap.insertBefore(errorBox(ev.message), ans.meta);
@@ -531,7 +534,7 @@
       ans.bubble.classList.remove("cursor");
       if (!full && !ans.wrap.querySelector(".error")) ans.bubble.innerHTML = "<p class='muted'>(пустой ответ)</p>";
       setTask(`Последняя команда: ${quoteShort(text)} · ${ans.wrap.querySelector(".error") ? "не выполнена" : "готово"}, ${fmtTime(new Date().toISOString())}`);
-      ans.meta.textContent = [fmtTime(new Date().toISOString()), BRAIN_NAMES[brain] ? "· " + BRAIN_NAMES[brain] : ""].filter(Boolean).join(" ");
+      ans.meta.textContent = [fmtTime(new Date().toISOString()), brainLabel(brain, model)].filter(Boolean).join(" ");
       if (full) ans.meta.appendChild(exportRow(full));
       if (speaker) speaker.end();
       state.busy = false;
@@ -1471,12 +1474,13 @@
       els.offline.hidden = true;
       setLink(true);
       api("/api/confirm").then((list) => list.forEach((c) => showConfirm({ ...c, timeout: 60 }))).catch(() => {});
-      if (wasOffline) { wasOffline = false; api("/api/status").then((st) => { updateBanner(st.providers || []); applyStatus(st); }).catch(() => {}); }
+      if (wasOffline) { wasOffline = false; refreshStatus(); }
     };
     es.onmessage = (m) => {
       let ev;
       try { ev = JSON.parse(m.data); } catch { return; }
       if (ev.type === "ollama") { onOllamaState(ev); return; }
+      if (ev.type === "minibrain" && ev.what === "mode") refreshStatus();
       if (ev.type === "ui") { if (WIDGET_ACTIONS[ev.action]) onWidgetAction(ev); else onTrayAction(ev.action); return; }
       if (ev.type === "core") return;                     // это окно и рассказало
       if (ev.type === "widget") {
@@ -1815,8 +1819,13 @@
     els.linkChip.dataset.on = on ? "1" : "0";
     els.linkChip.textContent = on ? "на связи" : "нет связи";
   }
+  const MINI_MODES = { minibrain: "MiniBrain Only", hybrid: "Hybrid Mode", ollama: "Ollama Mode" };
   function applyStatus(st) {
     state.providers = st.providers || [];
+    state.miniMode = (st.minibrain && st.minibrain.mode) || "off";
+    els.miniChip.hidden = !MINI_MODES[state.miniMode];
+    els.miniChip.textContent = MINI_MODES[state.miniMode] || "";
+    els.miniChip.dataset.kind = state.miniMode === "ollama" ? "idle" : "on";
     setBrainChip(st.active || null);
     const name = st.name || "Джарвис";
     els.assistantName.textContent = name;
@@ -1825,19 +1834,26 @@
     if (st.ollama) setOllamaChip(st.ollama.state, st.ollama.message);
   }
 
-  // ---------- режим своей модели: FAST / SMART ----------
+  // ---------- режим своей модели: AUTO / FAST / SMART ----------
+  const MODES = {
+    auto: { icon: "bolt", next: "fast", title: "AUTO: обычные ответы сразу, над трудным модель размышляет. Нажми — FAST.",
+            toast: "AUTO: отвечаю сразу, а над трудным думаю." },
+    fast: { icon: "bolt", next: "smart", title: "FAST: быстрые ответы без размышлений. Нажми — SMART.",
+            toast: "FAST: быстрые ответы без размышлений." },
+    smart: { icon: "ai", next: "auto", title: "SMART: модель всегда размышляет перед ответом — вдумчивее, но медленнее. Нажми — AUTO.",
+             toast: "SMART: модель будет размышлять — ответы вдумчивее, но медленнее." },
+  };
+  const modeOf = (p) => (p && p.settings && MODES[p.settings.mode] ? p.settings.mode : "fast");
   function showMode(p) {
     state.ollama = p || null;
     const on = !!(p && p.key && p.first);
     els.modeToggle.hidden = !on;
     if (!on) return;
-    const smart = (p.settings && p.settings.mode) === "smart";
+    const mode = modeOf(p);
     const sm = p.settings && p.settings.smart_model;
-    els.modeToggle.innerHTML = icon(smart ? "ai" : "bolt") + `<span>${smart ? "SMART" : "FAST"}</span>`;
-    els.modeToggle.setAttribute("aria-pressed", String(smart));
-    els.modeToggle.title = smart
-      ? `SMART: модель размышляет перед ответом${sm ? ` (${sm})` : ""} — вдумчивее, но медленнее. Нажми — FAST.`
-      : "FAST: быстрые ответы без размышлений. Нажми — SMART.";
+    els.modeToggle.innerHTML = icon(MODES[mode].icon) + `<span>${mode.toUpperCase()}</span>`;
+    els.modeToggle.dataset.mode = mode;
+    els.modeToggle.title = MODES[mode].title + (sm && mode !== "fast" ? ` Для трудного — ${sm}.` : "");
   }
 
   async function setMode(mode) {
@@ -1845,7 +1861,7 @@
     const p = (r.providers || []).find((x) => x.id === "ollama");
     showMode(p);
     for (const radio of document.querySelectorAll("#ollamaBox [name=mode]")) radio.checked = radio.value === mode;
-    toast(mode === "smart" ? "SMART: модель будет размышлять — ответы вдумчивее, но медленнее." : "FAST: быстрые ответы без размышлений.");
+    toast(MODES[mode].toast);
     return p;
   }
 
@@ -1912,6 +1928,10 @@
       status.textContent = p.key ? "подключён" : "нет ключа";
       status.classList.toggle("on", p.key);
       box.querySelector(".model").textContent = p.model ? `модель ${p.model}` : "";
+      if (p.key && p.resting) {
+        status.textContent = "недавно не ответил"; status.classList.remove("on");
+        box.querySelector(".key-msg").textContent = p.resting;
+      }
       const how = box.querySelector(".how");
       const link = document.createElement("a");
       link.href = p.key_page; link.target = "_blank"; link.rel = "noopener noreferrer"; link.textContent = help.site;
@@ -1986,10 +2006,11 @@
         <button class="btn primary" type="submit">Подключить</button></div>
       <div class="ollama-extra" hidden>
         <div class="mode-row" role="radiogroup" aria-label="Режим">
-          <label class="mode-opt"><input type="radio" name="mode" value="fast"><span><b>FAST</b><br><span class="muted small">быстро, без размышлений</span></span></label>
-          <label class="mode-opt"><input type="radio" name="mode" value="smart"><span><b>SMART</b><br><span class="muted small">размышляет, вдумчивее и медленнее</span></span></label>
+          <label class="mode-opt"><input type="radio" name="mode" value="auto"><span><b>AUTO</b><br><span class="muted small">сразу, но над трудным думает</span></span></label>
+          <label class="mode-opt"><input type="radio" name="mode" value="fast"><span><b>FAST</b><br><span class="muted small">всегда быстро, без размышлений</span></span></label>
+          <label class="mode-opt"><input type="radio" name="mode" value="smart"><span><b>SMART</b><br><span class="muted small">всегда размышляет, медленнее</span></span></label>
         </div>
-        <label class="field"><span class="small muted">Модель для SMART (необязательно — побольше, для сложных вопросов)</span>
+        <label class="field"><span class="small muted">Модель для трудных вопросов: SMART и AUTO (необязательно — побольше)</span>
           <select name="smart" aria-label="Модель для SMART"></select></label>
         <div class="fit small muted"></div>
         <details class="params"><summary>Параметры модели</summary>
@@ -2248,12 +2269,20 @@
     updateBanner(list);
   }
 
+  // Режим JARVIS MiniBrain или мозг сменились: метки в шапке, подсказка и FAST/SMART — под новый порядок.
+  const refreshStatus = () => api("/api/status").then((st) => {
+    applyStatus(st);
+    updateBanner(st.providers || []);
+    showMode((st.providers || []).find((p) => p.id === "ollama"));
+  }).catch(() => {});
+  els.miniChip.addEventListener("click", () => openSection("minibrain"));
+
   async function openSettings() {
     const st = await api("/api/status");
     els.brainSelect.value = st.brain || "auto";
     els.speedSelect.value = st.speed || "normal";
-    applyProviders(st.providers || []);
     applyStatus(st);
+    applyProviders(st.providers || []);
     api("/api/websearch").then(renderSearch).catch(() => {});
     showDialog(els.settingsDialog);
   }
@@ -2469,6 +2498,7 @@
         m.model ? `Модель: ${m.model}${m.smart_model ? ` · SMART: ${m.smart_model}` : ""} · режим ${(m.mode || "fast").toUpperCase()} · num_ctx ${m.num_ctx}` : "Своя модель не подключена.",
         loaded.length ? `В памяти: ${loaded.join("; ")}` : "В памяти сейчас ни одной модели.",
         last ? `Последний ответ: первый токен через ${fmtMs(last.ttft_ms)}, ${last.tokens_per_s ?? "—"} ток/с, подсказка ${last.prompt_tokens ?? "—"} ток.` : "",
+        mt.cloud_last ? `${BRAIN_NAMES[mt.cloud_last.brain] || "ИИ"} (${mt.cloud_last.model}): первые слова через ${fmtMs(mt.cloud_last.ttft_ms)}, весь ответ ${fmtMs(mt.cloud_last.total_ms)}, подсказка ${mt.cloud_last.prompt_tokens ?? "—"} ток.${mt.cloud_last.cached_tokens ? `, из кэша ${mt.cloud_last.cached_tokens}` : ""}` : "",
         mt.avg_tokens_per_s ? `В среднем: ${mt.avg_tokens_per_s} ток/с, первый токен через ${fmtMs(mt.avg_ttft_ms)}` : "",
         (mt.loads || []).length ? `Загрузка модели: ${mt.loads.map((l) => fmtMs(l.load_ms)).join(", ")}` : "",
       ].filter(Boolean);
@@ -2526,10 +2556,10 @@
   }
 
   function updateBanner(providers) {
-    if (providers.some((p) => p.key)) { els.banner.hidden = true; els.banner.innerHTML = ""; return; }
+    if (providers.some((p) => p.key) || state.miniMode === "minibrain") { els.banner.hidden = true; els.banner.innerHTML = ""; return; }
     els.banner.hidden = false;
-    els.banner.innerHTML = `<div class="key-form"><div>Чтобы Джарвис заработал, нужен хотя бы один мозг: ключ Claude, Gemini или Grok
-      или своя нейросеть в Ollama — бесплатно, прямо на этом компьютере.</div><div><button class="btn primary" type="button" id="bannerSettings">${icon("ai")} Подключить мозг</button></div></div>`;
+    els.banner.innerHTML = `<div class="key-form"><div>Известные команды Джарвис уже выполняет сам. Для вопросов и бесед нужен мозг: ключ Claude,
+      Gemini или Grok или своя нейросеть в Ollama — бесплатно, прямо на этом компьютере.</div><div><button class="btn primary" type="button" id="bannerSettings">${icon("ai")} Подключить мозг</button></div></div>`;
     $("bannerSettings").addEventListener("click", () => openSection("ai"));
   }
 
@@ -2564,7 +2594,7 @@
                       Digit6: "vision", Digit7: "tools", Digit8: "ai", Digit9: "voice", Digit0: "monitor" };
   const HOTKEYS = [
     ["Разделы", [["Главная · Разговор · История", "Alt+1 · 2 · 3"], ["Документы · Память · Зрение", "Alt+4 · 5 · 6"],
-                 ["Инструменты · Модели ИИ · Голос", "Alt+7 · 8 · 9"], ["Монитор системы", "Alt+0"], ["Настройки", "Ctrl+,"]]],
+                 ["Инструменты · Модели ИИ · Голос", "Alt+7 · 8 · 9"], ["Монитор системы · JARVIS MiniBrain", "Alt+0 · B"], ["Настройки", "Ctrl+,"]]],
     ["Разговор", [["Строка команды или поле ввода", "Ctrl+K"], ["Новый разговор", "Alt+N"], ["Отправить", "Enter"],
                   ["Новая строка", "Shift+Enter"], ["Остановить ответ и речь", "Esc"]]],
     ["Голос", [["Сказать одну фразу", "Alt+V"], ["Включить или выключить микрофон", "Alt+M"]]],
@@ -2582,6 +2612,7 @@
     const k = e.code;
     if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
       if (RAIL_KEYS[k]) { e.preventDefault(); openSection(RAIL_KEYS[k]); return; }
+      if (k === "KeyB") { e.preventDefault(); openSection("minibrain"); return; }
       if (k === "KeyN") { e.preventDefault(); els.newChat.click(); return; }
       if (k === "KeyM") { e.preventDefault(); if (!els.micToggle.disabled) els.micToggle.click(); return; }
       if (k === "KeyV") { e.preventDefault(); if (!els.pushToTalk.disabled) els.pushToTalk.click(); return; }
@@ -2671,8 +2702,7 @@
   });
   els.toggleSide.addEventListener("click", () => els.sidebar.classList.toggle("open"));
   els.modeToggle.addEventListener("click", () => {
-    const smart = state.ollama && state.ollama.settings && state.ollama.settings.mode === "smart";
-    setMode(smart ? "fast" : "smart").catch((e) => toast("Не получилось: " + e.message));
+    setMode(MODES[modeOf(state.ollama)].next).catch((e) => toast("Не получилось: " + e.message));
   });
   els.quitApp.addEventListener("click", async () => {
     if (!(await ask("Выключить Джарвиса? Напоминания и Telegram-бот перестанут работать до следующего запуска."))) return;
@@ -2691,7 +2721,7 @@
   els.brainSelect.addEventListener("change", async () => {
     try {
       await api("/api/settings", { method: "POST", body: JSON.stringify({ brain: els.brainSelect.value }) });
-      toast(els.brainSelect.value === "auto" ? "Отвечает первый, у кого есть ключ." : `Теперь отвечает ${BRAIN_NAMES[els.brainSelect.value]}.`);
+      toast(els.brainSelect.value === "auto" ? "Отвечает первый, кто подключён." : `Теперь отвечает ${BRAIN_NAMES[els.brainSelect.value]}.`);
       if (els.brainSelect.value === "ollama" && !(await api("/api/status")).providers.find((p) => p.id === "ollama").key) {
         toast("Ollama ещё не подключена: выбери модель в карточке Ollama ниже.");
       }
@@ -2701,7 +2731,7 @@
     try {
       const r = await api("/api/settings", { method: "POST", body: JSON.stringify({ speed: els.speedSelect.value }) });
       applyProviders(r.providers);
-      toast({ fast: "Claude отвечает быстро.", normal: "Claude отвечает как обычно.", smart: "Claude думает вдумчивее." }[r.speed]);
+      toast({ auto: "Claude сам решает, когда отвечать быстро, а когда подумать.", fast: "Claude отвечает быстро.", normal: "Claude отвечает как обычно.", smart: "Claude думает вдумчивее." }[r.speed]);
     } catch (e) { toast("Не получилось: " + e.message); }
   });
   for (const h of document.querySelectorAll(".hint")) h.addEventListener("click", () => { if (!waitAnswer()) send(h.textContent); });

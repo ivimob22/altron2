@@ -3,6 +3,8 @@ fastapi>=0.115
 uvicorn>=0.30
 PyYAML>=6.0
 psutil>=5.9
+# JARVIS MiniBrain: своя нейросеть для команд работает на numpy (PyTorch нужен только для обучения)
+numpy>=1.24
 # Своё окно Джарвиса (Microsoft Edge WebView2). На macOS и Linux — по желанию: pip install pywebview
 pywebview>=5.3; sys_platform == "win32"
 # Значок в трее и меню (Windows). На macOS и Linux — по желанию: pip install pystray

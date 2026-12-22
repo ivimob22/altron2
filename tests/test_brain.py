@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from altron.brain import BINDING_BETA, FALLBACK_BETA
 from altron.prompts import SYSTEM_PROMPT
 
@@ -44,6 +46,7 @@ def test_plain_answer_streams_and_is_saved(make_brain, store):
     assert chat["title"] == "Привет"
 
 
+@pytest.mark.usefixtures("without_minibrain")
 def test_tool_round_trip_keeps_history_append_only(make_brain, store):
     brain, fake = make_brain([
         message_stream([
@@ -85,11 +88,15 @@ def test_invalid_tool_input_returns_error_result(make_brain):
 
 
 def test_refusal_is_not_added_to_history(make_brain, store):
-    brain, fake = make_brain([message_stream([{"type": "text", "text": ""}], "refusal")])
+    brain, fake = make_brain([message_stream([{"type": "text", "text": ""}], "refusal"),
+                              message_stream([{"type": "text", "text": "Привет!"}], "end_turn")])
     evs = events_of(brain.run(None, "что-то запрещённое", channel="web"))
     cid = evs[0]["id"]
     assert "помочь не могу" in evs[-1]["text"]
-    assert [m["role"] for m in store.get_chat(cid)["api_messages"]] == ["user"]
+    assert store.get_chat(cid)["api_messages"] == []             # ни отказа, ни просьбы: иначе отказы повторялись бы
+    assert events_of(brain.run(cid, "привет", channel="web"))[-1]["text"] == "Привет!"
+    assert "запрещённое" not in json.dumps(fake.requests[1]["messages"], ensure_ascii=False)
+    assert "запрещённое" in store.get_chat(cid)["display"][0]["text"]   # в окне разговор остаётся целым
 
 
 def test_api_error_is_reported(make_brain):
@@ -110,6 +117,7 @@ def test_fallbacks_can_be_disabled(make_brain, cfg):
     assert not any(t["name"].startswith("web_") for t in fake.requests[0]["tools"])
 
 
+@pytest.mark.usefixtures("without_minibrain")
 def test_stop_after_tool_call_keeps_claude_history_valid(make_brain, store):
     brain, fake = make_brain([
         message_stream([{"type": "tool_use", "id": "toolu_9", "name": "remember", "input": {"fact": "Хозяин любит чай"}}],

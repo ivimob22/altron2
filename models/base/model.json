@@ -1,0 +1,92 @@
+{
+ "format": 1,
+ "created": "2026-12-22T12:41:11",
+ "labels": [
+  "OPEN_BROWSER",
+  "OPEN_APPLICATION",
+  "OPEN_WEBSITE",
+  "CLOSE_WINDOW",
+  "SEARCH_FILE",
+  "SEARCH_WEB",
+  "GET_TIME",
+  "GET_DATE",
+  "GET_WEATHER",
+  "GET_SYSTEM_INFO",
+  "PLAY_MUSIC",
+  "SET_REMINDER",
+  "LIST_REMINDERS",
+  "ADD_TASK",
+  "LIST_TASKS",
+  "REMEMBER_FACT",
+  "GENERAL_QUESTION",
+  "UNKNOWN_INTENT"
+ ],
+ "arch": {
+  "buckets": 16384,
+  "dim": 48,
+  "filters": 64,
+  "kernels": [
+   1,
+   2,
+   3
+  ],
+  "hidden": 96,
+  "dropout": 0.4
+ },
+ "temperature": 1.0,
+ "threshold": 0.9,
+ "dataset": "b4a6faa106c78fe9",
+ "trained_on": {
+  "device": "cpu",
+  "epochs": 45,
+  "best_epoch": 33,
+  "seconds": 31.2,
+  "torch": "2.16.0",
+  "parameters": 825330
+ },
+ "options": {
+  "epochs": 45,
+  "patience": 12,
+  "batch": 64,
+  "lr": 0.002,
+  "weight_decay": 0.02,
+  "smoothing": 0.02,
+  "seed": 7,
+  "device": "cpu"
+ },
+ "examples": {
+  "total": 5965,
+  "train": 4192,
+  "validation": 887,
+  "test": 886
+ },
+ "metrics": {
+  "validation": {
+   "n": 887,
+   "correct": 802,
+   "accuracy": 0.9042,
+   "macro_f1": 0.9396,
+   "commands": 533,
+   "commands_done": 478,
+   "wrong_actions": 8
+  },
+  "test": {
+   "n": 886,
+   "correct": 800,
+   "accuracy": 0.9029,
+   "macro_f1": 0.924,
+   "commands": 525,
+   "commands_done": 470,
+   "wrong_actions": 12
+  },
+  "control": {
+   "n": 208,
+   "correct": 201,
+   "accuracy": 0.9663,
+   "macro_f1": 0.9762,
+   "commands": 149,
+   "commands_done": 137,
+   "wrong_actions": 0
+  }
+ }
+}

@@ -36,7 +36,7 @@ def test_migration_from_v2_keeps_facts_and_adds_columns(tmp_path):
     v2_db(db)
     s = Store(db)
     try:
-        assert s.version == storage.SCHEMA_VERSION == 3
+        assert s.version == storage.SCHEMA_VERSION == 4
         assert s.backup_path and s.backup_path.exists()          # копия перед обновлением
         facts = s.all_facts()
         assert [f["text"] for f in facts] == ["Хозяин живёт в Москве", "У хозяина кошка Мурка"]
@@ -48,7 +48,7 @@ def test_migration_from_v2_keeps_facts_and_adds_columns(tmp_path):
     finally:
         s.close()
     s2 = Store(db)                       # повторное открытие — без новой миграции и копии
-    assert s2.backup_path is None and s2.version == 3
+    assert s2.backup_path is None and s2.version == 4
     s2.close()
 
 
