@@ -1,7 +1,8 @@
 ﻿# Установка Джарвиса на Windows.
 #   powershell -ExecutionPolicy Bypass -File install.ps1             — пакеты и настройки
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -Autostart  — ещё и запуск при входе в Windows
-param([switch]$Autostart)
+#   powershell -ExecutionPolicy Bypass -File install.ps1 -Training   — ещё и PyTorch, чтобы обучать JARVIS MiniBrain
+param([switch]$Autostart, [switch]$Training)
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
@@ -37,6 +38,10 @@ Write-Host "-> Ставлю пакеты"
 & venv\Scripts\python.exe -m pip install --quiet --upgrade pip
 & venv\Scripts\python.exe -m pip install --quiet -r requirements.txt
 Test-Step "поставить пакеты"
+if ($Training) {
+    & venv\Scripts\python.exe -m pip install --quiet -r requirements-training.txt
+    Test-Step "поставить PyTorch для обучения JARVIS MiniBrain"
+}
 
 if (-not (Test-Path "config\config.yaml")) {
     Copy-Item "config\config.example.yaml" "config\config.yaml"

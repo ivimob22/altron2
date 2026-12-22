@@ -244,7 +244,9 @@ def pick(brain: Any, current: str = "") -> tuple[str, str]:
         order.append(s["brain"])
     if current:
         order.append(current)
-    order += brain.candidates()[0]
+    from .providers import NAMES  # noqa: PLC0415
+
+    order += [*brain.candidates()[0], *NAMES]   # в MiniBrain Only candidates() пуст, а снимок разбирает большая модель
     for p in dict.fromkeys(order):
         if p == "ollama":
             model = s["ollama_model"] or brain.ollama_model()

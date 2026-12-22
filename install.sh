@@ -2,14 +2,17 @@
 # Установка Джарвиса на macOS или Linux.
 #   ./install.sh              — пакеты и настройки
 #   ./install.sh --autostart  — ещё и запуск при входе в систему
+#   ./install.sh --training   — ещё и PyTorch, чтобы обучать JARVIS MiniBrain (сотни мегабайт и больше)
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT="$(pwd)"
 
 AUTOSTART=0
+TRAINING=0
 for arg in "$@"; do
   case "$arg" in
     --autostart) AUTOSTART=1 ;;
+    --training) TRAINING=1 ;;
     *) echo "Неизвестный параметр: $arg"; exit 2 ;;
   esac
 done
@@ -35,6 +38,10 @@ fi
 echo "→ Ставлю пакеты"
 venv/bin/python -m pip install --quiet --upgrade pip
 venv/bin/python -m pip install --quiet -r requirements.txt
+if [ "$TRAINING" = 1 ]; then
+  echo "→ Ставлю PyTorch для обучения JARVIS MiniBrain"
+  venv/bin/python -m pip install --quiet -r requirements-training.txt
+fi
 
 mkdir -p config
 if [ ! -f config/config.yaml ]; then

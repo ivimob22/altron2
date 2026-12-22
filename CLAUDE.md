@@ -20,6 +20,8 @@
    Без ключей — своя модель в Ollama 0.30+: установить Ollama (ollama.com/download), `ollama pull qwen3.5:4b-q4_K_M`
    (или `ollama create altron -f ollama/Modelfile`), затем в окне ⚙️ → Ollama → «Найти модели» → «Подключить».
    Модели скачивай только с согласия человека: они весят гигабайты.
+   Известные команды Джарвис выполняет и без мозга: JARVIS MiniBrain уже обучена. Обучать её дальше —
+   `./install.sh --training` (Windows: `install.ps1 -Training`), PyTorch ставь только с согласия: он большой.
 3. Если человек хочет автозапуск: `./install.sh --autostart` (Windows: `install.ps1 -Autostart`).
 4. Запуск: `./jarvis.sh` (Windows: `jarvis.cmd`) — на Windows откроется своё окно Джарвиса (WebView2),
    на macOS и Linux — http://127.0.0.1:7777 в браузере. `serve` — всегда в браузере.
@@ -48,6 +50,17 @@ Edge и Safari. Если в окне Джарвиса распознавание
 - Своё окно — `altron/desktop.py` (pywebview): окно в главном потоке, сервер и службы (`scheduler.Services`)
   в фоновых. В тестах pywebview и реестр подменяются (`tests/test_desktop.py`). Пустого окна быть не должно:
   сначала заставка, потом интерфейс или страница с ошибкой.
+- JARVIS MiniBrain (`jarvis_brain/`, вход — `Brain._mini_turn` до истории и памяти): сеть отдаёт только намерение
+  и уверенность, действие — генератор в `intents.HANDLERS`, вызовы — через `tools.run_tool` и только из `intents.ALLOWED`.
+  Не справился — `Handoff` до первого изменения: тогда отвечает большая модель. Для человека названия — только
+  JARVIS MiniBrain и JARVIS Training System. Режимы `minibrain|hybrid|ollama` — `BrainManager.mode()`, порядок мозгов — `Brain.candidates()`.
+  - Работа — на numpy, torch в процессе Джарвиса не импортировать (кроме `minibrain.device: cuda`); обучение — отдельный
+    процесс `training/train.py`. Признаки (`textproc.py`) менять только вместе с переобучением `models/base`.
+  - Новое намерение: `training/dataset.json` (от 100 разных фраз), обработчик в `HANDLERS`, затем
+    `python training/train.py --base` и тесты. Подбирай только по проверочной выборке: `control.json` и тестовая — для
+    отчёта, их фразы в обучение не добавлять. Точность в README — только из `training/evaluate.py`.
+  - Данные хозяина — `data/minibrain` (фразы, версии, `active.json`); модели без pickle (`allow_pickle=False`).
+  - Тестам больших моделей с фразами-командами нужна фикстура `without_minibrain`; сайты в тестах — `opened_urls`.
 - Скорость Claude (`Brain.claude_setup`, окно ⚙️ «Скорость Claude»): `fast` — `fast_model` с `effort: low`;
   если Anthropic сразу отказала быстрой модели (400/403/404), тот же шаг повторяет основная `model`.
 - Вход без ключа — `ant auth login` (аккаунт Console, `config.anthropic_login_exists`). Подписку Claude Pro/Max
@@ -56,7 +69,7 @@ Edge и Safari. Если в окне Джарвиса распознавание
   `window.PlasmaCore` = `window.AltronCore`: `setState()`, `kick()`, `refresh()`; каждое `.orb` — своё ядро.
   Состояния — записи `LOOKS` (все 7 состояний окна), настройки — `PlasmaCore.configure()`, `localStorage["altron.plasma"]`.
   Лаборатория — `/lab` (`plasma-lab.*`); не удаляй её. Никаких картинок, GIF и видео вместо анимации.
-  Проверка в браузере: `node tests/web/plasma_core_check.js <адрес>` и `tests/web/window_scenarios_check.js`
+  Проверка в браузере: `node tests/web/plasma_core_check.js <адрес>` и `tests/web/window_scenarios_check.js`, `minibrain_check.js`
   (с `tests/web/fake_ollama.py`); заглушки речи — только в этих проверках, не в окне.
 - Запуск программ (`altron/apps.py`) — только из списка программ системы (меню «Пуск», ярлыки рабочего стола)
   и консольных из `CONSOLE_APPS` (Claude Code и т. п., путь находится сам), без команд и параметров из запроса.
@@ -89,7 +102,8 @@ Edge и Safari. Если в окне Джарвиса распознавание
 - Интерфейс: разделы — панели `<dialog>` (`showDialog`), состояния ядра — `AltronCore.setState()`:
   idle, listening, processing, thinking, executing, speaking, error; анимация ≤30 FPS.
   `app.js` — разговор, голос, разделы; наружу — `window.Jarvis` (api, send, showDialog, confirmKinds, on/emit…).
-  `features.js` — главная, документы, память, зрение — только через `window.Jarvis`, без копий кода `app.js`.
+  `features.js` — главная, документы, память, зрение, `minibrain.js` — JARVIS MiniBrain — только через `window.Jarvis`
+  (мелкие помощники — `Jarvis.ui`), без копий кода `app.js`.
   Вид — `html[data-view=home|chat]` (`Jarvis.showView`); тема — `data-theme` jarvis/altron и
   `PlasmaCore.setPalette()`; красная тема «Альтрон» — только по выбору человека на главной.
 - Главная (`altron/dashboard.py`, `/api/dashboard*`): раскладка — JSON в настройке `dashboard`,

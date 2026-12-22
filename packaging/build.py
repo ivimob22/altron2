@@ -39,6 +39,10 @@ def pyinstaller_args(onefile: bool = False, console: bool = False, voice: bool =
             "--icon", str(ROOT / "packaging" / "altron.ico"),
             "--paths", str(ROOT),
             "--add-data", f"{ROOT / 'altron' / 'web'}{SEP}altron/web",
+            # JARVIS MiniBrain: готовая модель, датасет и контрольный набор (обучение — в версии из исходников)
+            "--add-data", f"{ROOT / 'models' / 'base'}{SEP}models/base",
+            "--add-data", f"{ROOT / 'training' / 'dataset.json'}{SEP}training",
+            "--add-data", f"{ROOT / 'training' / 'control.json'}{SEP}training",
             "--collect-submodules", "uvicorn",
             # модули, которые подключаются только внутри функций
             "--hidden-import", "altron.desktop", "--hidden-import", "altron.tray"]

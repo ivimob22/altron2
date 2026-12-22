@@ -70,6 +70,7 @@
     return data;
   }
   const fail = (what) => (e) => J.toast(`${what}: ${e.message}`);
+  J.ui = { el, btn, ibtn, del, patch, fmtDate, fail };      // для minibrain.js
 
   // ================= тема =================
   let themeTimer = null;

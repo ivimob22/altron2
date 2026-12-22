@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from altron.brain import BINDING_BETA, FALLBACK_BETA
 from altron.prompts import SYSTEM_PROMPT
 
@@ -44,6 +46,7 @@ def test_plain_answer_streams_and_is_saved(make_brain, store):
     assert chat["title"] == "Привет"
 
 
+@pytest.mark.usefixtures("without_minibrain")
 def test_tool_round_trip_keeps_history_append_only(make_brain, store):
     brain, fake = make_brain([
         message_stream([
@@ -110,6 +113,7 @@ def test_fallbacks_can_be_disabled(make_brain, cfg):
     assert not any(t["name"].startswith("web_") for t in fake.requests[0]["tools"])
 
 
+@pytest.mark.usefixtures("without_minibrain")
 def test_stop_after_tool_call_keeps_claude_history_valid(make_brain, store):
     brain, fake = make_brain([
         message_stream([{"type": "tool_use", "id": "toolu_9", "name": "remember", "input": {"fact": "Хозяин любит чай"}}],

@@ -21,6 +21,8 @@ def test_default_build_is_onedir_without_console_and_without_models():
     assert args[args.index("--name") + 1] == "Jarvis"
     assert "--splash" not in args                               # заставка нужна только одному файлу
     assert any(a.endswith(f"web{b.SEP}altron/web") for a in args)   # интерфейс внутри сборки
+    for path in ("models/base", "training"):                    # JARVIS MiniBrain работает и в exe
+        assert any(a.endswith(f"{b.SEP}{path}") for a in args), path
     # тяжёлый faster-whisper в exe не попадает; моделей среди файлов нет вовсе
     excluded = {args[i + 1] for i, a in enumerate(args) if a == "--exclude-module"}
     assert {"faster_whisper", "ctranslate2", "torch"} <= excluded
