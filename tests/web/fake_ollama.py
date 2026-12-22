@@ -19,6 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MODEL = "fake:1b"
 WORD_DELAY = 0.09
+AFTER_TOOL = 0.0   # сколько ещё думать над результатом инструмента (настоящая модель думает секунды)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -76,6 +77,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         try:
             if last.get("role") == "tool":
+                time.sleep(AFTER_TOOL)
                 self._words("Запомнил. Буду иметь в виду.")
             elif "запомни" in ask and body.get("tools"):
                 time.sleep(0.5)
