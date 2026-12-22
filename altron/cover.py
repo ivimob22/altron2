@@ -33,17 +33,26 @@ def failed_text(why: str, log_path: str = "") -> str:
             + (f"\n\nПодробности — в журнале: {log_path}" if log_path else ""))
 
 
+def in_window_thread(window: Any, fn: Callable[[], None]) -> None:
+    """Выполнить fn в потоке окна Windows и дождаться.
+
+    Свойства окна (TopMost, Text, …) меняются только так. pythonnet отпускает GIL, когда вызывают метод .NET,
+    но не когда пишут свойство: фоновый поток держал бы GIL и ждал поток окна, а тот — GIL для своего
+    обработчика на Python (таймер pywebview, сдвиг окна, запрос страницы). Так Джарвис замирал бы целиком."""
+    from System import Func, Type  # noqa: PLC0415 — .NET: pywebview его уже загрузил
+
+    window.native.Invoke(Func[Type](fn))
+
+
 class WinForms:
     """Настоящее окно: надпись поверх WebView2 и его события. Методы можно звать из любого потока."""
 
     def __init__(self, window: Any):
-        self._form = window.native
+        self._window, self._form = window, window.native
         self._panel: Any = None
 
     def _ui(self, fn: Callable[[], None]) -> None:
-        from System import Func, Type  # noqa: PLC0415 — .NET: pywebview его уже загрузил
-
-        self._form.Invoke(Func[Type](fn))
+        in_window_thread(self._window, fn)
 
     def show(self, text: str, button: str = "", on_click: Callable[[], Any] | None = None) -> None:
         import System.Windows.Forms as F  # noqa: N812, PLC0415

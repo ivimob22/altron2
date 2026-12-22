@@ -631,3 +631,31 @@ def test_abort_after_closing_is_not_a_failure(slow_start, caplog):
     time.sleep(0.2)
     assert natives[0].tries == 0 and natives[0].log == [cover.STARTING]
     assert "следствие" in caplog.text and "не запустился" not in caplog.text
+
+
+def test_window_is_raised_only_in_its_own_thread(monkeypatch):
+    """pythonnet не отпускает GIL, пока пишет свойство окна: из чужого потока это изредка вешало бы всего Джарвиса."""
+    fake_sys(monkeypatch, "win32")
+    kind = object()
+    monkeypatch.setitem(sys.modules, "System", types.SimpleNamespace(Func={kind: lambda fn: fn}, Type=kind))
+
+    class Window(FakeWindow):
+        inside, raised = False, []
+
+        @property
+        def native(self):
+            return self
+
+        def Invoke(self, fn):  # noqa: N802 — как в WinForms: выполняет fn в потоке окна
+            self.inside = True
+            fn()
+            self.inside = False
+
+        def __setattr__(self, name, value):
+            if name == "on_top":
+                self.raised.append((value, self.inside))
+            else:
+                super().__setattr__(name, value)
+    w = Window("Джарвис", "")
+    desktop._bring_to_front(w)
+    assert w.shown == 1 and w.raised == [(True, True), (False, True)]

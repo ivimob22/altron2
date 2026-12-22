@@ -21,6 +21,7 @@ import pytest
 from .test_live_widget import run_child
 
 LIMIT_S = 150
+SHOWS = 150
 FROZEN_S = 25   # дольше 20 секунд, которые pywebview готов ждать сам: на этом проверка виджета и падала
 # Чужая программа держит тот же профиль WebView2 с другими параметрами — второй запуск получает отказ.
 BLOCKER = ("import sys, webview; webview.settings['REMOTE_DEBUGGING_PORT'] = 9347; "
@@ -29,15 +30,15 @@ BLOCKER = ("import sys, webview; webview.settings['REMOTE_DEBUGGING_PORT'] = 934
            "private_mode=False, storage_path=sys.argv[1])")
 
 
-def run_case(case: str, tmp_path: Path) -> dict:
+def run_case(case: str, tmp_path: Path, limit: float = LIMIT_S) -> dict:
     """Случай — в отдельном процессе: окну нужен главный поток."""
     shots = Path(os.environ.get("ALTRON_LIVE_SHOTS") or tmp_path / "shots")
     shots.mkdir(parents=True, exist_ok=True)
     out, log = tmp_path / "report.json", tmp_path / "log.txt"
     code = run_child([sys.executable, "-X", "utf8", "-m", "tests.test_live_window", case, str(tmp_path / "home"),
-                      str(out), str(shots)], log, LIMIT_S)
+                      str(out), str(shots), str(limit)], log, limit)
     print(log.read_text(encoding="utf-8", errors="replace")[-20000:])
-    assert code is not None, f"проверка не закончилась за {LIMIT_S} с: где она стоит — в журнале выше"
+    assert code is not None, f"проверка не закончилась за {limit} с: где она стоит — в журнале выше"
     r = json.loads(out.read_text(encoding="utf-8"))
     print(json.dumps(r, ensure_ascii=False, indent=1))
     assert "error" not in r, r["error"]
@@ -74,8 +75,15 @@ def test_dead_webview2_is_explained_in_window(tmp_path):
     assert r["opened"] == [r["url"]] and r["server"] and r["widget"] is False and r["code"] == 1
 
 
+@live
+def test_showing_window_never_freezes(tmp_path):
+    """Окно показывают (трей, клавиша, виджет), пока оно само занято: раньше Джарвис при этом изредка замирал."""
+    r = run_case("show", tmp_path, 75)
+    assert r["shown"] == SHOWS and r["moves"] > SHOWS and r["code"] == 0
+
+
 # ---------- сам случай ----------
-def main(case: str, home: str, out: str, shots: str) -> int:
+def main(case: str, home: str, out: str, shots: str, limit: str) -> int:
     import ctypes
     import logging
     from ctypes import wintypes
@@ -94,7 +102,7 @@ def main(case: str, home: str, out: str, shots: str) -> int:
     from .test_desktop import FakeHotkey, FakeServices, FakeTray
 
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    faulthandler.dump_traceback_later(LIMIT_S - 20)  # зависли — в журнале будет, где стоит каждый поток
+    faulthandler.dump_traceback_later(float(limit) - 15)  # зависли — в журнале будет, где стоит каждый поток
     port = desktop.free_port()
     (Path(home) / "config").mkdir(parents=True)
     (Path(home) / "config" / "config.yaml").write_text(
@@ -154,6 +162,27 @@ def main(case: str, home: str, out: str, shots: str) -> int:
         im.save(Path(shots) / f"{name}.png")
         return sum(n for n, c in im.getcolors(im.width * im.height) if min(c) > 180)
 
+    def hammer(window):
+        """Показывать окно много раз подряд, пока поток окна занят событиями (его непрерывно чуть-чуть двигают)."""
+        u, hwnd, stop, moves = ctypes.WinDLL("user32"), window.native.Handle.ToInt64(), threading.Event(), []
+        u.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND] + [ctypes.c_int] * 4 + [wintypes.UINT]
+        window.events.moved += lambda x, y: moves.append(x)
+
+        def jitter():
+            i = 0
+            while not stop.is_set():
+                i += 1
+                u.SetWindowPos(hwnd, None, 40 + i % 2, 40, 0, 0, 0x1 | 0x4 | 0x10 | 0x4000)  # только место, асинхронно
+                time.sleep(0.002)
+        threading.Thread(target=jitter, daemon=True).start()
+        for n in range(SHOWS):
+            FakeTray.made[0].actions["show"]()
+            report["shown"] = n + 1
+            if n % 25 == 0:
+                print("показано", n + 1, flush=True)
+        stop.set()
+        report["moves"] = len(moves)
+
     def driver():
         try:
             wait("окно не появилось", lambda: natives and report["cover"])
@@ -179,6 +208,9 @@ def main(case: str, home: str, out: str, shots: str) -> int:
             report["ui"] = True
             wait("виджет не открылся", lambda: widgets[0].window and widgets[0].window.events.loaded.is_set(), 30)
             report["widget"] = True
+            if case == "show":
+                hammer(window)
+                return
             time.sleep(1)
             bright(f"window-{case}-ready")
         except Exception as e:  # noqa: BLE001 — причина нужна в отчёте
@@ -187,7 +219,9 @@ def main(case: str, home: str, out: str, shots: str) -> int:
             closing.set()
             FakeTray.made[0].actions["quit"]()
 
-    if case == "slow":
+    if case == "show":
+        pass
+    elif case == "slow":
         threading.Thread(target=freeze_first, args=(FROZEN_S,), daemon=True).start()
     else:
         blocker = subprocess.Popen([sys.executable, "-X", "utf8", "-c", BLOCKER, str(cfg.data_dir / "webview")],
@@ -207,4 +241,4 @@ def main(case: str, home: str, out: str, shots: str) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(*sys.argv[1:5]))
+    sys.exit(main(*sys.argv[1:6]))

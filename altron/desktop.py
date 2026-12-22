@@ -311,9 +311,16 @@ def _bring_to_front(window: Any) -> None:
             step()
         except Exception:  # noqa: BLE001
             pass
-    try:  # Windows не даёт фоновой программе просто вытащить окно наверх — короткое «поверх всех» помогает
+    def on_top() -> None:
         window.on_top = True
         window.on_top = False
+
+    try:  # Windows не даёт фоновой программе просто вытащить окно наверх — короткое «поверх всех» помогает
+        if sys.platform == "win32":
+            from .cover import in_window_thread  # noqa: PLC0415
+            in_window_thread(window, on_top)  # прямо отсюда нельзя: Джарвис изредка замирал бы целиком
+        else:
+            on_top()
     except Exception:  # noqa: BLE001
         pass
 
