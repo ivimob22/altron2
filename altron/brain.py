@@ -23,6 +23,7 @@ import threading
 import time
 import traceback
 from collections import defaultdict
+from functools import partial
 from typing import Any, Iterator
 
 import anthropic
@@ -422,11 +423,13 @@ class Brain:
         if "claude" in brains and len(json.dumps(history, ensure_ascii=False)) > COMPACT_AT_CHARS:
             yield {"type": "tool", "name": "compact", "label": "Сжимаю длинный разговор"}
             try:
-                summary = self._summarize(display, summary)
-                history = []
+                short = self._summarize(display, summary)
+                if not short:
+                    raise ValueError("пустая сводка")  # отказ модели: без сводки разговор забылся бы
+                summary, history = short, []
                 self.store.save_chat(cid, api_messages=history, summary=summary)
-            except Exception:  # noqa: BLE001 — не вышло — продолжаем с полной историей
-                pass
+            except Exception as e:  # noqa: BLE001 — не вышло — продолжаем с полной историей
+                log.warning("разговор не сжался: %s: %s", type(e).__name__, e)
 
         # «Запомни …» — в долгую память сразу, кто бы ни отвечал: не зависит от того, вызовет ли модель remember.
         mem = self.memory
@@ -462,11 +465,12 @@ class Brain:
         self.store.save_chat(cid, api_messages=history, display=display, title=title)
 
         local = channel in ("web", "voice")
+        halted = partial(self._stopped, cid)
         tctx = ToolContext(cfg=self.cfg, store=self.store, bus=self.bus, source="web" if local else channel,
                            # опасные действия подтверждаются в окне Джарвиса; из Telegram и терминала — нет
-                           confirm=self.confirmations.ask if local else None,
-                           request=self.confirmations.request if local else None,
-                           stopped=lambda: self._stopped(cid), brain_obj=self, chat_id=cid, user_text=text,
+                           confirm=partial(self.confirmations.ask, stopped=halted) if local else None,
+                           request=partial(self.confirmations.request, stopped=halted) if local else None,
+                           stopped=halted, brain_obj=self, chat_id=cid, user_text=text,
                            grants=self._doc_grants[cid])
         answer_parts: list[str] = []
         used: list[str] = []

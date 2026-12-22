@@ -163,3 +163,12 @@ def test_speed_choice(app_client, store):
     assert client.post("/api/settings", json={"speed": "turbo"}).status_code == 400
     # Смена скорости не трогает выбор мозга.
     assert client.post("/api/settings", json={"brain": "auto"}).json()["speed"] == "fast"
+
+
+def test_other_sites_cannot_frame_the_window(app_client):
+    """Чужая страница не может вложить Джарвиса в себя и подставить щелчок по «Разрешить»."""
+    client, _ = app_client
+    for path in ("/", "/lab", "/api/status"):
+        h = client.get(path).headers
+        assert h["x-frame-options"] == "DENY" and "frame-ancestors 'none'" in h["content-security-policy"]
+        assert h["x-content-type-options"] == "nosniff"

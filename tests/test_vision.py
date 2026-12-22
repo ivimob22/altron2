@@ -172,3 +172,14 @@ def test_analyze_image_from_workspace_asks_before_sending(cfg, store):
     assert seen and seen[0]["kind"] == "docs" and seen[0]["payload"]["paths"] == ["кот.png"]
     out, err = run_tool(ctx, "analyze_image", {"path": "../x.png"})
     assert err
+
+
+def test_thinking_model_is_asked_not_to_think_about_pictures(cfg, store):
+    brain = Brain(cfg, store, EventBus(), http=None)
+    http = FakeHttp([], routes={"/api/version": {"version": "0.30.0"},
+                                "/api/show": {"capabilities": ["vision", "thinking", "completion"]},
+                                "/api/chat": {"message": {"content": "Кот"}}})
+    brain._http = http
+    brain.set_ollama("http://127.0.0.1:11434", "qwen3.5:4b-q4_K_M")
+    assert vision.analyze(brain, vision.prepare(png())[0], "", "general", "ollama", "qwen3.5:4b-q4_K_M")[0] == "Кот"
+    assert [c["body"]["think"] for c in http.calls if c["url"].endswith("/api/chat")] == [False]

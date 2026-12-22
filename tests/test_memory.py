@@ -212,3 +212,57 @@ def test_scheduler_removes_expired_facts(store):
     removed = ReminderLoop(store, bus).maintenance()
     assert [f["id"] for f in removed] == [old] and store.get_fact(keep) and not store.get_fact(old)
     assert q.get_nowait() == {"type": "memory_changed", "removed": [old]}
+
+
+# ---------- найдено при проверке проекта ----------
+def test_opposite_and_changed_facts_are_not_duplicates(mem, store):
+    mem.add("Хозяин ест рыбу")
+    r = mem.add("Хозяин не ест рыбу")
+    assert r["new"] and r["conflicts"]                      # сохранён и показан как противоречие
+    mem.add("День рождения мамы хозяина 5 мая")
+    r = mem.add("День рождения мамы хозяина 15 мая")
+    assert r["new"] and r["conflicts"]
+    assert not mem.duplicates()
+
+
+def test_repeated_fact_wakes_up_stale_and_expired(mem, store):
+    fid = mem.add("Хозяин ходит в бассейн")["id"]
+    store.update_fact(fid, stale=True)
+    r = mem.add("Хозяин ходит в бассейн")
+    assert r["id"] == fid and not r["fact"]["stale"]
+    store.update_fact(fid, expires="2020-01-01")
+    assert mem.add("Хозяин ходит в бассейн")["fact"]["expires"] == ""
+    assert mem.search("бассейн")
+
+
+def test_merge_is_safe_with_repeats_and_clashes(mem, store):
+    a = mem.add("Хозяин любит чай")["id"]
+    with pytest.raises(ValueError):
+        mem.merge([a, a])
+    assert store.get_fact(a)
+    b, c = mem.add("Хозяин пьёт чёрный чай по утрам")["id"], mem.add("У хозяина есть кот Барсик")["id"]
+    with pytest.raises(ValueError):
+        mem.merge([a, b], text="У хозяина есть кот Барсик")   # такой факт уже есть отдельно
+    assert store.get_fact(a) and store.get_fact(b) and store.get_fact(c)
+
+
+def test_import_keeps_priority_and_checks_before_replacing(mem, store):
+    mem.add("Хозяин любит чай")
+    with pytest.raises(ValueError):
+        mem.import_data({"facts": ["мусор", 5]}, mode="replace")   # ни одного факта — память не стираем
+    assert store.all_facts()
+    mem.import_data({"facts": [{"text": "неважное", "priority": 0}, {"text": "странное", "priority": 99, "uses": "много"}]},
+                    mode="replace")
+    assert {f["text"]: f["priority"] for f in store.all_facts()} == {"неважное": 0, "странное": 2}
+
+
+def test_backup_is_read_from_folder_with_special_characters(tmp_path):
+    from types import SimpleNamespace
+    folder = tmp_path / "папка #1 100%25"
+    folder.mkdir()
+    s = Store(folder / "altron.db")
+    s.add_fact("Хозяин любит чай")
+    name = s.backup(reason="test").name
+    cfg = SimpleNamespace(get=lambda *a: None, provider_key=lambda p: "")
+    assert Memory(cfg, s).read_backup(name)["facts"][0]["text"] == "Хозяин любит чай"
+    s.close()

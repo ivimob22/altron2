@@ -22,10 +22,18 @@ from . import apps as apps_mod
 from . import hardware, websearch, winctl
 from .config import Config
 from .events import EventBus
-from .storage import PROFILE_KEYS, Store, now_local
+from .storage import Store, now_local
 
 MAX_READ_CHARS = 100_000
 MAX_LIST_ENTRIES = 200
+MAX_READ_BYTES = 20 * 2**20
+# Это open_file не открывает: файл запустился бы как программа, а записать его могла сама модель (write_file)
+# по подсказке из чужого письма или страницы. Программы — только open_app, из списка программ системы.
+RUNNABLE = set("""exe com scr pif cpl msc msi msp mst msix msixbundle appx appxbundle appinstaller application gadget
+bat cmd ps1 ps1xml ps2 psc1 psd1 psm1 vb vbs vbe vbscript js jse mjs ws wsf wsc wsh sct hta chm hlp jar jnlp
+py pyw pyc pyz pyzw rb pl php sh bash ahk au3 reg inf lnk url website scf library-ms search-ms settingcontent-ms
+desktop dll ocx sys drv diagcab theme themepack rdp iso img vhd vhdx
+docm dotm xlsm xltm xlam xll xla pptm potm ppsm ppam sldm mdb accdb accde ade adp""".split())
 
 
 class ToolError(Exception):
@@ -197,7 +205,7 @@ def _propose_memories(ctx: ToolContext, facts: list, reason: str = "") -> str:
         if secret:
             skipped.append(f"один факт — {secret}, не предлагаю")
             continue
-        known = [f for f in mem.search(text, limit=1) if memory.semantic.similarity(text, f["text"]) >= memory.DUPLICATE]
+        known = [f for f in mem.search(text, limit=5) if memory.same_fact(text, f["text"])]
         if known:
             skipped.append(f"«{text[:60]}» — уже есть (#{known[0]['id']})")
             continue
@@ -348,14 +356,26 @@ def _list_files(ctx: ToolContext, path: str = ".") -> str:
     return "\n".join(lines) or "Папка пуста."
 
 
+def _is_document(path: Path) -> bool:
+    from .documents import FORMATS  # noqa: PLC0415
+
+    return path.suffix.lower() in FORMATS
+
+
 def _read_file(ctx: ToolContext, path: str) -> str:
+    from .documents import decode_text  # noqa: PLC0415
+
     target = _safe_path(ctx, path)
     if not target.is_file():
         raise ToolError(f"нет такого файла: {path}")
+    if target.stat().st_size > MAX_READ_BYTES:
+        raise ToolError(f"файл больше {MAX_READ_BYTES // 2**20} МБ — целиком не читаю. Для документов есть read_document")
     raw = target.read_bytes()
     if b"\x00" in raw[:4096]:
         raise ToolError("это не текстовый файл")
-    text = raw.decode("utf-8", errors="replace")
+    if _is_document(target):  # как и read_document: внешнему ИИ — только с согласия хозяина
+        _doc_consent(ctx, [target.relative_to(ctx.cfg.workspace).as_posix()], "содержимое документа")
+    text = decode_text(raw)
     if len(text) > MAX_READ_CHARS:
         return text[:MAX_READ_CHARS] + f"\n… [файл обрезан: показано {MAX_READ_CHARS} из {len(text)} символов]"
     return text
@@ -365,10 +385,27 @@ def _write_file(ctx: ToolContext, path: str, content: str, append: bool = False)
     target = _safe_path(ctx, path)
     if target == ctx.cfg.workspace or target.is_dir():
         raise ToolError("нужно имя файла, а не папки")
+    rel = target.relative_to(ctx.cfg.workspace).as_posix()
+    mode = "a" if append else "w"
+    text = content
+    if target.is_file() and target.stat().st_size:
+        if target.suffix.lower() in (".pdf", ".docx", ".xlsx"):
+            raise ToolError("это не текстовый файл: для PDF, Word и Excel — create_document и edit_document")
+        if not append and _is_document(target):
+            _ask(ctx, f"Перезаписать документ {rel}? Старая версия сохранится в data/doc_backups.")
+        _docs(ctx).backup(target)
+        if append:
+            old = target.read_bytes()
+            try:
+                old.decode("utf-8")
+            except UnicodeDecodeError:  # старая кодировка Windows: иначе в файле смешались бы две
+                from .documents import decode_text  # noqa: PLC0415
+
+                mode, text = "w", decode_text(old) + content
     target.parent.mkdir(parents=True, exist_ok=True)
-    with target.open("a" if append else "w", encoding="utf-8", newline="") as f:  # без подмены \n на \r\n в Windows
-        f.write(content)
-    return f"{'Дописал' if append else 'Сохранил'} {target.relative_to(ctx.cfg.workspace).as_posix()} " \
+    with target.open(mode, encoding="utf-8", newline="") as f:  # без подмены \n на \r\n в Windows
+        f.write(text)
+    return f"{'Дописал' if append else 'Сохранил'} {rel} " \
            f"({len(content)} символов)."
 
 
@@ -442,6 +479,11 @@ def _open_file(ctx: ToolContext, path: str = ".") -> str:
     target = _safe_path(ctx, path)
     if not target.exists():
         raise ToolError(f"нет такого файла или папки: {path}")
+    # Windows не замечает точки и пробелы в конце имени и поток после двоеточия: «x.bat.» — это x.bat
+    ext = target.name.split(":")[0].rstrip(". ").rpartition(".")[2].lower()
+    if not target.is_dir() and ext in RUNNABLE:
+        raise ToolError(f"файлы .{ext} запускаются как программы — сам такие не открываю. Хозяин может открыть его "
+                        "вручную из рабочей папки (open_file без path)")
     ctx.open_path(target)
     shown = target.relative_to(ctx.cfg.workspace).as_posix()
     return f"Открыл {'рабочую папку' if shown == '.' else shown}"
@@ -454,7 +496,7 @@ def _internet_search(ctx: ToolContext, query: str, count: int = 5) -> str:
         raise ToolError("пустой запрос")
     try:
         service, results = websearch.search(ctx.cfg, query, count=count,
-                                            lang=(ctx.store.profile().get("language") or "ru")[:2].lower())
+                                            lang=websearch.lang_code(ctx.store.profile().get("language", "")))
     except websearch.SearchError as e:
         raise ToolError(str(e)) from None
     return websearch.format_results(service, results)

@@ -384,7 +384,7 @@
   $("quickForm").addEventListener("submit", (e) => {
     e.preventDefault();
     const t = $("quickInput").value.trim();
-    if (!t) return;
+    if (!t || J.waitAnswer()) return;
     $("quickInput").value = "";
     J.send(t);
   });
@@ -505,6 +505,7 @@
 
   // Документ в разговор: если отвечает внешний ИИ — сначала понятное согласие (или запрет из настройки).
   async function askDocs(paths, text) {
+    if (J.waitAnswer()) return;
     const info = docs.info || {};
     const a = info.active || {};
     if (a.external && info.external === "never") {
@@ -549,10 +550,9 @@
       for (const h of r.items) {
         const snip = h.text.length > 360 ? h.text.slice(0, 360) + "…" : h.text;
         const p = el("div");
-        // подсветка найденных слов: текст безопасно экранируется, <mark> добавляется после
-        let html = J.esc(snip);
-        for (const w of words) html = html.replace(new RegExp(w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), (m) => `<mark>${m}</mark>`);
-        p.innerHTML = html;
+        // подсветка найденных слов: сначала режем сам текст, потом экранируем кусочки (нечётные — совпадения)
+        const re = words.length && new RegExp(`(${words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "gi");
+        p.innerHTML = re ? snip.split(re).map((t, i) => (i % 2 ? `<mark>${J.esc(t)}</mark>` : J.esc(t))).join("") : J.esc(snip);
         box.append(el("div", { class: "hit", onclick: () => previewDoc(h.path) }, el("div", { class: "loc", text: `${h.path} · ${h.loc || "фрагмент " + (h.n + 1)}` }), p));
       }
       loadDocsHistory();
@@ -1240,7 +1240,7 @@
       ans.innerHTML = J.markdown(r.answer);
       ans.append(el("div", { class: "muted small", text: `Смотрел ${J.BRAIN_NAMES[r.brain] || r.brain}${r.model ? " (" + r.model + ")" : ""}, картинка ${r.width}×${r.height}.` }),
         el("div", { class: "key-row" },
-          btn("Обсудить в разговоре", () => { visDlg.close(); J.send(`Вот что ты увидел на снимке${$("visQuestion").value ? ` (вопрос: «${$("visQuestion").value}»)` : ""}:\n\n${r.answer}\n\nОбъясни подробнее, что делать.`); }, "btn"),
+          btn("Обсудить в разговоре", () => { if (J.waitAnswer()) return; visDlg.close(); J.send(`Вот что ты увидел на снимке${$("visQuestion").value ? ` (вопрос: «${$("visQuestion").value}»)` : ""}:\n\n${r.answer}\n\nОбъясни подробнее, что делать.`); }, "btn"),
           btn("Решение — в память", () => offerSolution(r.answer), "btn ghost")));
       loadVision();
     } catch (e) {

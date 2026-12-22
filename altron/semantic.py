@@ -208,6 +208,14 @@ class Semantic:
             return None
         return s if s and s[1] else None
 
+    def allowed(self, kind: str) -> bool:
+        """Можно ли отправить тексты этой Ollama. Документы на чужой сервер — только с «Разрешать всегда»."""
+        from .providers import is_local_url, ollama_base  # noqa: PLC0415
+
+        s = self.ollama()
+        return bool(s) and (kind != "chunk" or is_local_url(ollama_base(s[0]))
+                            or self.store.get_setting("docs_external", "ask") == "always")
+
     def mode(self) -> dict:
         s = self.ollama()
         if s:
@@ -284,7 +292,7 @@ class Semantic:
         qf = features(query)
         scores = {ref: cosine_sparse(qf, CACHE.get(text)) for ref, text in items}
         dense: dict[int, float] = {}
-        if self.ollama():
+        if self.allowed(kind):
             try:
                 qv = self._embed([query])
                 vecs = self.vectors(kind, items)

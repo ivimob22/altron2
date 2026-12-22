@@ -365,6 +365,10 @@ def _ollama(brain: Any, model: str, prompt: str, b64: str) -> str:
     body = {"model": model, "stream": False, "keep_alive": s.keep_alive,
             "options": {**s.options(), "num_predict": 1200},
             "messages": [{"role": "user", "content": prompt, "images": [b64]}]}
+    # Размышляющей модели (qwen3.5) размышления выключаем: иначе они съедают весь предел и ответ пустой.
+    think = providers.think_param(brain.ollama_probe(s.url, model)["version"], caps, False) if "thinking" in (caps or ()) else None
+    if think is not None:
+        body["think"] = think
     try:
         data = brain._http("POST", f"{base}/api/chat", providers._ollama_headers(brain._ollama_key()), body,
                            timeout=providers.OLLAMA_TIMEOUT)

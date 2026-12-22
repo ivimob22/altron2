@@ -154,12 +154,28 @@ def _stems(text: str) -> list[str]:
     return out
 
 
+_NEGATION = re.compile(r"\b(?:не|нет|ни|без|никогда|not|no|never|without|\w+n't)\b", re.IGNORECASE)
+
+
+def _differs(a: str, b: str) -> bool:
+    """Почти одинаковые слова, но другой смысл: «ест» и «не ест», «5 мая» и «15 мая»."""
+    return bool(_NEGATION.search(a)) != bool(_NEGATION.search(b)) or \
+        sorted(re.findall(r"\d+", a)) != sorted(re.findall(r"\d+", b))
+
+
+def same_fact(a: str, b: str, threshold: float = DUPLICATE) -> bool:
+    """Повтор ли это: те же слова (с учётом форм) и тот же смысл — отрицание и числа совпадают."""
+    return semantic.similarity(a, b) >= threshold and not _differs(a, b)
+
+
 def conflicts(old: str, new: str) -> bool:
     """Похоже ли, что new заменяет old: то же однозначное свойство («живёт», «зовут», «работает»),
     но другое значение. Это только подсказка хозяину — сами факты не меняются."""
     a, b = _stems(old), _stems(new)
-    if not a or not b or set(a) == set(b):
+    if not a or not b:
         return False
+    if {s for s in a if not s.isdigit()} == {s for s in b if not s.isdigit()}:
+        return _differs(old, new)       # «ест» — «не ест», «5 мая» — «15 мая»
     shared = [s for s in a if s in b]
     single = any(s.startswith(p) or p.startswith(s) for s in shared for p in _SINGLE)
     return single and bool(set(a) - set(b)) and bool(set(b) - set(a))
@@ -170,6 +186,11 @@ def expires_in(days: int | float | None) -> str:
         return ""
     days = max(1, min(int(days), 3650))
     return (now_local().date() + dt.timedelta(days=days)).isoformat()
+
+
+def _int(value: Any, default: int) -> int:
+    """Неотрицательное целое из чужого файла; непонятное — default."""
+    return int(value) if str(value).isdecimal() else default
 
 
 def _alive(f: dict, today: str) -> bool:
@@ -210,11 +231,16 @@ class Memory:
         topic = clean_topic(topic) or guess_topic(text)
         priority = max(0, min(int(priority), 2))
         today = now_local().date().isoformat()
+        for f in self.store.all_facts():        # тот же факт, но устаревший или истёкший: он снова верен
+            if f["text"] == text and (f["stale"] or not _alive(f, today)):
+                self.store.update_fact(f["id"], stale=False, expires=expires)
         others = [f for f in self.store.all_facts() if _alive(f, today) and f["text"] != text]
         scored = sorted(((semantic.similarity(text, f["text"]), f) for f in others), key=lambda x: -x[0])
-        if scored and scored[0][0] >= DUPLICATE:
-            dup = scored[0][1]
+        dup = next((f for s, f in scored if s >= DUPLICATE and not _differs(text, f["text"])), None)
+        if dup:
             self.store.mark_used([dup["id"]])
+            if dup["stale"]:
+                self.store.update_fact(dup["id"], stale=False)
             if important and not dup["important"]:
                 self.store.update_fact(dup["id"], important=True)
             return {"id": dup["id"], "new": False, "duplicate_of": dup["id"], "similar": [], "conflicts": [],
@@ -225,7 +251,7 @@ class Memory:
             self.store.update_fact(fid, important=True)
         similar = [{"id": f["id"], "text": f["text"], "score": round(s, 2)} for s, f in scored[:5] if s >= SIMILAR]
         clash = [{"id": f["id"], "text": f["text"]} for s, f in scored[:12]
-                 if s >= 0.3 and f["category"] in ("", category) and conflicts(f["text"], text)]
+                 if s >= 0.3 and (s >= DUPLICATE or f["category"] in ("", category)) and conflicts(f["text"], text)]
         return {"id": fid, "new": new, "duplicate_of": None if new else fid, "similar": similar,
                 "conflicts": clash, "fact": self.store.get_fact(fid)}
 
@@ -286,7 +312,7 @@ class Memory:
                 continue
             group = [a]
             for b in facts[i + 1:]:
-                if b["id"] not in used and semantic.similarity(a["text"], b["text"]) >= threshold:
+                if b["id"] not in used and same_fact(a["text"], b["text"], threshold):
                     group.append(b)
                     used.add(b["id"])
             if len(group) > 1:
@@ -297,7 +323,7 @@ class Memory:
     def merge(self, ids: list[int], text: str | None = None) -> dict:
         """Объединить повторы: остаётся первый (с исправленным текстом, если дан), счётчики и отметки
         складываются, остальные удаляются."""
-        facts = [f for f in (self.store.get_fact(int(i)) for i in ids) if f]
+        facts = [f for f in (self.store.get_fact(i) for i in dict.fromkeys(int(i) for i in ids)) if f]
         if len(facts) < 2:
             raise ValueError("для объединения нужно хотя бы два факта")
         keep, rest = facts[0], facts[1:]
@@ -306,6 +332,9 @@ class Memory:
             secret = find_secret(text)
             if secret:
                 raise MemoryRefused(f"не сохраняю: похоже на {secret}")
+            mine = {f["id"] for f in facts}
+            if any(f["text"] == text and f["id"] not in mine for f in self.store.all_facts()):
+                raise ValueError("такой факт уже есть отдельно — добавьте его к объединяемым или измените текст")
         with self.store.tx() as con:
             for f in rest:
                 con.execute("DELETE FROM vectors WHERE kind = 'fact' AND ref = ?", (f["id"],))
@@ -402,6 +431,8 @@ class Memory:
             raise ValueError("это не файл памяти Джарвиса (нет списка facts)")
         if mode not in ("merge", "replace"):
             raise ValueError("mode: merge или replace")
+        if data["facts"] and not any(isinstance(f, dict) and str(f.get("text") or "").strip() for f in data["facts"]):
+            raise ValueError("в файле нет ни одного факта — память не тронута")
         backup = None
         if mode == "replace":
             backup = str(self.store.backup(reason="before-restore"))
@@ -420,7 +451,7 @@ class Memory:
             cat = raw.get("category") if raw.get("category") in CATEGORIES else ""
             fid, new = self.store.add_fact(text, category=cat or classify(text), topic=clean_topic(str(raw.get("topic") or "")),
                                            source=str(raw.get("source") or "восстановлено")[:120],
-                                           priority=int(raw.get("priority", 1) or 1) if str(raw.get("priority", 1)).isdigit() else 1,
+                                           priority=min(_int(raw.get("priority"), 1), 2),
                                            expires=str(raw.get("expires") or "")[:10])
             if not new:
                 skipped += 1
@@ -428,7 +459,7 @@ class Memory:
             with self.store.tx() as con:
                 con.execute("UPDATE facts SET created = ?, uses = ?, important = ?, stale = ? WHERE id = ?",
                             (str(raw.get("created") or now_local().isoformat(timespec="seconds"))[:19],
-                             int(raw.get("uses") or 0), int(bool(raw.get("important"))), int(bool(raw.get("stale"))),
+                             _int(raw.get("uses"), 0), int(bool(raw.get("important"))), int(bool(raw.get("stale"))),
                              fid))
             added += 1
         prof = data.get("profile")
@@ -456,7 +487,7 @@ class Memory:
         path = (folder / name).resolve()
         if path.parent != folder or not path.name.startswith("altron-") or path.suffix != ".db" or not path.is_file():
             raise ValueError("нет такой копии")
-        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        con = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)  # as_uri: пробелы, # и % в имени папки
         con.row_factory = sqlite3.Row
         try:
             cols = {r[1] for r in con.execute("PRAGMA table_info(facts)")}

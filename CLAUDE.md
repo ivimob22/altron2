@@ -60,6 +60,7 @@ Edge и Safari. Если в окне Джарвиса распознавание
   (с `tests/web/fake_ollama.py`); заглушки речи — только в этих проверках, не в окне.
 - Запуск программ (`altron/apps.py`) — только из списка программ системы (меню «Пуск», ярлыки рабочего стола)
   и консольных из `CONSOLE_APPS` (Claude Code и т. п., путь находится сам), без команд и параметров из запроса.
+  `open_file` не открывает программы и сценарии (`tools.RUNNABLE`): иначе модель запустила бы то, что сама записала.
   Поиск — по звучанию (`sound_key`, `ALIASES`): «клод код», «дискорд» находят Claude Code и Discord;
   проверки — `test_find_app_by_sound` в `tests/test_tools.py`.
 - Окна Windows (`altron/winctl.py`): закрыть окно и нажать кнопку — только через `ToolContext.confirm`
@@ -67,7 +68,10 @@ Edge и Safari. Если в окне Джарвиса распознавание
   Страницы «Параметров» — только из `SETTINGS_PAGES`. В тестах окна подменяются (`tests/test_tools.py`).
 - «Стоп»: `Brain.stop(chat_id)` → `/api/chat/stop`. Каждый цикл шагов у провайдеров проверяет
   `tctx.stopped()`, `run_tool` после «Стоп» ничего не запускает, а `_close_history` дописывает результаты
-  для незакрытых вызовов инструментов — история Claude остаётся правильной.
+  для незакрытых вызовов инструментов — история Claude остаётся правильной. Вопрос «Разрешить?» после «Стоп»
+  снимается сразу (`Confirmations.request(stopped=…)`).
+- Напоминания (`ReminderLoop`) ждут, пока появится получатель (`EventBus.receivers`: окно, трей, Telegram, терминал);
+  окно спрятано или не на переднем плане — уведомление трея (`desktop.on_reminder`).
 - Голос (`altron/voice.py`): движки грузятся лениво; модели не скачиваются сами (Whisper — только
   `/api/voice/whisper/download`, голоса Piper из `PIPER_CATALOG` — только `/api/voice/piper/download`, по кнопке).
   Микрофон включает только человек кнопкой. Сказанное голосом (`/api/chat` с `voice: true`) правится словарём
@@ -92,8 +96,11 @@ Edge и Safari. Если в окне Джарвиса распознавание
   виджеты — `WIDGETS`; данные виджетов только настоящие (без заглушек), обновляются, пока главная видна.
 - Документы (`altron/documents.py`): только в `workspace`, фрагменты + FTS5 + смысл; удаление — в `data/trash`,
   правка — после копии в `data/doc_backups`, перезапись — через `confirm`. Текст документа уходит во внешний
-  мозг только с согласия (`tools.DOCS_EXTERNAL`, `brain_external`, `allow_docs` у `/api/chat`).
-- Память 2.0 (`altron/memory.py`, `altron/semantic.py`): категории `CATEGORIES`, повторы `DUPLICATE`,
+  мозг только с согласия (`tools.DOCS_EXTERNAL`, `brain_external`, `allow_docs` у `/api/chat`); это же относится
+  к `read_file` и к модели смысла на чужом сервере Ollama (`Semantic.allowed`). `write_file` перезаписывает
+  документ через `confirm` и с копией. Удаление — только по точному пути, не через `find()`.
+- Память 2.0 (`altron/memory.py`, `altron/semantic.py`): категории `CATEGORIES`, повторы `DUPLICATE`
+  (только через `same_fact`: отрицание и числа должны совпадать),
   граф, проверка, копии. Секреты (`find_secret`) не сохраняются ни при каком пути; факты из документов и
   экрана — только `propose_memories` → карточка → человек отмечает. Модель смысла Ollama — по желанию.
 - Зрение (`altron/vision.py`): снимок только после `confirm` вида `screenshot` (предпросмотр, область,

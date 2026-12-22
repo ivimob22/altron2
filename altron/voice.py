@@ -37,6 +37,7 @@ import threading
 import urllib.request
 import wave
 from dataclasses import asdict, dataclass, fields
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any, Callable
 
@@ -252,7 +253,7 @@ def apply_fixes(text: str, fixes: str) -> str:
     except ValueError:
         return text
     for heard, meant in pairs:
-        pattern = r"\s+".join(re.escape(w).replace("е", "[её]").replace("ё", "[её]") for w in heard.lower().split())
+        pattern = r"\s+".join(re.sub("[её]", "[её]", re.escape(w)) for w in heard.lower().split())
         text = re.sub(rf"(?<!\w){pattern}(?!\w)", lambda _m, m=meant: m, text, flags=re.IGNORECASE)
     return text
 
@@ -626,10 +627,14 @@ class Voice:
                 part = folder / f"{name}{ext}.part"
                 with opener(url, timeout=60) as r, open(part, "wb") as f:
                     shutil.copyfileobj(r, f, 1 << 20)
+                size = (getattr(r, "headers", None) or {}).get("Content-Length")
+                if size and part.stat().st_size != int(size):  # связь оборвалась: половина голоса — не голос
+                    raise OSError("файл скачался не полностью")
                 part.replace(folder / f"{name}{ext}")
-        except OSError as e:
-            for leftover in folder.glob(f"{name}*.part"):
-                leftover.unlink(missing_ok=True)
+        except (OSError, HTTPException) as e:
+            for leftover in folder.glob(f"{name}*"):  # и .onnx.json без самого голоса
+                if leftover.suffix == ".part" or not (folder / f"{name}.onnx").exists():
+                    leftover.unlink(missing_ok=True)
             raise VoiceError(f"Не удалось скачать голос {name}: {e}") from None
         finally:
             self.download_lock.release()

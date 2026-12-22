@@ -16,6 +16,7 @@ import os
 import socket
 import sys
 import threading
+import urllib.parse
 import webbrowser
 
 from . import __version__
@@ -115,7 +116,7 @@ def _serve(cfg, store, bus, brain, no_browser: bool) -> int:
 
     url = f"http://{'127.0.0.1' if cfg.is_local_only else cfg.host}:{cfg.port}/"
     if cfg.token:
-        url += f"?token={cfg.token}"
+        url += "?" + urllib.parse.urlencode({"token": cfg.token})
     with socket.socket() as probe:
         busy = probe.connect_ex(("127.0.0.1", cfg.port)) == 0
     if busy:

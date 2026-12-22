@@ -6,9 +6,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
-import urllib.error
 import urllib.request
 from typing import Any
 
@@ -19,6 +19,7 @@ from .storage import Store
 
 API = "https://api.telegram.org/bot{token}/{method}"
 LIMIT = 4000
+log = logging.getLogger("altron.telegram")
 
 
 def split_text(text: str, limit: int = LIMIT) -> list[str]:
@@ -37,12 +38,14 @@ def split_text(text: str, limit: int = LIMIT) -> list[str]:
 
 
 class TelegramBot(threading.Thread):
+    RETRY = 5.0  # пауза после сбоя связи, сек
+
     def __init__(self, cfg: Config, store: Store, brain: Brain, bus: EventBus):
         super().__init__(name="altron-telegram", daemon=True)
         self.cfg, self.store, self.brain, self.bus = cfg, store, brain, bus
         self.token = cfg.telegram_token
         self.allowed = {int(x) for x in cfg.get("telegram.allowed_user_ids", []) or []}
-        self._stop = threading.Event()
+        self._halt = threading.Event()
         bus.on(self._on_event)
 
     # ---------- Telegram API ----------
@@ -90,7 +93,7 @@ class TelegramBot(threading.Thread):
             return
         try:
             self.call("sendChatAction", chat_id=chat_id, action="typing")
-        except (OSError, RuntimeError):
+        except Exception:  # noqa: BLE001 — «печатает…» не так важно
             pass
         cid = self._current_chat(chat_id) or self._new_chat(chat_id)
         _, answer, error = self.brain.ask(cid, text, channel=f"telegram:{chat_id}")
@@ -112,26 +115,28 @@ class TelegramBot(threading.Thread):
         for chat_id in targets:
             try:
                 self.send(chat_id, event.get("message") or event.get("text", ""))
-            except (OSError, RuntimeError):
-                pass
+            except Exception as e:  # noqa: BLE001 — остальным всё равно напомним
+                log.warning("напоминание не дошло в Telegram: %s", type(e).__name__)
 
     # ---------- цикл ----------
     def run(self) -> None:
         offset = 0
-        while not self._stop.is_set():
+        while not self._halt.is_set():
             try:
                 updates = self.call("getUpdates", net_timeout=40, offset=offset, timeout=30,
                                     allowed_updates=["message"])
-            except (OSError, RuntimeError, urllib.error.URLError):
-                self._stop.wait(5)
+            except Exception as e:  # noqa: BLE001 — обрыв связи или испорченный ответ: бот должен жить дальше
+                # только вид ошибки: в тексте мог бы оказаться адрес с токеном
+                log.warning("Telegram: %s — повторю", type(e).__name__)
+                self._halt.wait(self.RETRY)
                 continue
             for upd in updates or []:
                 offset = max(offset, upd["update_id"] + 1)
                 if "message" in upd:
                     try:
                         self.handle(upd["message"])
-                    except Exception:  # noqa: BLE001 — одно сообщение не должно ронять бота
-                        pass
+                    except Exception as e:  # noqa: BLE001 — одно сообщение не должно ронять бота
+                        log.warning("сообщение из Telegram не обработано: %s", type(e).__name__)
 
     def stop(self) -> None:
-        self._stop.set()
+        self._halt.set()

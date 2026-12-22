@@ -22,9 +22,11 @@ class ReminderLoop(threading.Thread):
     def __init__(self, store: Store, bus: EventBus, interval: float = 2.0):
         super().__init__(name="altron-reminders", daemon=True)
         self.store, self.bus, self.interval = store, bus, interval
-        self._stop = threading.Event()
+        self._halt = threading.Event()  # не _stop: так называется метод самого Thread
 
     def tick(self) -> list[dict]:
+        if not self.bus.receivers:
+            return []  # напомнить некому (окно ещё не открылось): подождёт, а не пропадёт
         fired = self.store.take_due_reminders()
         for r in fired:
             self.bus.publish({
@@ -43,17 +45,17 @@ class ReminderLoop(threading.Thread):
 
     def run(self) -> None:
         last_maintenance = 0.0
-        while not self._stop.wait(self.interval):
+        while not self._halt.wait(self.interval):
             try:
                 self.tick()
                 if time.monotonic() - last_maintenance > 3600:
                     last_maintenance = time.monotonic()
                     self.maintenance()
             except Exception:  # noqa: BLE001 — сбой одной проверки не должен останавливать напоминания
-                pass
+                log.exception("проверка напоминаний")
 
     def stop(self) -> None:
-        self._stop.set()
+        self._halt.set()
 
 
 class Services:

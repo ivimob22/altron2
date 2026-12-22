@@ -5,6 +5,14 @@ param([switch]$Autostart)
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
+# Ошибка программы (pip, venv) сама по себе скрипт не останавливает — проверяем код выхода.
+function Test-Step($what) {
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "Не получилось: $what (код $LASTEXITCODE). Проверьте интернет и место на диске и запустите install.ps1 ещё раз."
+        exit 1
+    }
+}
+
 $py = $null
 foreach ($cand in @("py -3", "python")) {
     $exe, $rest = $cand.Split(" ", 2)
@@ -23,10 +31,12 @@ $pyArgs = @($rest | Where-Object { $_ })
 if (-not (Test-Path "venv\Scripts\python.exe")) {
     Write-Host "-> Создаю окружение venv"
     & $exe @pyArgs -m venv venv
+    Test-Step "создать окружение venv"
 }
 Write-Host "-> Ставлю пакеты"
 & venv\Scripts\python.exe -m pip install --quiet --upgrade pip
 & venv\Scripts\python.exe -m pip install --quiet -r requirements.txt
+Test-Step "поставить пакеты"
 
 if (-not (Test-Path "config\config.yaml")) {
     Copy-Item "config\config.example.yaml" "config\config.yaml"

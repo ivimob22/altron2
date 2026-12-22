@@ -179,3 +179,16 @@ def test_main_model_error_is_not_retried(make_brain, store):
     evs = events_of(brain.run(None, "привет"))
     assert len(fake.requests) == 1
     assert "не найдена" in [e for e in evs if e["type"] == "error"][0]["message"]
+
+
+def test_empty_summary_does_not_erase_history(make_brain, store, monkeypatch):
+    from altron import brain as brain_mod
+    brain, fake = make_brain([message_stream([{"type": "text", "text": "Ок."}], "end_turn")])
+    monkeypatch.setattr(brain_mod, "COMPACT_AT_CHARS", 10)
+    monkeypatch.setattr(brain, "_summarize", lambda display, previous: "")
+    cid = store.create_chat()
+    old = [{"role": "user", "content": "старое"}, {"role": "assistant", "content": "помню"}]
+    store.save_chat(cid, api_messages=old, summary="прежнее")
+    list(brain.run(cid, "привет"))
+    chat = store.get_chat(cid)
+    assert chat["api_messages"][:2] == old and chat["summary"] == "прежнее"
