@@ -472,6 +472,18 @@
   <section id="windowBox" hidden>
     <h3>Окно и трей</h3>
     <label class="check"><input type="checkbox" id="closeToTray"> Крестик прячет окно в трей (Джарвис продолжает работать)</label>
+    <div id="widgetRow" hidden>
+      <label class="check"><input type="checkbox" id="widgetBox"> Виджет — ядро Джарвиса поверх всех программ</label>
+      <div class="hotkey-row">
+        <label for="widgetSize">Размер виджета</label>
+        <select id="widgetSize">
+          <option value="small">Маленький</option>
+          <option value="medium">Средний</option>
+          <option value="large">Большой</option>
+        </select>
+      </div>
+      <p class="muted small">Щелчок по ядру — говорите (или «замолчи», если он отвечает). Потяните — подвинуть, колёсико мыши — размер.</p>
+    </div>
     <label class="check"><input type="checkbox" id="autostartBox"> Запускать при входе в Windows (свёрнутым в трей)</label>
     <div class="hotkey-row">
       <label for="hotkeyInput">Клавиша вызова окна</label>

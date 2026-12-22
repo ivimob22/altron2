@@ -51,7 +51,7 @@ def test_status_reports_model_state_and_mode(make_client):
     client, brain, _, _ = make_client()
     st = client.get("/api/status").json()
     assert st["ollama"] == {"state": "idle", "message": ""}
-    assert st["app"] == {"window": False, "can_quit": False, "tray": False}
+    assert st["app"] == {"window": False, "can_quit": False, "tray": False, "widget": False}
     ollama = next(p for p in st["providers"] if p["id"] == "ollama")
     assert ollama["mode"] == "fast" and ollama["first"] is True
     assert ollama["settings"]["num_ctx"] == 8192 and ollama["settings"]["keep_alive"] == "10m"
@@ -141,7 +141,7 @@ def test_window_show_and_quit(make_client):
     assert client.post("/api/app/quit").status_code == 409
     shown, quit_ = threading.Event(), threading.Event()
     app.state.on_show, app.state.on_quit = shown.set, quit_.set
-    assert client.get("/api/status").json()["app"] == {"window": True, "can_quit": True, "tray": False}
+    assert client.get("/api/status").json()["app"] == {"window": True, "can_quit": True, "tray": False, "widget": False}
     assert client.post("/api/app/show").json() == {"ok": True} and shown.is_set()
     assert client.post("/api/app/quit").json()["ok"] is True
     assert quit_.wait(3)
