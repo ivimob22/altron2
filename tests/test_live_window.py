@@ -64,14 +64,15 @@ def test_slow_webview2_shows_splash_then_everything_works(tmp_path):
 @live
 def test_webview2_second_chance(tmp_path):
     r = run_case("second", tmp_path)
-    assert r["cover"] == ["Джарвис\n\nЗапускаюсь…", None] and r["fails"] == 1
+    # Неудач бывает и больше одной: load_url сам просит WebView2 запуститься ещё раз, не дожидаясь второй попытки.
+    assert r["cover"] == ["Джарвис\n\nЗапускаюсь…", None] and r["fails"] >= 1
     assert r["ui"] and r["widget"] and r["code"] == 0
 
 
 @live
 def test_dead_webview2_is_explained_in_window(tmp_path):
     r = run_case("dead", tmp_path)
-    assert r["fails"] == 2 and len(r["cover"]) == 2 and "Окно Джарвиса не открылось" in r["cover"][1]
+    assert r["fails"] >= 2 and len(r["cover"]) == 2 and "Окно Джарвиса не открылось" in r["cover"][1]
     assert r["bright"] > 300, "объяснение должно быть видно в окне"
     assert r["opened"] == [r["url"]] and r["server"] and r["widget"] is False and r["code"] == 1
 

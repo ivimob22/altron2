@@ -9,12 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [cold, frozen]
-        n: [1, 2]
-        include:
-          - {kind: cold, n: 3}
-          - {kind: cold, n: 4}
-          - {kind: frozen, n: 3}
+        n: [1, 2, 3, 4]
     runs-on: windows-latest
     timeout-minutes: 12
     steps:
@@ -25,20 +20,15 @@ jobs:
           cache: pip
           cache-dependency-path: requirements*.txt
       - run: python -m pip install -q -r requirements-dev.txt
-      - name: новый код, WebView2 заморожен на 25 с
-        if: matrix.kind == 'frozen'
-        env: {PYTHONUTF8: "1", ALTRON_LIVE_WIDGET: "1", ALTRON_LIVE_SHOTS: widget-shots}
-        shell: pwsh
-        run: |
-          $f = Start-Process python -ArgumentList "-m", "tests.slow_webview2", "25" -PassThru -NoNewWindow
-          python -m pytest -q -s -rs tests/test_live_widget.py
       - name: как в build.yml
-        if: matrix.kind == 'cold'
         env: {PYTHONUTF8: "1", ALTRON_LIVE_WIDGET: "1", ALTRON_LIVE_SHOTS: widget-shots}
         run: python -m pytest -q -s -rs --durations=0 tests/test_live_widget.py tests/test_live_window.py
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: shots-${{ matrix.kind }}-${{ matrix.n }}
-          path: widget-shots
-          if-no-files-found: ignore
+      - name: снимки в журнал
+        if: always() && matrix.n == 1
+        shell: python
+        run: |
+          import base64, glob, io, os
+          from PIL import Image
+          for f in sorted(glob.glob("widget-shots/window-*.png")):
+              im = Image.open(f).convert("RGB"); im.thumbnail((700, 700)); b = io.BytesIO(); im.save(b, "JPEG", quality=80)
+              print("SHOT", os.path.basename(f), base64.b64encode(b.getvalue()).decode())

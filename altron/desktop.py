@@ -566,13 +566,12 @@ def run(cfg: Any, store: Any, brain: Any, bus: Any, *, services: Any, create_app
             if smoke_test:
                 window.destroy()
             return
-        if not wait_window(window.events.shown):
-            return
         if server is not None:
             if not server.wait_ready():
                 why = f"{type(server.error).__name__}: {server.error}" if server.error else "сервер не ответил вовремя"
-                window.load_html(error_html(f"Не запустился внутренний сервер на порту {port}.\n{why}",
-                                            str(cfg.data_dir / "altron.log")))
+                if wait_window(window.events.shown):
+                    window.load_html(error_html(f"Не запустился внутренний сервер на порту {port}.\n{why}",
+                                                str(cfg.data_dir / "altron.log")))
                 result["code"] = 1
                 if smoke_test:
                     window.destroy()
@@ -583,7 +582,8 @@ def run(cfg: Any, store: Any, brain: Any, bus: Any, *, services: Any, create_app
                 combo = store.get_setting("hotkey", tray_mod.DEFAULT_HOTKEY)
                 if combo and sys.platform == "win32" and not hotkey.start(combo):
                     log.warning("глобальная клавиша: %s", hotkey.error)
-        window.load_url(url)
+        if wait_window(window.events.shown):
+            window.load_url(url)
         # Виджет — только после главного окна: два холодных WebView2 сразу не нужны, и без его страницы
         # нажатия на виджет некому выполнить.
         if holder.get("widget") and wait_window(window.events.loaded) and holder["widget"].enabled and not state["quitting"]:
