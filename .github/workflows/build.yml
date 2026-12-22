@@ -6,6 +6,11 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "Опубликовать выпуск в Releases (только из main, версия из altron/__init__.py)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -212,18 +217,28 @@ jobs:
             Jarvis-onefile.exe
           if-no-files-found: error
 
+  # Выпуск — по метке v* или вручную: Run workflow на main с галочкой publish (метку v<версия> ставит он сам).
   release:
     name: Выпуск
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main')
     needs: windows-exe
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src
       - uses: actions/download-artifact@v4
         with:
           name: Jarvis-windows
       - name: Опубликовать установщик и сборки в Releases
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" Jarvis-Setup.exe Jarvis-windows.zip $(ls Jarvis-onefile.exe 2>/dev/null) --repo "$GITHUB_REPOSITORY" --title "Джарвис $GITHUB_REF_NAME" --generate-notes
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
+            tag="v$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' src/altron/__init__.py)"
+            [ "$tag" != "v" ] || { echo "::error::не нашёл версию в altron/__init__.py"; exit 1; }
+          fi
+          gh release create "$tag" Jarvis-Setup.exe Jarvis-windows.zip $(ls Jarvis-onefile.exe 2>/dev/null) --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Джарвис $tag" --generate-notes

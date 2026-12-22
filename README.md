@@ -673,6 +673,7 @@ iscc /DAppVersion=2.5.0 packaging\altron.iss   # установщик Inno Setup
 CI ([`.github/workflows/build.yml`](.github/workflows/build.yml)): тесты на Linux и Windows, сборка папкой,
 проверка запуска, того, что данные лежат рядом с exe и голосовые движки на месте, проверка своего окна
 в WebView2, установщик с тихой установкой и удалением; один файл — для выпусков (тег `v*`) и ручного запуска.
+Выпуск в Releases — по тегу `v*` или вручную: Actions → build → Run workflow на `main` с галочкой publish.
 Тяжёлые модели в CI не загружаются.
 
 ---
