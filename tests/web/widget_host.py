@@ -100,6 +100,8 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=7795)
     port = ap.parse_args().port
+    # Окно сообщает виджету последнее состояние, а промежуточные склеивает: мгновенную команду на нём не увидеть.
+    fake_ollama.AFTER_TOOL = 1.5
     ollama = ThreadingHTTPServer(("127.0.0.1", 0), fake_ollama.Handler)
     threading.Thread(target=ollama.serve_forever, daemon=True).start()
 

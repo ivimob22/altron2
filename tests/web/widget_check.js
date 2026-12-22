@@ -4,7 +4,7 @@
 //   python tests/web/widget_host.py --port 7795 &
 //   node tests/web/widget_check.js http://127.0.0.1:7795 [папка для снимков]
 //
-// Окно и мышь Windows здесь подменены (widget_host.py); настоящее окно проверяет tests/test_widget_windows.py.
+// Окно и мышь Windows здесь подменены (widget_host.py); настоящее окно проверяет tests/test_live_widget.py.
 "use strict";
 
 let playwright;
@@ -50,6 +50,23 @@ function bridge() {
   window.pywebview = { api: Object.fromEntries(["drag", "release", "action", "resize"].map((n) => [n, call(n)])) };
 }
 
+// Журнал виджета: каждая смена состояния и отклик кольца на слова. Команда выполняется за десятую долю секунды:
+// если смотреть на состояние время от времени, его легко пропустить и ждать того, что уже прошло.
+function journal() {
+  window.__seen = []; window.__rang = false;
+  document.addEventListener("DOMContentLoaded", () => {
+    const html = document.documentElement, stage = document.getElementById("stage");
+    let ring = 0;
+    new MutationObserver(() => { const s = html.dataset.state; if (window.__seen[window.__seen.length - 1] !== s) window.__seen.push(s); })
+      .observe(html, { attributes: true, attributeFilter: ["data-state"] });
+    new MutationObserver(() => {                 // само кольцо только гаснет: ярче оно становится от слова
+      const e = parseFloat(stage.style.getPropertyValue("--e")) || 0;
+      if (html.dataset.state === "speaking" && e > ring) window.__rang = true;
+      ring = e;
+    }).observe(stage, { attributes: true, attributeFilter: ["style"] });
+  });
+}
+
 (async () => {
   const browser = await playwright.chromium.launch({ args: ["--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] });
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, permissions: ["microphone"] });
@@ -61,6 +78,7 @@ function bridge() {
   await main.goto(BASE + "/");
   await main.waitForFunction(() => document.body.dataset.ready === "1");
   await widget.addInitScript(bridge);
+  await widget.addInitScript(journal);
   await widget.setViewportSize({ width: 200, height: 200 });
   await widget.goto(BASE + "/widget");
   await widget.waitForFunction(() => document.body.dataset.ready === "1");
@@ -71,6 +89,14 @@ function bridge() {
     mic: document.documentElement.dataset.mic, notice: document.documentElement.dataset.notice,
     caption: document.getElementById("caption").hidden ? "" : document.getElementById("caption").textContent }));
   const wait = (s, ms = 9000) => widget.waitForFunction((x) => document.documentElement.dataset.state === x, s, { timeout: ms, polling: 20 }).then(() => true, () => false);
+  const mark = () => widget.evaluate(() => window.__seen.length);
+  const path = (from) => widget.evaluate((n) => window.__seen.slice(n).join(" → "), from);
+  // Прошло ли ядро через эти состояния в таком порядке, начиная с отметки mark() (между ними могут быть и другие).
+  const went = (from, states, ms = 9000) => widget.waitForFunction(([n, want]) => {
+    let i = 0;
+    for (const s of window.__seen.slice(n)) if (s === want[i]) i++;
+    return i === want.length;
+  }, [from, states], { timeout: ms, polling: 20 }).then(() => true, () => false);
   const shot = async (name) => { if (SHOTS) await widget.screenshot({ path: `${SHOTS}/${name}.png`, omitBackground: true }); };
   const press = async (dx = 0, dy = 0) => {        // мышь страницы и мышь «Windows» двигаются вместе
     const box = (await host()).box, x = box[0] + 100, y = box[1] + 90;
@@ -95,16 +121,16 @@ function bridge() {
   let v = await look();
   check("Слушает: красная точка микрофона и подпись", v.mic === "1" && v.caption === "слушаю" && v.core === "listening", JSON.stringify(v));
   await sleep(500); await shot("listening");
+  const said = await mark();
   await main.evaluate(() => window.__say("запомни, я люблю чай"));
-  check("Просьба принята: выполняет команду", await wait("executing") || (await look()).state === "speaking", (await look()).caption);
+  check("Просьба принята: выполняет команду", await went(said, ["executing"]), await path(said));
   await sleep(200); await shot("executing");
-  check("Ответ: ядро говорит", await wait("speaking"));
+  check("Ответ: ядро говорит", await went(said, ["executing", "speaking"]), await path(said));
   v = await look();
   check("Микрофон выключился после фразы", v.mic === "0", JSON.stringify(v));
-  await sleep(250);
-  check("Слова ответа отзываются в кольце", await widget.evaluate(() => parseFloat(document.getElementById("stage").style.getPropertyValue("--e")) > 0));
+  check("Слова ответа отзываются в кольце", await widget.waitForFunction(() => window.__rang, null, { timeout: 4000 }).then(() => true, () => false));
   await shot("speaking");
-  check("После ответа ядро успокоилось", (await wait("listening", 6000)) && (await wait("idle", 12000)), (await look()).state);
+  check("После ответа ядро успокоилось", (await went(said, ["executing", "speaking", "listening", "idle"], 18000)) && (await look()).state === "idle", await path(said));
 
   // ---------- щелчок, пока отвечает, — «замолчи» ----------
   await main.evaluate(() => { window.Jarvis.send("расскажи долго"); });
