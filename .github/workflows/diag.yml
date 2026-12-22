@@ -5,12 +5,11 @@ on:
 permissions:
   contents: read
 jobs:
-  d:
+  old-code-frozen:
     strategy:
       fail-fast: false
       matrix:
-        mode: [now, seq]
-        n: [1, 2, 3, 4, 5, 6, 7]
+        n: [1, 2, 3]
     runs-on: windows-latest
     timeout-minutes: 8
     steps:
@@ -21,14 +20,9 @@ jobs:
           cache: pip
           cache-dependency-path: requirements*.txt
       - run: python -m pip install -q -r requirements-dev.txt
-      - name: cold
-        env: {PYTHONUTF8: "1"}
-        run: python -m tests.diag_webview2 ${{ matrix.mode }}
-      - name: warm
-        if: always()
-        env: {PYTHONUTF8: "1"}
-        run: python -m tests.diag_webview2 ${{ matrix.mode }}
-      - name: early quit
-        if: always()
-        env: {PYTHONUTF8: "1"}
-        run: python -m tests.diag_webview2 ${{ matrix.mode }} early
+      - name: старый код, WebView2 заморожен на 25 с
+        env: {PYTHONUTF8: "1", ALTRON_LIVE_WIDGET: "1", ALTRON_LIVE_SHOTS: widget-shots}
+        shell: pwsh
+        run: |
+          $f = Start-Process python -ArgumentList "-m", "tests.slow_webview2", "25" -PassThru -NoNewWindow
+          python -m pytest -q -s -rs tests/test_live_widget.py
