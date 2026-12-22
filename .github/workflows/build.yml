@@ -107,6 +107,25 @@ jobs:
           if (-not $voice.available.sherpa.installed -or -not $voice.available.piper.installed) { throw "в сборке нет sherpa-onnx или Piper" }
           Write-Host "Голосовые движки в сборке: sherpa-onnx и Piper"
 
+      - name: Проверить голос в Jarvis.exe (кнопка «Включить голос» и распознавание)
+        # То же, что делает кнопка в окне: скачать русскую модель, включить её и распознать запись из её архива.
+        shell: pwsh
+        run: |
+          $name = "sherpa-onnx-zipformer-ru-int8-2025-04-20"
+          Invoke-WebRequest "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$name.tar.bz2" -OutFile "$env:RUNNER_TEMP\m.tar.bz2"
+          tar -xjf "$env:RUNNER_TEMP\m.tar.bz2" -C $env:RUNNER_TEMP "$name/test_wavs/1.wav"
+          if ($LASTEXITCODE -ne 0) { throw "архив модели не распаковался" }
+          $p = Start-Process dist\Jarvis\Jarvis.exe -ArgumentList "serve", "--no-browser", "--port", "7797" -PassThru
+          try {
+            foreach ($i in 1..40) { Start-Sleep -Seconds 1; try { $null = Invoke-RestMethod http://127.0.0.1:7797/api/status; break } catch {} }
+            $body = @{ model = $name } | ConvertTo-Json
+            $r = Invoke-RestMethod http://127.0.0.1:7797/api/voice/sherpa/setup -Method Post -ContentType "application/json" -Body $body -TimeoutSec 300
+            if ($r.settings.stt_engine -ne "sherpa") { throw "распознавание не включилось" }
+            $heard = Invoke-RestMethod http://127.0.0.1:7797/api/voice/transcribe -Method Post -ContentType "audio/wav" -InFile "$env:RUNNER_TEMP\$name\test_wavs\1.wav"
+            if ($heard.text -notmatch "[а-я]{3,}") { throw "не распознал запись: «$($heard.text)»" }
+            Write-Host "Jarvis.exe распознал: $($heard.text)"
+          } finally { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+
       - name: Проверить своё окно (WebView2)
         # Окно открывается, интерфейс загружается и оживает, потом окно закрывается само.
         # На серверах GitHub рабочего стола может не быть, поэтому выпуск этот шаг не останавливает.

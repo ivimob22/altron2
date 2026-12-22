@@ -307,3 +307,119 @@ def test_truncated_piper_download_is_not_kept(cfg, store):
         v.download_piper("ru_RU-irina-medium", opener=lambda url, timeout: Short(b"x" * 10))
     assert not voice.piper_voices(cfg.data_dir)
     assert not [p for p in (cfg.data_dir / "voice" / "piper").iterdir()]
+
+
+def sherpa_archive(files: dict[str, bytes]) -> bytes:
+    import io
+    import tarfile
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:bz2") as tar:
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+@pytest.fixture
+def small_model(monkeypatch):
+    """Каталог из одной крошечной «модели»: (имя, архив)."""
+    import hashlib
+    data = sherpa_archive({"m/encoder.int8.onnx": b"e", "m/decoder.onnx": b"d", "m/joiner.onnx": b"j", "m/tokens.txt": b"a 0",
+                           "m/test_wavs/0.wav": b"RIFF", "m/run.sh": b"echo", "../../evil.onnx": b"x"})
+    monkeypatch.setattr(voice, "SHERPA_CATALOG", {"tiny-ru": ("маленькая", 1, hashlib.sha256(data).hexdigest())})
+    return "tiny-ru", data
+
+
+def test_one_button_downloads_checks_and_enables_sherpa(client, cfg, store, small_model):
+    c, app = client
+    name, data = small_model
+    v = app.state.voice
+    urls, stages = [], []
+
+    class Engine(FakeEngine):
+        def __init__(self, *key):
+            super().__init__(*key)
+            stages.append(v.progress["stage"])
+
+    def opener(url, timeout):
+        urls.append(url)
+        return FakeResponse(data)
+    v._factory = Engine
+    assert c.get("/api/status").json()["voice_local"]["offer"] == {"name": name, "about": "маленькая", "mb": 1}
+    v.setup_sherpa(name, opener=opener)
+    folder = cfg.data_dir / "voice" / "sherpa"
+    assert urls == [voice.SHERPA_URL.format(name=name)] and urls[0].startswith("https://github.com/k2-fsa/sherpa-onnx/")
+    assert sorted(p.name for p in (folder / name).iterdir()) == ["decoder.onnx", "encoder.int8.onnx", "evil.onnx", "joiner.onnx", "tokens.txt"]
+    assert [p.name for p in folder.iterdir()] == [name] and not (cfg.data_dir / "evil.onnx").exists()   # без временных файлов
+    s = v.settings()
+    assert (s.stt_engine, s.sherpa_model) == ("sherpa", name) and stages == ["load"] and v.progress["stage"] == ""
+    # модель уже есть: кнопка в окне просто включает её, без скачивания
+    c.post("/api/voice/settings", json={"stt_engine": "browser"})
+    r = c.post("/api/voice/sherpa/setup", json={"model": name}).json()
+    assert r["settings"]["stt_engine"] == "sherpa" and r["local"]["models"] == [name] and len(urls) == 1
+    assert c.post("/api/voice/transcribe", content=tone(0.3)).json()["text"]
+    assert c.get("/api/voice/sherpa/progress").json()["stage"] == ""
+    for bad in ("../../evil", "нет-такой"):
+        assert c.post("/api/voice/sherpa/setup", json={"model": bad}).status_code == 400
+
+
+def test_broken_sherpa_download_changes_nothing(cfg, store, small_model):
+    name, data = small_model
+    v = voice.Voice(cfg, store, engine_factory=FakeEngine)
+    for bad in (data[:-20], b"<html>", b""):            # оборвалось, страница провайдера вместо файла, пусто
+        with pytest.raises(voice.VoiceError, match="не полностью"):
+            v.setup_sherpa(name, opener=lambda url, timeout, bad=bad: FakeResponse(bad))
+
+    def offline(url, timeout):
+        raise OSError("нет сети")
+    with pytest.raises(voice.VoiceError, match="нет сети"):
+        v.setup_sherpa(name, opener=offline)
+    assert not list((cfg.data_dir / "voice" / "sherpa").iterdir()) and v.settings().stt_engine == "browser"
+
+    def broken_engine(*key):
+        raise voice.VoiceError("не запустилась")
+    v._factory = broken_engine                          # скачалась, но не работает — остаётся прежнее распознавание
+    with pytest.raises(voice.VoiceError, match="не запустилась"):
+        v.setup_sherpa(name, opener=lambda url, timeout: FakeResponse(data))
+    assert v.settings().stt_engine == "browser" and v.progress["stage"] == "" and not v.download_lock.locked()
+
+
+def test_sherpa_is_not_downloaded_without_engine(cfg, store, small_model, monkeypatch):
+    monkeypatch.setattr(voice, "_importable", lambda name: False)
+
+    def opener(url, timeout):
+        raise AssertionError("качать незачем: движка нет")
+    with pytest.raises(voice.VoiceError, match="sherpa-onnx"):
+        voice.Voice(cfg, store).setup_sherpa(small_model[0], opener=opener)
+
+
+def test_sherpa_model_type_is_read_from_files(tmp_path, monkeypatch):
+    """Не тот тип или повреждённый файл завершают всю программу, поэтому тип читается из файлов до загрузки."""
+    import sys
+    import types
+    calls = []
+
+    class Recognizer:
+        @staticmethod
+        def from_transducer(**kw):
+            calls.append(kw["model_type"])
+            if len(calls) > 2:
+                raise RuntimeError("bad model")
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", types.SimpleNamespace(OfflineRecognizer=Recognizer))
+
+    def model(name, enc, dec):
+        d = tmp_path / name
+        d.mkdir()
+        for file, data in {"encoder.int8.onnx": enc, "decoder.onnx": dec, "joiner.onnx": b"j", "tokens.txt": b"a 0"}.items():
+            (d / file).write_bytes(data)
+        return d
+    zipformer = model("zipformer", b"..model_type zipformer2", b"..context_size..vocab_size")
+    voice.SherpaEngine(zipformer)
+    voice.SherpaEngine(model("giga", b"..vocab_size..pred_hidden..EncDecRNNTBPEModel", b"weights"))
+    assert calls == ["transducer", "nemo_transducer"]
+    with pytest.raises(voice.VoiceError, match="повреждены"):
+        voice.SherpaEngine(model("broken", b"half", b"half"))
+    assert len(calls) == 2                               # до библиотеки повреждённая модель не дошла
+    with pytest.raises(voice.VoiceError, match="bad model"):
+        voice.SherpaEngine(zipformer)

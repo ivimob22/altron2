@@ -111,6 +111,10 @@ class PiperVoiceIn(BaseModel):
     voice: str = Field(min_length=1, max_length=80)
 
 
+class SherpaModelIn(BaseModel):
+    model: str = Field(min_length=1, max_length=120)
+
+
 class KeyIn(BaseModel):
     key: str = Field(min_length=1, max_length=500)
     provider: str = "claude"
@@ -295,6 +299,7 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
             "ollama": brain.ollama_state,
             "app": app_info(),
             "voice_engines": voice.settings().public(),
+            "voice_local": voice_mod.local_stt(cfg.data_dir),   # можно ли слушать без распознавания браузера
         }
 
     @app.post("/api/chat")
@@ -793,6 +798,21 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
         except voice_mod.VoiceError as e:
             raise HTTPException(409, str(e)) from None
         return {"ok": True, "available": voice_mod.availability(cfg.data_dir)}
+
+    @app.post("/api/voice/sherpa/setup")
+    def voice_sherpa_setup(body: SherpaModelIn) -> dict:
+        """Кнопка «Включить голос»: скачать русскую модель из списка (если её нет), проверить и включить."""
+        try:
+            voice.setup_sherpa(body.model)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        except voice_mod.VoiceError as e:
+            raise HTTPException(409, str(e)) from None
+        return {"ok": True, "settings": voice.settings().public(), "local": voice_mod.local_stt(cfg.data_dir)}
+
+    @app.get("/api/voice/sherpa/progress")
+    def voice_sherpa_progress() -> dict:
+        return voice.progress
 
     @app.post("/api/voice/piper/download")
     def voice_piper_download(body: PiperVoiceIn) -> dict:
