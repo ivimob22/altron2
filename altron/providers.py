@@ -7,22 +7,32 @@
 Ollama — нейросеть на своём компьютере (или на своём сервере): без ключа, без денег и без
 интернета. Её ответ идёт потоком, по кусочкам, чтобы медленная модель не молчала до конца.
 
+Ответы Gemini и Grok тоже идут потоком (SSE). Временный сбой — перегрузка, обрыв связи — повторяется
+сам, пока модель ещё ничего не ответила. Чтение ответа идёт в отдельной нитке: «Стоп» действует сразу,
+даже если модель молчит.
+
 Запросы — обычный HTTP(S) без сторонних библиотек. Функции запроса подменяются в тестах.
 """
 from __future__ import annotations
 
+import http.client
 import json
+import logging
+import queue
 import re
 import socket
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any, Callable, Iterator
 
 from . import monitor
-from .tools import BY_NAME, TOOLS, ToolContext, run_tool
+from .tools import BY_NAME, TOOLS, ToolContext, offered, resolve_tool, run_calls
+
+log = logging.getLogger("altron")
 
 NAMES = {"claude": "Claude", "gemini": "Gemini", "grok": "Grok", "ollama": "Ollama"}
 KEY_PAGES = {
@@ -32,11 +42,18 @@ KEY_PAGES = {
     "ollama": "https://ollama.com/download",
 }
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+GEMINI_STREAM_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse"
 XAI_URL = "https://api.x.ai/v1"
 MAX_STEPS = 16
 TIMEOUT = 120
 OLLAMA_URL = "http://127.0.0.1:11434"
 OLLAMA_TIMEOUT = 600  # своя модель на слабом компьютере может долго загружаться и думать
+RETRY_DELAYS = (0.7, 2.0)   # паузы перед повторами после временного сбоя, секунды
+MAX_RETRY_WAIT = 8.0        # сервис просит ждать дольше — не ждём, отвечает другой мозг
+LOST = "поток ответа оборвался"
+MAX_EMPTY_RETRIES = 1       # повторов, если модель прислала пустой ответ
+FINAL_NOTE = ("Шагов сделано много, инструменты больше не вызывай. Ответь хозяину по тому, что уже узнал и сделал, "
+              "и честно скажи, что осталось.")
 
 NO_WEB_NOTE = """
 
@@ -60,51 +77,211 @@ def web_note(cfg: Any) -> str:
 class ProviderError(Exception):
     """Мозг не смог ответить. message — понятное хозяину объяснение.
 
-    kind — что случилось (для своей модели): memory — не хватило памяти, missing — модели нет,
-    version — нужна новая Ollama, offline — Ollama не отвечает, timeout — слишком долго, other — прочее."""
+    kind — что случилось: memory — не хватило памяти, missing — модели нет, version — нужна новая Ollama,
+    offline — нет связи, timeout — слишком долго, busy — сервис перегружен, limit — лимит или деньги,
+    auth — не подошёл ключ, empty — модель промолчала, other — прочее.
+    rest — сколько секунд нет смысла спрашивать этот мозг первым снова (0 — можно сразу)."""
 
-    def __init__(self, message: str, kind: str = "other"):
+    REST = {"offline": 45.0, "busy": 60.0, "timeout": 60.0, "limit": 60.0, "auth": 600.0}
+
+    def __init__(self, message: str, kind: str = "other", rest: float | None = None):
         super().__init__(message)
         self.message = message
         self.kind = kind
+        self.rest = self.REST.get(kind, 0.0) if rest is None else rest
+        self.cut = False  # связь пропала, когда часть ответа уже пришла: его можно продолжить
+
+    def after(self, partial: Any) -> "ProviderError":
+        """Отметить, что сбой случился посреди ответа (partial — уже полученное)."""
+        self.cut = bool(partial) and self.kind in ("offline", "busy")
+        return self
+
+    @property
+    def passing(self) -> bool:
+        """Сбой временный: тот же вопрос через минуту может получиться."""
+        return self.kind in ("offline", "busy", "timeout")
 
 
 class HttpError(Exception):
-    def __init__(self, status: int, body: str):
+    def __init__(self, status: int, body: str, retry_after: float | None = None):
         super().__init__(f"HTTP {status}")
         self.status = status
         self.body = body
+        self.retry_after = _retry_after(body) if retry_after is None else retry_after
+
+
+def _retry_after(body: str, header: str | None = None) -> float | None:
+    """Через сколько секунд сервис просит повторить: заголовок Retry-After или retryDelay у Google."""
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*", header or "") or \
+        re.search(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"', body or "")
+    return float(m.group(1)) if m else None
 
 
 Request = Callable[[str, str, dict, Any], Any]  # (method, url, headers, body) -> JSON
-Stream = Callable[[str, dict, Any], Iterator[dict]]  # (url, headers, body) -> куски ответа (NDJSON)
+Stream = Callable[[str, dict, Any], Iterator[dict]]  # (url, headers, body) -> куски ответа (NDJSON или SSE)
 
 
-def request_json(method: str, url: str, headers: dict, body: Any = None, timeout: float = TIMEOUT) -> Any:
+def _open(method: str, url: str, headers: dict, body: Any, timeout: float) -> Any:
     data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
     req = urllib.request.Request(url, data=data, method=method, headers={
         "Content-Type": "application/json", "User-Agent": "Jarvis/2.0", **headers})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 — адреса только из этого файла
-            return json.loads(resp.read().decode("utf-8") or "null")
+        return urllib.request.urlopen(req, timeout=timeout)  # noqa: S310 — адреса из этого файла или заданы хозяином
     except urllib.error.HTTPError as e:
-        raise HttpError(e.code, e.read().decode("utf-8", errors="replace")[:2000]) from None
+        text = e.read().decode("utf-8", errors="replace")[:4000]
+        raise HttpError(e.code, text, _retry_after(text, e.headers.get("Retry-After") if e.headers else None)) from None
+
+
+def request_json(method: str, url: str, headers: dict, body: Any = None, timeout: float = TIMEOUT) -> Any:
+    with _open(method, url, headers, body, timeout) as resp:
+        return json.loads(resp.read().decode("utf-8") or "null")
 
 
 def stream_ndjson(url: str, headers: dict, body: Any) -> Iterator[dict]:
     """POST и ответ построчно: каждая строка — JSON (так Ollama отдаёт ответ по мере готовности)."""
-    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(url, data=data, method="POST", headers={
-        "Content-Type": "application/json", "User-Agent": "Jarvis/2.0", **headers})
-    try:
-        resp = urllib.request.urlopen(req, timeout=OLLAMA_TIMEOUT)  # noqa: S310 — адрес задаёт хозяин
-    except urllib.error.HTTPError as e:
-        raise HttpError(e.code, e.read().decode("utf-8", errors="replace")[:2000]) from None
-    with resp:
+    with _open("POST", url, headers, body, OLLAMA_TIMEOUT) as resp:
+        started = False
         for line in resp:
             line = line.strip()
             if line:
-                yield json.loads(line.decode("utf-8"))
+                try:
+                    chunk = json.loads(line.decode("utf-8"))
+                except ValueError:
+                    if started:  # строка оборвалась на полуслове: это обрыв связи, а не чужой сервер
+                        raise ConnectionResetError(LOST) from None
+                    raise
+                started = True
+                yield chunk
+
+
+def stream_sse(url: str, headers: dict, body: Any) -> Iterator[dict]:
+    """POST и ответ потоком SSE («data: {…}»): так отвечают Gemini и Grok.
+    «[DONE]» (его присылает Grok) отдаётся как {"done": True}: ответ дошёл до конца."""
+    with _open("POST", url, {"Accept": "text/event-stream", **headers}, body, TIMEOUT) as resp:
+        data: list[str] = []
+        for raw in resp:
+            line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+            if line.startswith("data:"):
+                data.append(line[5:].lstrip())
+                continue
+            if line or not data:  # другие поля события (event, id) и комментарии не нужны
+                continue
+            text, data = "\n".join(data), []
+            if text == "[DONE]":
+                yield {"done": True}
+                return
+            yield json.loads(text)
+        if data:
+            try:
+                yield {"done": True} if data == ["[DONE]"] else json.loads("\n".join(data))
+            except ValueError:
+                raise ConnectionResetError(LOST) from None
+
+
+# ---------- повторы и «Стоп» ----------
+_NO_MONEY = re.compile(r"quota|billing|credit|spending|balance|insufficient|payment", re.IGNORECASE)
+
+
+def retry_wait(e: Exception, attempt: int) -> float | None:
+    """Сколько секунд подождать перед повтором запроса; None — повторять незачем (ошибка не пройдёт сама,
+    ждать слишком долго или повторов уже достаточно)."""
+    if attempt >= len(RETRY_DELAYS):
+        return None
+    delay = RETRY_DELAYS[attempt]
+    if isinstance(e, HttpError):
+        if e.status == 429:
+            if e.retry_after is not None:
+                return max(delay, e.retry_after) if e.retry_after <= MAX_RETRY_WAIT else None
+            return None if _NO_MONEY.search(e.body) else delay
+        return delay if e.status in (408, 500, 502, 503, 504, 529) else None
+    if isinstance(e, urllib.error.URLError):
+        e = e.reason if isinstance(e.reason, Exception) else e
+    if isinstance(e, (ConnectionRefusedError, socket.gaierror, TimeoutError)):
+        return None  # программа не запущена, нет интернета или уже ждали очень долго
+    return delay if isinstance(e, (ConnectionError, http.client.HTTPException)) else None
+
+
+def pause(seconds: float, stopped: Callable[[], bool]) -> bool:
+    """Подождать, прислушиваясь к «Стоп». False — хозяин остановил ответ."""
+    end = time.monotonic() + seconds
+    while not stopped():
+        left = end - time.monotonic()
+        if left <= 0:
+            return True
+        time.sleep(min(0.1, left))
+    return False
+
+
+def interruptible(source: Callable[[], Iterator[Any]], stopped: Callable[[], bool], poll: float = 0.1) -> Iterator[Any]:
+    """Читать поток ответа так, чтобы «Стоп» действовал сразу, даже пока модель молчит (грузится, думает):
+    само чтение идёт в отдельной нитке. После «Стоп» нитка закроет соединение на ближайшем куске ответа,
+    и генерация на стороне модели прекратится."""
+    items: queue.SimpleQueue = queue.SimpleQueue()
+    closed = threading.Event()
+
+    def read() -> None:
+        it = None
+        try:
+            it = iter(source())
+            for item in it:
+                if closed.is_set():
+                    break
+                items.put(("item", item))
+            items.put(("end", None))
+        except BaseException as e:  # noqa: BLE001 — ошибку поднимет тот, кто читает
+            items.put(("error", e))
+        finally:
+            if hasattr(it, "close"):
+                it.close()
+
+    threading.Thread(target=read, name="altron-model-stream", daemon=True).start()
+    try:
+        while not stopped():
+            try:
+                kind, value = items.get(timeout=poll)
+            except queue.Empty:
+                continue
+            if kind == "error":
+                raise value
+            if kind == "end":
+                return
+            yield value
+    finally:
+        closed.set()
+
+
+def with_retries(source: Callable[[], Iterator[Any]], stopped: Callable[[], bool], name: str,
+                 wait: Callable[[Exception, int], float | None] | None = None) -> Iterator[Any]:
+    """Поток ответа с повторами: временный сбой до первого куска повторяется после паузы, сбой посреди
+    ответа поднимается сразу — часть текста хозяин уже видит. wait — когда и что повторять (retry_wait)."""
+    attempt = 0
+    while True:
+        started = False
+        try:
+            for item in interruptible(source, stopped):
+                started = True
+                yield item
+            return
+        except Exception as e:  # noqa: BLE001
+            delay = None if started else (wait or retry_wait)(e, attempt)
+            if delay is None:
+                raise
+            attempt += 1
+            log.warning("%s: %s — повторяю через %.1f с", name, type(e).__name__, delay)
+        if not pause(delay, stopped):
+            return
+
+
+def record(brain: str, model: str, started: float, first: float | None, prompt: Any = None, tokens: Any = None,
+            cached: Any = None) -> None:
+    """Скорость ответа внешнего мозга — в журнал мониторинга (у Ollama счётчики свои, точные)."""
+    now = time.monotonic()
+    writing = now - first if first else 0
+    monitor.METRICS.add_generation(monitor.Generation(
+        model=model, brain=brain, at=time.time(), ttft_ms=round((first - started) * 1000, 1) if first else None,
+        prompt_tokens=prompt if isinstance(prompt, int) else None, tokens=tokens if isinstance(tokens, int) else None,
+        tokens_per_s=round(tokens / writing, 1) if isinstance(tokens, int) and tokens > 1 and writing > 0.05 else None,
+        total_ms=round((now - started) * 1000, 1), cached_tokens=cached if isinstance(cached, int) else None))
 
 
 def _api_message(body: str) -> str:
@@ -125,24 +302,34 @@ def explain(name: str, model: str, e: Exception) -> ProviderError:
         key_problem = e.status in (401, 403) or "API_KEY_INVALID" in e.body or "API key not valid" in e.body \
             or "Incorrect API key" in e.body
         if key_problem:
-            return ProviderError(f"Ключ {name} не подходит или у него нет доступа. Проверь ключ в настройках. ({msg})")
+            return ProviderError(f"Ключ {name} не подходит или у него нет доступа. Проверь ключ в настройках. ({msg})",
+                                 "auth")
         if e.status == 404:
-            return ProviderError(f"Модель {model} у {name} не найдена — поменяй её в config/config.yaml. ({msg})")
-        if e.status == 429:
-            return ProviderError(f"{name}: исчерпан лимит запросов или деньги на счёте. Подожди или пополни. ({msg})")
-        if e.status >= 500:
-            return ProviderError(f"{name} сейчас сбоит ({e.status}). Попробуй чуть позже.")
+            return ProviderError(f"Модель {model} у {name} не найдена — поменяй её в config/config.yaml. ({msg})",
+                                 rest=600)
+        if e.status in (402, 429):
+            rest = min(e.retry_after, 3600) if e.retry_after is not None else 600 if _NO_MONEY.search(e.body) else 60
+            return ProviderError(f"{name}: исчерпан лимит запросов или деньги на счёте. Подожди или пополни. ({msg})",
+                                 "limit", rest)
+        if e.status >= 500 or e.status == 408:
+            return ProviderError(f"{name} сейчас сбоит ({e.status}). Попробуй чуть позже.", "busy")
         return ProviderError(f"{name} не принял запрос ({e.status}): {msg}")
-    if isinstance(e, (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError)):
-        return ProviderError(f"Нет связи с {name}. Проверь интернет.")
+    if isinstance(e, TimeoutError):
+        return ProviderError(f"{name} слишком долго не отвечает. Попробуй чуть позже.", "timeout")
+    if isinstance(e, (urllib.error.URLError, ConnectionError, http.client.HTTPException)):
+        return ProviderError(f"Нет связи с {name}. Проверь интернет.", "offline")
     if isinstance(e, ProviderError):
         return e
     return ProviderError(f"{name}: непонятный ответ ({type(e).__name__}: {e})")
 
 
-def _tool_event(name: str) -> dict:
-    tool = BY_NAME.get(name)
-    return {"type": "tool", "name": name, "label": tool.label if tool else name}
+def _notice(label: str) -> dict:
+    return {"type": "tool", "name": "notice", "label": label}
+
+
+MANY_STEPS = "Шагов много — подвожу итог"
+CUT = "Ответ оборвался по лимиту длины — скажи «продолжи»"
+REFUSED = "Извини, с этим я помочь не могу."
 
 
 # ---------- Gemini ----------
@@ -167,9 +354,9 @@ def gemini_schema(schema: dict) -> dict:
     return out
 
 
-def gemini_tools() -> list[dict]:
+def gemini_tools(tools: list | None = None) -> list[dict]:
     decls = []
-    for t in TOOLS:
+    for t in TOOLS if tools is None else tools:
         d: dict[str, Any] = {"name": t.name, "description": t.description}
         if t.schema.get("properties"):
             d["parameters"] = gemini_schema(t.schema)
@@ -177,58 +364,94 @@ def gemini_tools() -> list[dict]:
     return [{"functionDeclarations": decls}]
 
 
+_GEMINI_REFUSALS = ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "RECITATION", "SPII")
+_NO_STREAM = (400, 404, 405, 501)  # так отвечает сервис или прокси, который не умеет отдавать ответ потоком
+
+
 def gemini_turn(*, key: str, model: str, system: str, transcript: list[dict], tctx: ToolContext,
-                request: Request = request_json) -> Iterator[dict]:
-    """transcript: [{"role": "user"|"assistant", "text": ...}], последний — текущее сообщение хозяина."""
+                request: Request = request_json, sse: Stream | None = None) -> Iterator[dict]:
+    """transcript: [{"role": "user"|"assistant", "text": ...}], последний — текущее сообщение хозяина.
+    sse — ответ потоком; None или отказ сервиса от потока — ответ целиком (request)."""
     contents = [{"role": "user" if m["role"] == "user" else "model", "parts": [{"text": m["text"]}]}
                 for m in transcript]
-    url = GEMINI_URL.format(model=urllib.parse.quote(model, safe=""))
-    for _ in range(MAX_STEPS):
+    quoted = urllib.parse.quote(model, safe="")
+    headers = {"x-goog-api-key": key}
+    tools = gemini_tools(offered(tctx.cfg))
+    steps = empty = 0
+    while True:
         if tctx.stopped():
             return
+        steps += 1
+        final = steps > MAX_STEPS
+        if final:
+            yield _notice(MANY_STEPS)
         body = {
-            "systemInstruction": {"parts": [{"text": system + web_note(tctx.cfg)}]},
+            "systemInstruction": {"parts": [{"text": system + web_note(tctx.cfg) + ("\n\n" + FINAL_NOTE if final else "")}]},
             "contents": contents,
-            "tools": gemini_tools(),
-            "toolConfig": {"functionCallingConfig": {"mode": "AUTO"}},
+            "tools": tools,
+            "toolConfig": {"functionCallingConfig": {"mode": "NONE" if final else "AUTO"}},
         }
+
+        def answer() -> Iterator[dict]:
+            if sse is not None:
+                return sse(GEMINI_STREAM_URL.format(model=quoted), headers, body)
+            return iter([request("POST", GEMINI_URL.format(model=quoted), headers, body)])
+
+        parts: list[dict] = []
+        finish = blocked = ""
+        usage: dict = {}
+        started, first = time.monotonic(), None
         try:
-            data = request("POST", url, {"x-goog-api-key": key}, body)
+            for chunk in with_retries(answer, tctx.stopped, "Gemini"):
+                chunk = chunk if isinstance(chunk, dict) else {}
+                if chunk.get("error"):
+                    err = chunk["error"] if isinstance(chunk["error"], dict) else {}
+                    raise HttpError(int(err.get("code") or 500), json.dumps(chunk, ensure_ascii=False))
+                usage = chunk.get("usageMetadata") or usage
+                blocked = str((chunk.get("promptFeedback") or {}).get("blockReason") or blocked)
+                candidate = (chunk.get("candidates") or [{}])[0]
+                finish = str(candidate.get("finishReason") or finish)
+                for p in (candidate.get("content") or {}).get("parts") or []:
+                    first = first or time.monotonic()
+                    parts.append(p)
+                    if p.get("text") and not p.get("thought"):
+                        yield {"type": "text", "text": p["text"]}
+            if sse is not None and parts and not finish and not tctx.stopped():
+                raise ConnectionResetError(LOST)  # соединение закрылось раньше конца ответа
         except Exception as e:  # noqa: BLE001
-            raise explain("Gemini", model, e) from None
-        candidates = (data or {}).get("candidates") or []
-        if not candidates:
-            reason = ((data or {}).get("promptFeedback") or {}).get("blockReason")
-            if reason:
-                yield {"type": "text", "text": "Извини, с этим я помочь не могу."}
+            if sse is not None and not parts and isinstance(e, HttpError) and e.status in _NO_STREAM \
+                    and "API_KEY" not in e.body:
+                sse, steps = None, steps - 1  # потоком не вышло — спрашиваем обычным запросом
+                continue
+            raise explain("Gemini", model, e).after(parts) from None
+        if tctx.stopped():
+            return
+        record("gemini", model, started, first, usage.get("promptTokenCount"), usage.get("candidatesTokenCount"),
+                usage.get("cachedContentTokenCount"))
+        calls = [p["functionCall"] for p in parts if isinstance(p.get("functionCall"), dict)]
+        said = any(p.get("text") and not p.get("thought") for p in parts)
+        if not calls and not said:
+            if blocked or finish in _GEMINI_REFUSALS:
+                yield {"type": "text", "text": REFUSED}
                 return
-            raise ProviderError("Gemini прислал пустой ответ.")
-        content = candidates[0].get("content") or {}
-        parts = content.get("parts") or []
-        if not parts:
-            if candidates[0].get("finishReason") in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "RECITATION"):
-                yield {"type": "text", "text": "Извини, с этим я помочь не могу."}
-                return
-            raise ProviderError("Gemini прислал пустой ответ.")
+            if empty < MAX_EMPTY_RETRIES and not final:  # Gemini иногда молчит или портит вызов — повтор помогает
+                empty, steps = empty + 1, steps - 1
+                continue
+            raise ProviderError("Gemini прислал пустой ответ.", "empty")
+        if finish == "MAX_TOKENS":
+            yield _notice(CUT)
+        if not calls or final:
+            return
         # Ответ модели уходит обратно как есть: в нём могут быть подписи размышлений.
         contents.append({"role": "model", "parts": parts})
-        for p in parts:
-            if p.get("text") and not p.get("thought"):
-                yield {"type": "text", "text": p["text"]}
-        calls = [p["functionCall"] for p in parts if "functionCall" in p]
-        if not calls:
-            return
+        results = yield from run_calls(tctx, [(c.get("name", ""), c.get("args") or {}) for c in calls])
         responses = []
-        for call in calls:
-            name = call.get("name", "")
-            yield _tool_event(name)
-            out, is_err = run_tool(tctx, name, call.get("args") or {})
-            fr: dict[str, Any] = {"name": name, "response": {"error" if is_err else "result": out}}
+        for call, (out, is_err) in zip(calls, results):
+            fr: dict[str, Any] = {"name": call.get("name", ""), "response": {"error" if is_err else "result": out}}
             if call.get("id"):
                 fr["id"] = call["id"]
             responses.append({"functionResponse": fr})
         contents.append({"role": "user", "parts": responses})
-    raise ProviderError("Слишком много шагов подряд — остановился. Уточни, что сделать дальше.")
 
 
 # ---------- Grok (xAI, формат как у OpenAI) ----------
@@ -237,13 +460,11 @@ def openai_tools(tools: list | None = None) -> list[dict]:
                                               "parameters": t.schema}} for t in (TOOLS if tools is None else tools)]
 
 
-_grok_model_cache: dict[str, str] = {}
+_grok_model_cache: dict[tuple[str, str], str] = {}  # (ключ, модель из настроек) → какая есть на самом деле
 
 
-def _pick_grok_model(key: str, request: Request) -> str | None:
+def _pick_grok_model(key: str, wanted: str, request: Request) -> str | None:
     """Если заданной модели нет, взять самую новую текстовую модель Grok из списка, доступного ключу."""
-    if key in _grok_model_cache:
-        return _grok_model_cache[key]
     try:
         data = request("GET", f"{XAI_URL}/models", {"Authorization": f"Bearer {key}"}, None)
     except Exception:  # noqa: BLE001
@@ -255,61 +476,115 @@ def _pick_grok_model(key: str, request: Request) -> str | None:
     if not usable:
         return None
     best = max(usable, key=lambda m: m.get("created", 0))["id"]
-    _grok_model_cache[key] = best
+    _grok_model_cache[(key, wanted)] = best
     return best
 
 
+def _merge_calls(calls: list[dict], delta: list) -> None:
+    """Собрать вызовы инструментов из кусков потока: имя приходит первым, аргументы могут идти по частям."""
+    for piece in delta[:64]:
+        if not isinstance(piece, dict):
+            continue
+        i = piece.get("index")
+        if not isinstance(i, int):  # без номера: новый id — новый вызов, иначе продолжение последнего
+            i = len(calls) if piece.get("id") or not calls else len(calls) - 1
+        while len(calls) <= min(i, 63):
+            calls.append({"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+        i, fn = min(i, 63), piece.get("function") or {}
+        calls[i]["id"] = piece.get("id") or calls[i]["id"]
+        calls[i]["function"]["name"] = fn.get("name") or calls[i]["function"]["name"]
+        calls[i]["function"]["arguments"] += fn.get("arguments") or ""
+
+
 def grok_turn(*, key: str, model: str, system: str, transcript: list[dict], tctx: ToolContext,
-              request: Request = request_json) -> Iterator[dict]:
+              request: Request = request_json, sse: Stream | None = None) -> Iterator[dict]:
+    """Ход разговора с Grok. sse — ответ потоком; None или отказ сервиса — ответ целиком (request)."""
     messages: list[dict] = [{"role": "system", "content": system + web_note(tctx.cfg)}]
     messages += [{"role": m["role"], "content": m["text"]} for m in transcript]
     headers = {"Authorization": f"Bearer {key}"}
+    tools = openai_tools(offered(tctx.cfg))
+    wanted, model = model, _grok_model_cache.get((key, model), model)
     model_retry = True
-    steps = 0
-    while steps < MAX_STEPS:
+    steps = empty = 0
+    while True:
         if tctx.stopped():
             return
         steps += 1
-        body = {"model": model, "messages": messages, "tools": openai_tools(), "tool_choice": "auto"}
+        final = steps > MAX_STEPS
+        if final:
+            yield _notice(MANY_STEPS)
+            messages.append({"role": "user", "content": FINAL_NOTE})
+        body = {"model": model, "messages": messages, "tools": tools, "tool_choice": "none" if final else "auto"}
+
+        def answer() -> Iterator[dict]:
+            if sse is not None:
+                return sse(f"{XAI_URL}/chat/completions", headers, {**body, "stream": True})
+            return iter([request("POST", f"{XAI_URL}/chat/completions", headers, body)])
+
+        text_parts: list[str] = []
+        calls: list[dict] = []
+        finish, refused = "", False
+        usage: dict = {}
+        started, first = time.monotonic(), None
         try:
-            data = request("POST", f"{XAI_URL}/chat/completions", headers, body)
-        except HttpError as e:
-            if e.status == 404 and model_retry:
-                model_retry = False
-                newer = _pick_grok_model(key, request)
-                if newer and newer != model:
-                    model = newer
-                    steps -= 1
-                    continue
-            raise explain("Grok", model, e) from None
+            for chunk in with_retries(answer, tctx.stopped, "Grok"):
+                chunk = chunk if isinstance(chunk, dict) else {}
+                if chunk.get("error"):
+                    raise HttpError(500, json.dumps(chunk, ensure_ascii=False))
+                usage = chunk.get("usage") or usage
+                finish = finish or ("stop" if chunk.get("done") else "")
+                choice = (chunk.get("choices") or [{}])[0]
+                finish = str(choice.get("finish_reason") or finish)
+                whole = choice.get("message")
+                msg = whole or choice.get("delta") or {}
+                refused = refused or bool(msg.get("refusal"))
+                if msg.get("content") or msg.get("tool_calls"):
+                    first = first or time.monotonic()
+                if msg.get("content"):
+                    text_parts.append(msg["content"])
+                    yield {"type": "text", "text": msg["content"]}
+                if whole:  # ответ целиком: вызовы возвращаются модели ровно такими, какими пришли
+                    calls = [c for c in msg.get("tool_calls") or [] if isinstance(c, dict)]
+                else:
+                    _merge_calls(calls, msg.get("tool_calls") or [])
+            if sse is not None and (text_parts or calls) and not finish and not tctx.stopped():
+                raise ConnectionResetError(LOST)  # соединение закрылось раньше конца ответа
         except Exception as e:  # noqa: BLE001
-            raise explain("Grok", model, e) from None
-        choices = (data or {}).get("choices") or []
-        if not choices:
-            raise ProviderError("Grok прислал пустой ответ.")
-        msg = choices[0].get("message") or {}
-        text = msg.get("content") or ""
-        calls = msg.get("tool_calls") or []
-        if text:
-            yield {"type": "text", "text": text}
-        if not calls:
-            if not text and msg.get("refusal"):
-                yield {"type": "text", "text": "Извини, с этим я помочь не могу."}
+            nothing_yet = not text_parts and not calls
+            if isinstance(e, HttpError) and e.status == 404 and model_retry and nothing_yet:
+                model_retry = False
+                newer = _pick_grok_model(key, wanted, request)
+                if newer and newer != model:
+                    model, steps = newer, steps - 1
+                    continue
+            if sse is not None and nothing_yet and isinstance(e, HttpError) and e.status in _NO_STREAM \
+                    and "API key" not in e.body:
+                sse, steps = None, steps - 1  # потоком не вышло — спрашиваем обычным запросом
+                continue
+            raise explain("Grok", model, e).after(text_parts or calls) from None
+        if tctx.stopped():
+            return
+        record("grok", model, started, first, usage.get("prompt_tokens"), usage.get("completion_tokens"),
+                (usage.get("prompt_tokens_details") or {}).get("cached_tokens"))
+        text = "".join(text_parts)
+        if not text and not calls:
+            if refused:
+                yield {"type": "text", "text": REFUSED}
+                return
+            if empty < MAX_EMPTY_RETRIES and not final:
+                empty, steps = empty + 1, steps - 1
+                continue
+            raise ProviderError("Grok прислал пустой ответ.", "empty")
+        if finish == "length":
+            yield _notice(CUT)
+        if not calls or final:
             return
         messages.append({"role": "assistant", "content": text, "tool_calls": calls})
-        for call in calls:
-            fn = call.get("function") or {}
-            name = fn.get("name", "")
-            try:
-                args = json.loads(fn.get("arguments") or "{}")
-            except ValueError:
-                out, is_err = "INVALID_INPUT: аргументы не читаются как JSON. Повтори вызов.", True
-            else:
-                yield _tool_event(name)
-                out, is_err = run_tool(tctx, name, args)
+        fns = [c.get("function") or {} for c in calls]
+        results = yield from run_calls(tctx, [(f.get("name", ""), f.get("arguments") or "{}") for f in fns])
+        for call, (out, is_err) in zip(calls, results):
             messages.append({"role": "tool", "tool_call_id": call.get("id", ""),
                              "content": ("Ошибка: " + out) if is_err else out})
-    raise ProviderError("Слишком много шагов подряд — остановился. Уточни, что сделать дальше.")
 
 
 # ---------- Ollama (своя модель на компьютере) ----------
@@ -332,7 +607,8 @@ TEMPLATE_TOKENS = 300       # разметка шаблона чата: роли
 TIGHT_ROOM_TOKENS = 1500    # меньше этого под разговор — модель помнит лишь пару последних реплик
 THINK_SINCE = (0, 9, 0)    # с этой версии Ollama понимает параметр think
 PROBE_TIMEOUT = 5          # проверка версии и модели не должна задерживать ответ
-MODES = ("fast", "smart")  # FAST — без размышлений; SMART — с размышлениями и моделью побольше
+# AUTO — по просьбе (router.py); FAST — без размышлений; SMART — с размышлениями и моделью побольше
+MODES = ("auto", "fast", "smart")
 _MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-/:]{0,199}$")
 _DURATION = re.compile(r"^(\d+(\.\d+)?(ns|us|µs|ms|s|m|h))+$")
 
@@ -363,7 +639,7 @@ def parse_ollama_param(name: str, value: Any) -> Any:
     if name == "mode":
         v = str(value or "").strip().lower()
         if v not in MODES:
-            raise ValueError("mode: fast или smart")
+            raise ValueError("mode: auto, fast или smart")
         return v
     if name == "smart_model":
         v = str(value or "").strip()
@@ -426,6 +702,16 @@ class OllamaSettings:
     @property
     def smart(self) -> bool:
         return self.mode == "smart"
+
+    def resolve(self, level: str, long: bool = False) -> "OllamaSettings":
+        """Настройки для этой просьбы. В AUTO трудная получает размышления (как SMART), а просьба написать текст —
+        больший предел длины; в FAST и SMART всё остаётся, как выбрал хозяин."""
+        if self.mode != "auto":
+            return self
+        if level == "hard":
+            return replace(self, mode="smart")
+        roomy = self.num_predict > 0 and (self.num_predict_smart < 0 or self.num_predict_smart > self.num_predict)
+        return replace(self, mode="fast", num_predict=self.num_predict_smart if long and roomy else self.num_predict)
 
     def options(self, smart: bool | None = None) -> dict:
         smart = self.smart if smart is None else smart
@@ -528,13 +814,13 @@ def explain_ollama(base: str, model: str, e: Exception) -> ProviderError:
             return ProviderError(f"Модели «{model}» не хватило памяти (видеокарты или оперативной). Закрой игры "
                                  "и тяжёлые программы, уменьши num_ctx в ⚙️ или выбери модель поменьше, "
                                  f"например {OLLAMA_RECOMMENDED}. ({msg})", "memory")
-        return ProviderError(f"Ollama не смогла ответить ({e.status}): {msg}")
+        return ProviderError(f"Ollama не смогла ответить ({e.status}): {msg}", "busy" if e.status == 503 else "other")
     if isinstance(e, (socket.timeout, TimeoutError)):
         return ProviderError(f"Модель «{model}» слишком долго не отвечает. Возьми модель поменьше "
                              "или подожди, пока она загрузится, и повтори.", "timeout")
-    if isinstance(e, (urllib.error.URLError, ConnectionError)):
+    if isinstance(e, (urllib.error.URLError, ConnectionError, http.client.HTTPException)):
         return ProviderError(f"Ollama не отвечает по адресу {base}. Запусти Ollama (на Windows и Mac — "
-                             "программа Ollama, в Linux — команда «ollama serve») и проверь адрес в ⚙️.", "offline")
+                             "программа Ollama, в Linux — команда «ollama serve») и проверь адрес в ⚙️.", "offline", 15)
     if isinstance(e, ValueError):
         return ProviderError(f"По адресу {base} отвечает что-то, но не Ollama. Проверь адрес в ⚙️.")
     return ProviderError(f"Ollama: непонятный ответ ({type(e).__name__}: {e})")
@@ -692,10 +978,110 @@ class ThinkFilter:
         return rest
 
 
-def _tool_args(raw: Any) -> Any:
-    if isinstance(raw, str):
-        return json.loads(raw or "{}")
-    return raw if raw is not None else {}
+class CallFilter:
+    """Ловит вызов инструмента, который модель написала обычным текстом: <tool_call>{…}</tool_call>,
+    <tool_call><function=…> или голый JSON {"name": …, "arguments": …}. Такое бывает у маленьких моделей
+    и с неподходящим шаблоном: без этого хозяин видел бы разметку, а просьба осталась бы невыполненной.
+
+    Вызовом считается только ответ, который с него начинается и целиком из вызовов состоит: разметка внутри
+    обычного текста (модель пересказывает файл или страницу) — это текст, выполнять её нельзя."""
+
+    TAGS = ("<tool_call>", "<function_call>", "<function=")
+    _JSON = re.compile(r'\{\s*"(?:name|function|tool)"\s*:')
+    _XML = re.compile(r"<function=([\w.-]+)>(.*?)(?:</function>|\Z)", re.DOTALL)
+    _PARAM = re.compile(r"<parameter=([\w.-]+)>\n?(.*?)\n?</parameter>", re.DOTALL)
+
+    def __init__(self) -> None:
+        self.buf = ""
+        self.state = "start"  # start — ещё неясно, held — похоже на вызов, text — обычный текст
+
+    def feed(self, chunk: str) -> str:
+        if self.state == "text":
+            return chunk
+        self.buf += chunk
+        head = self.buf.lstrip()
+        if self.state == "start" and head:
+            if head.startswith(self.TAGS) or self._JSON.match(head):
+                self.state = "held"
+            elif not (any(t.startswith(head) for t in self.TAGS) or (head[0] == "{" and len(head) < 24)):
+                self.state = "text"
+                out, self.buf = self.buf, ""
+                return out
+        return ""
+
+    def finish(self, known: set[str], quoted: str = "") -> tuple[str, list[dict]]:
+        """Конец ответа: (остаток обычного текста, вызовы). known — имена предложенных инструментов,
+        quoted — всё, что модель прочитала: повторённое оттуда — цитата, а не вызов."""
+        raw, self.buf = self.buf, ""
+        body = raw.strip()
+        if self.state != "held" or not body or body in quoted:
+            return raw, []
+        calls = self._parse(body)
+        if calls and all(resolve_tool(c["function"]["name"]) in known for c in calls):
+            return "", calls
+        return raw, []
+
+    def _parse(self, body: str) -> list[dict]:
+        found: list[dict] = []
+        if "<function=" in body:
+            rest = re.sub(r"</?tool_call>", "", self._XML.sub("", body)).strip()
+            if rest:
+                return []
+            return [{"function": {"name": n, "arguments": dict(self._PARAM.findall(args))}}
+                    for n, args in self._XML.findall(body)]
+        pieces = [p for p in re.split(r"</?(?:tool_call|function_call)>", body) if p.strip()]
+        for piece in pieces:
+            try:
+                data = json.loads(piece)
+            except ValueError:
+                return []
+            for item in data if isinstance(data, list) else [data]:
+                fn = item.get("function") if isinstance(item, dict) and isinstance(item.get("function"), dict) else item
+                name = (fn.get("name") or fn.get("tool") or fn.get("function")) if isinstance(fn, dict) else None
+                if not isinstance(name, str):
+                    return []
+                args = next((fn[k] for k in ("arguments", "parameters", "args") if k in fn), {})
+                if isinstance(args, str):
+                    try:
+                        args = json.loads(args or "{}")
+                    except ValueError:
+                        return []
+                found.append({"function": {"name": name, "arguments": args}})
+        return found
+
+
+def fit_messages(messages: list[dict], limit_tokens: int) -> list[dict]:
+    """Уместить разговор хода в окно своей модели. Результаты инструментов (документ, список программ) бывают
+    длиннее всего окна, и тогда Ollama молча выбросила бы начало — вместе с просьбой хозяина. Сокращаются
+    результаты: сначала прежних шагов, потом последнего. Исходный список не меняется."""
+    def size(ms: list[dict]) -> int:
+        return sum(estimate_tokens(str(m.get("content") or "")) + estimate_tokens(str(m.get("tool_calls") or "")) + 8
+                   for m in ms)
+
+    if size(messages) <= limit_tokens:
+        return messages
+    out = [dict(m) for m in messages]
+    tools = [i for i, m in enumerate(out) if m["role"] == "tool"]
+    last_step = max((i for i, m in enumerate(out) if m["role"] == "assistant" and m.get("tool_calls")), default=-1)
+    for i in [i for i in tools if i < last_step]:
+        if len(out[i]["content"]) > 340:
+            out[i]["content"] = out[i]["content"][:300].rstrip() + " […сокращено]"
+            if size(out) <= limit_tokens:
+                return out
+    fresh = [i for i in tools if i > last_step]
+    if fresh:
+        rest = size([m for i, m in enumerate(out) if i not in fresh])
+        share = max(700, int((limit_tokens - rest) * 2.5 / len(fresh)))
+        for i in fresh:
+            if len(out[i]["content"]) > share:
+                out[i]["content"] = (out[i]["content"][:share].rstrip()
+                                     + "\n[…дальше не поместилось в окно модели — запроси нужную часть отдельно]")
+    return out
+
+
+def _ollama_wait(e: Exception, attempt: int) -> float | None:
+    """Повторы для своей модели: очередь занята или обрыв связи — да; 500 — это память или поломка модели — нет."""
+    return None if isinstance(e, HttpError) and e.status == 500 else retry_wait(e, attempt)
 
 
 def ollama_turn(*, url: str, model: str, key: str, system: str, transcript: list[dict], tctx: ToolContext,
@@ -713,29 +1099,49 @@ def ollama_turn(*, url: str, model: str, key: str, system: str, transcript: list
     messages: list[dict] = [{"role": "system", "content": system + web_note(tctx.cfg)}]
     messages += [{"role": m["role"], "content": m["text"]} for m in transcript]
     headers = _ollama_headers(key)
+    tools = offered(tctx.cfg) if tools is None else tools
+    known = {t.name for t in tools}
+    schemas = openai_tools(tools)
+    predict = int((options or {}).get("num_predict") or -1)
+    window = int(num_ctx) - (predict if predict > 0 else int(num_ctx) // 4) - TEMPLATE_TOKENS
+    schema_tokens = estimate_tokens(json.dumps(schemas, ensure_ascii=False))
     use_tools = True
     use_think = think
-    steps = 0
-    while steps < MAX_STEPS:
+    steps = empty = 0
+    while True:
         if tctx.stopped():
             return
         steps += 1
-        body: dict[str, Any] = {"model": model, "messages": messages, "stream": True,
+        final = steps > MAX_STEPS
+        if final:
+            yield _notice(MANY_STEPS)
+            messages.append({"role": "user", "content": FINAL_NOTE})
+        with_tools = use_tools and not final
+        body: dict[str, Any] = {"model": model, "stream": True,
+                                "messages": fit_messages(messages, window - (schema_tokens if with_tools else 0)),
                                 "options": {"num_ctx": int(num_ctx), **(options or {})}}
         if keep_alive is not None:
             body["keep_alive"] = keep_alive
         if use_think is not None:
             body["think"] = use_think
-        if use_tools:
-            body["tools"] = openai_tools(tools)
+        if with_tools:
+            body["tools"] = schemas
         think_filter = ThinkFilter()
+        call_filter = CallFilter()
         text_parts: list[str] = []
         thinking: list[str] = []
         calls: list[dict] = []
-        done_reason = ""
+        done_reason, complete_answer = "", False
         started, first_token = time.monotonic(), None
+
+        def visible(piece: str) -> Iterator[dict]:
+            if piece and (text_parts or piece.strip()):
+                text_parts.append(piece)
+                yield {"type": "text", "text": piece}
+
         try:
-            for chunk in stream(f"{base}/api/chat", headers, body):
+            for chunk in with_retries(lambda: stream(f"{base}/api/chat", headers, body), tctx.stopped, "Ollama",
+                                      _ollama_wait):
                 if not isinstance(chunk, dict):
                     continue
                 if chunk.get("error"):
@@ -745,17 +1151,18 @@ def ollama_turn(*, url: str, model: str, key: str, system: str, transcript: list
                     first_token = time.monotonic()
                 if msg.get("thinking"):
                     if use_think and not thinking and not text_parts:
-                        yield {"type": "tool", "name": "notice", "label": "Размышляю"}
+                        yield _notice("Размышляю")
                     thinking.append(str(msg["thinking"]))
                 piece = think_filter.feed(msg.get("content") or "")
-                if piece and (text_parts or piece.strip()):
-                    text_parts.append(piece)
-                    yield {"type": "text", "text": piece}
+                yield from visible(call_filter.feed(piece) if with_tools else piece)
                 calls += [c for c in (msg.get("tool_calls") or []) if isinstance(c, dict)]
                 if chunk.get("done"):
+                    complete_answer = True
                     done_reason = str(chunk.get("done_reason") or "")
                     monitor.METRICS.add_generation(monitor.generation_from_chunk(
                         model, chunk, started=started, first_token=first_token, num_ctx=int(num_ctx)))
+            if not complete_answer and first_token is not None and not tctx.stopped():
+                raise ConnectionResetError(LOST)  # Ollama закрылась или упала посреди ответа
         except HttpError as e:
             nothing_yet = not text_parts
             if use_think is not None and e.status == 400 and "does not support thinking" in e.body and nothing_yet:
@@ -767,42 +1174,88 @@ def ollama_turn(*, url: str, model: str, key: str, system: str, transcript: list
                 use_tools = False
                 steps -= 1
                 messages[0]["content"] += NO_TOOLS_NOTE
-                yield {"type": "tool", "name": "notice", "label": f"«{model}» не умеет инструменты — отвечаю без них"}
+                yield _notice(f"«{model}» не умеет инструменты — отвечаю без них")
                 continue
             raise explain_ollama(base, model, e) from None
         except Exception as e:  # noqa: BLE001
-            raise explain_ollama(base, model, e) from None
+            raise explain_ollama(base, model, e).after(first_token) from None
         tail = think_filter.flush()
-        if tail and (text_parts or tail.strip()):
-            text_parts.append(tail)
-            yield {"type": "text", "text": tail}
-        text = "".join(text_parts)
-        if done_reason == "length":
-            yield {"type": "tool", "name": "notice",
-                   "label": "Ответ упёрся в лимит длины (num_predict) — его можно увеличить в ⚙️"}
-        if not calls:
-            if not text.strip():
-                if done_reason == "length" and thinking:
-                    raise ProviderError(f"Модель «{model}» так долго размышляла, что не успела ответить: увеличь "
-                                        "num_predict для SMART в ⚙️ или спроси в режиме FAST.")
-                raise ProviderError(f"Модель «{model}» ничего не ответила. Повтори или выбери другую модель.")
+        if with_tools:
+            tail = call_filter.feed(tail)
+            if not tctx.stopped():
+                rest, leaked = call_filter.finish(known, "\n".join(str(m.get("content") or "") for m in messages[1:]))
+                tail += rest
+                calls = calls or leaked
+        yield from visible(tail)
+        if tctx.stopped():
             return
+        text = "".join(text_parts)
+        if done_reason == "length" and text.strip():
+            yield _notice("Ответ упёрся в лимит длины (num_predict) — скажи «продолжи» или увеличь его в ⚙️")
+        if not calls or final:
+            if text.strip():
+                return
+            if empty < MAX_EMPTY_RETRIES and not final:
+                empty, steps = empty + 1, steps - 1
+                if done_reason == "length" and thinking and use_think:
+                    use_think = False  # весь предел ушёл на размышления — тот же вопрос без них
+                    yield _notice("Размышлял слишком долго — отвечаю сразу")
+                continue
+            if done_reason == "length" and thinking:
+                raise ProviderError(f"Модель «{model}» так долго размышляла, что не успела ответить: увеличь "
+                                    "num_predict для SMART в ⚙️ или спроси в режиме FAST.")
+            raise ProviderError(f"Модель «{model}» ничего не ответила. Повтори или выбери другую модель.",
+                                "empty")
         assistant: dict[str, Any] = {"role": "assistant", "content": text, "tool_calls": calls}
         if thinking:
             assistant["thinking"] = "".join(thinking)
         messages.append(assistant)
-        for call in calls:
-            fn = call.get("function") or {}
-            name = str(fn.get("name", ""))
-            try:
-                args = _tool_args(fn.get("arguments"))
-            except ValueError:
-                out, is_err = "INVALID_INPUT: аргументы не читаются как JSON. Повтори вызов.", True
-            else:
-                yield _tool_event(name)
-                out, is_err = run_tool(tctx, name, args)
-            reply = {"role": "tool", "tool_name": name, "content": ("Ошибка: " + out) if is_err else out}
+        fns = [c.get("function") or {} for c in calls]
+        results = yield from run_calls(tctx, [(str(f.get("name", "")),
+                                               {} if f.get("arguments") is None else f["arguments"]) for f in fns])
+        for call, fn, (out, is_err) in zip(calls, fns, results):
+            reply = {"role": "tool", "tool_name": str(fn.get("name", "")), "content": ("Ошибка: " + out) if is_err else out}
             if call.get("id"):
                 reply["tool_call_id"] = call["id"]
             messages.append(reply)
-    raise ProviderError("Слишком много шагов подряд — остановился. Уточни, что сделать дальше.")
+
+
+# ---------- один ответ без инструментов (пересказ разговора) ----------
+def complete(brain: str, *, key: str, model: str, system: str, text: str, max_tokens: int = 800,
+             request: Request = request_json) -> str:
+    """Ответ Gemini или Grok одним текстом: без истории, инструментов и потока. Сбой — ProviderError."""
+    try:
+        if brain == "gemini":
+            data = request("POST", GEMINI_URL.format(model=urllib.parse.quote(model, safe="")), {"x-goog-api-key": key}, {
+                "systemInstruction": {"parts": [{"text": system}]},
+                "contents": [{"role": "user", "parts": [{"text": text}]}]})
+            parts = (((data or {}).get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
+            return "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+        data = request("POST", f"{XAI_URL}/chat/completions", {"Authorization": f"Bearer {key}"}, {
+            "model": _grok_model_cache.get((key, model), model), "max_tokens": max_tokens,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": text}]})
+        return str((((data or {}).get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+    except Exception as e:  # noqa: BLE001
+        raise explain(NAMES.get(brain, brain), model, e) from None
+
+
+def ollama_complete(*, url: str, model: str, key: str, system: str, text: str, options: dict,
+                    keep_alive: int | str | None, think: bool | None, stopped: Callable[[], bool],
+                    stream: Stream = stream_ndjson) -> str | None:
+    """То же своей моделью. None — прервано (stopped): хозяин задал новый вопрос, и он важнее."""
+    base = ollama_base(url)
+    body: dict[str, Any] = {"model": model, "stream": True, "options": options,
+                            "messages": [{"role": "system", "content": system}, {"role": "user", "content": text}]}
+    if keep_alive is not None:
+        body["keep_alive"] = keep_alive
+    if think is not None:
+        body["think"] = think
+    out, visible = [], ThinkFilter()
+    try:
+        for chunk in interruptible(lambda: stream(f"{base}/api/chat", _ollama_headers(key), body), stopped):
+            if chunk.get("error"):
+                raise HttpError(500, json.dumps({"error": chunk["error"]}, ensure_ascii=False))
+            out.append(visible.feed((chunk.get("message") or {}).get("content") or ""))
+    except Exception as e:  # noqa: BLE001
+        raise explain_ollama(base, model, e) from None
+    return None if stopped() else ("".join(out) + visible.flush()).strip()

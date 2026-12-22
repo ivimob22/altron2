@@ -72,7 +72,8 @@ def test_chat_stream(app_client, store):
     r = client.post("/api/chat", json={"text": "Сделай что-нибудь", "voice": True})
     assert r.status_code == 200
     evs = [json.loads(line[6:]) for line in r.text.splitlines() if line.startswith("data: ")]
-    assert evs[0]["type"] == "chat" and evs[-1] == {"type": "done", "text": "Готово.", "brain": "claude"}
+    assert evs[0]["type"] == "chat" and evs[-1] == {"type": "done", "text": "Готово.", "brain": "claude",
+                                                        "model": "claude-opus-5-5"}
     chats = client.get("/api/chats").json()
     assert chats[0]["id"] == evs[0]["id"]
     msgs = client.get(f"/api/chats/{evs[0]['id']}").json()["messages"]
@@ -161,6 +162,10 @@ def test_speed_choice(app_client, store):
     assert claude["model"] == "claude-haiku-5-5"
     assert store.get_setting("speed") == "fast"
     assert client.post("/api/settings", json={"speed": "turbo"}).status_code == 400
+    # «Авто»: в карточке — основная модель, какая ответит на самом деле, решает просьба.
+    r = client.post("/api/settings", json={"speed": "auto"}).json()
+    assert r["speed"] == "auto" and next(p for p in r["providers"] if p["id"] == "claude")["model"] == "claude-opus-5-5"
+    client.post("/api/settings", json={"speed": "fast"})
     # Смена скорости не трогает выбор мозга.
     assert client.post("/api/settings", json={"brain": "auto"}).json()["speed"] == "fast"
 
@@ -172,3 +177,18 @@ def test_other_sites_cannot_frame_the_window(app_client):
         h = client.get(path).headers
         assert h["x-frame-options"] == "DENY" and "frame-ancestors 'none'" in h["content-security-policy"]
         assert h["x-content-type-options"] == "nosniff"
+
+
+def test_failed_brain_is_shown_and_new_key_wakes_it(cfg, store):
+    fake = FakeClaude([(401, {"type": "error", "error": {"type": "authentication_error", "message": "bad"}})])
+    bus = EventBus()
+    brain = Brain(cfg, store, bus, client=fake.client)
+    client = TestClient(create_app(cfg, store, brain, bus), base_url="http://127.0.0.1:7777")
+
+    def claude():
+        return next(p for p in client.get("/api/status").json()["providers"] if p["id"] == "claude")
+    assert claude()["resting"] == ""
+    client.post("/api/chat", json={"text": "Привет"})
+    assert "Ключ Anthropic" in claude()["resting"]
+    client.post("/api/key", json={"provider": "claude", "key": "sk-ant-api03-" + "z" * 40})
+    assert claude()["resting"] == ""

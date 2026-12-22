@@ -91,7 +91,7 @@ def test_ollama_streams_answer_and_uses_tools(ollama_brain, store):
     evs = list(brain.run(None, "Я люблю чай, сохрани это себе", "web"))  # без «запомни»: сохраняет модель
     assert [e["text"] for e in evs if e["type"] == "text"] == ["Запомнил: ", "ты любишь чай."]  # по кусочкам
     assert [e["label"] for e in evs if e["type"] == "tool"] == ["Запоминаю"]
-    assert evs[-1] == {"type": "done", "text": "Запомнил: ты любишь чай.", "brain": "ollama"}
+    assert evs[-1] == {"type": "done", "text": "Запомнил: ты любишь чай.", "brain": "ollama", "model": "altron"}
     assert store.list_facts()[0]["text"] == "Хозяин любит чай"
 
     first, second = stream.calls
@@ -399,7 +399,7 @@ def test_stop_cuts_ollama_answer_and_keeps_partial_text(ollama_brain, store):
         if ev["type"] == "text" and ev["text"] == "Два. ":
             brain.stop(evs[0]["id"])
     assert texts(evs) == "Раз. Два. "
-    assert evs[-1] == {"type": "done", "text": "Раз. Два.", "brain": "ollama"}
+    assert evs[-1] == {"type": "done", "text": "Раз. Два.", "brain": "ollama", "model": "altron"}
     chat = store.get_chat(evs[0]["id"])
     assert chat["display"][-1]["text"] == "Раз. Два." and "Остановлено" in chat["display"][-1]["tools"]
     assert "остановил" in chat["api_messages"][-1]["content"][0]["text"]

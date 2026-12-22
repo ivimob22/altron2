@@ -35,9 +35,28 @@ Edge и Safari. Если в окне Джарвиса распознавание
   в сообщении хозяина. Не вставляй в `SYSTEM_PROMPT` дату, профиль или воспоминания.
 - Новый инструмент: функция и запись `Tool(...)` в `altron/tools.py`, тест в `tests/test_tools.py`.
   Схема должна переводиться и для Gemini (`providers.gemini_schema`): простые типы, без `oneOf`/`$ref`.
-- Gemini, Grok и Ollama (`altron/providers.py`) видят разговор, собранный из `display` (последние 40 сообщений,
-  у Ollama — сколько влезет в `ollama_num_ctx`); после их ответа в историю Claude дописывается текст ответа,
-  чтобы Claude мог продолжить тот же разговор.
+- Gemini, Grok и Ollama (`altron/providers.py`) видят разговор, собранный из `display` (`altron/dialog.py`): пересказ
+  первых `summary_upto` сообщений и остальное дословно (Gemini и Grok — до `CLOUD_HISTORY_CHARS`, Ollama — сколько
+  влезет в `ollama_num_ctx`); после их ответа в историю Claude дописывается текст ответа, чтобы Claude мог
+  продолжить тот же разговор.
+- Пересказ (`Brain._digest`) делается в фоне после ответа тем же мозгом, который отвечал; сказанное своей моделью
+  внешнему мозгу ради пересказа не отправляется. `summary` и `summary_upto` пишутся одной записью. Новый вопрос отменяет
+  пересказ своей моделью. Сжатие истории Claude (`Brain._compact`) оставляет последние реплики дословно.
+- Сбои: `ProviderError.kind` и `rest`; временные повторяются (`providers.retry_wait`, паузы `RETRY_DELAYS`), пока модель
+  ничего не ответила; обрыв посреди ответа (`ProviderError.cut`, у Claude — `RESUME_NOTE`) продолжается один раз с того
+  же места; поток без признака конца — это обрыв, а не полный ответ. Сбоивший мозг `Brain._order` ставит в конец,
+  `Brain.wake` возвращает (новый ключ, выбор в окне). Настройки и порядок в окне — `candidates()`, без усталости.
+- Передача хода другому мозгу идёт с журналом сделанного (`ToolContext.journal`, `dialog.handover_note`): одинаковый
+  меняющий вызов второй раз не выполняется (`tools._repeated`). Прочитанное своей моделью (`PRIVATE_SOURCES`) внешнему
+  мозгу не передаётся ни в записке, ни через журнал. Новый инструмент, который только читает, — в `READ_ONLY`; отдаёт
+  документы, экран или чужие разговоры — ещё и в `PRIVATE_SOURCES`.
+- Чтение ответа идёт в отдельной нитке (`providers.interruptible`), чтобы «Стоп» действовал, пока модель молчит.
+- «Авто» (`speed: auto`, `ollama_mode: auto`) — правила в `altron/router.py`, без запросов к модели: `simple` — только
+  заведомо простое. Меняешь правила — дополни `test_difficulty` в `tests/test_brain2.py`.
+- Подсказка — части `prompts._PARTS`: Claude, Gemini и Grok получают `SYSTEM_PROMPT` целиком, Ollama — `system_prompt(…)`
+  только с разделами о данных ей инструментах.
+- Маленькие модели пишут вызов инструмента текстом: `providers.CallFilter` принимает его, только если ответ целиком состоит
+  из вызова и он не процитирован из прочитанного. Не ослабляй: иначе команду выполнил бы текст из файла или страницы.
 - Ollama: `/api/chat` потоком (`stream_ndjson`, в тестах — `FakeStream`), ключ не нужен; адрес, модель и параметры
   из окна настроек хранятся в базе и важнее `config.yaml` (`Brain.ollama_settings()` → `providers.OllamaSettings`).
   Модель без инструментов (`does not support tools`) отвечает без них; `<think>…</think>` вырезается.
@@ -48,8 +67,9 @@ Edge и Safari. Если в окне Джарвиса распознавание
 - Своё окно — `altron/desktop.py` (pywebview): окно в главном потоке, сервер и службы (`scheduler.Services`)
   в фоновых. В тестах pywebview и реестр подменяются (`tests/test_desktop.py`). Пустого окна быть не должно:
   сначала заставка, потом интерфейс или страница с ошибкой.
-- Скорость Claude (`Brain.claude_setup`, окно ⚙️ «Скорость Claude»): `fast` — `fast_model` с `effort: low`;
-  если Anthropic сразу отказала быстрой модели (400/403/404), тот же шаг повторяет основная `model`.
+- Скорость Claude (`Brain.claude_setup`, окно ⚙️ «Скорость Claude»): `auto` — по просьбе; `fast` — `fast_model` с `effort: low`;
+  если Anthropic сразу отказала быстрой модели (400/403/404) или та отказалась отвечать, тот же шаг повторяет
+  основная `model`. У Haiku нет запасной модели на сервере — `fallbacks` ей не отправляется.
 - Вход без ключа — `ant auth login` (аккаунт Console, `config.anthropic_login_exists`). Подписку Claude Pro/Max
   (claude.ai) в Джарвиса не встраивай: Anthropic разрешает её только в своих приложениях.
 - Виджет — `altron/widget.py` и `altron/web/widget.*` (только Windows): второе окно pywebview, круглое и прозрачное.
@@ -65,7 +85,7 @@ Edge и Safari. Если в окне Джарвиса распознавание
   Состояния — записи `LOOKS` (все 7 состояний окна), настройки — `PlasmaCore.configure()`, `localStorage["altron.plasma"]`.
   Лаборатория — `/lab` (`plasma-lab.*`); не удаляй её. Никаких картинок, GIF и видео вместо анимации.
   Проверка в браузере: `node tests/web/plasma_core_check.js <адрес>` и `tests/web/window_scenarios_check.js`
-  (с `tests/web/fake_ollama.py`); заглушки речи — только в этих проверках, не в окне.
+  (с `tests/web/fake_ollama.py`), режимы и подписи моделей — `tests/web/brain_ui_check.js`; заглушки речи — только в этих проверках, не в окне.
 - Запуск программ (`altron/apps.py`) — только из списка программ системы (меню «Пуск», ярлыки рабочего стола)
   и консольных из `CONSOLE_APPS` (Claude Code и т. п., путь находится сам), без команд и параметров из запроса.
   `open_file` не открывает программы и сценарии (`tools.RUNNABLE`): иначе модель запустила бы то, что сама записала.
@@ -87,7 +107,8 @@ Edge и Safari. Если в окне Джарвиса распознавание
   на сервере и `playbackRate` без `preservesPitch` в окне.
 - База (`altron/storage.py`): новая схема — запись в `MIGRATIONS` и `SCHEMA_VERSION`; перед миграцией делается
   копия в `data/backups`. Не удаляй и не переименовывай столбцы: старые базы должны открываться.
-- Поиск в интернете для Gemini, Grok и Ollama — `altron/websearch.py` (Brave, Tavily по ключу); у Claude
+- Поиск в интернете для Gemini, Grok и Ollama — `altron/websearch.py` (Brave, Tavily по ключу; без ключа инструмент
+  не предлагается — `tools.offered`); у Claude
   инструмент `internet_search` не передаётся (`CLAUDE_SKIP`), набор инструментов Claude постоянный.
 - Мониторинг — `altron/monitor.py` (`METRICS`, `snapshot`, советы только показываются);
   замер — `altron/bench.py` (`altron bench`), живые тесты — `tests/test_live_ollama.py`

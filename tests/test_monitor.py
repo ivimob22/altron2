@@ -51,7 +51,7 @@ def test_tool_time_is_recorded(cfg, store):
     ctx = ToolContext(cfg=cfg, store=store)
     out, err = run_tool(ctx, "remember", {"fact": "любит чай"})
     assert not err
-    run_tool(ctx, "remember", {"fact": 5})        # неверные аргументы — инструмент не запускался
+    run_tool(ctx, "remember", {"fact": {"a": 1}})  # неверные аргументы — инструмент не запускался
     tools = monitor.METRICS.summary()["tools"]
     assert [(t["name"], t["count"]) for t in tools] == [("remember", 1)]
     assert tools[0]["avg_ms"] >= 0
