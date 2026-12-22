@@ -190,16 +190,37 @@ def test_drag_moves_window_and_saves_place(made):
     made.widget.open()
     made.win.mouse = (1800, 900)
     made.win.path = [(1801, 900), (1500, 700), (1000, 500)]
-    assert WidgetApi(made.widget).drag(1) == {"moved": True}
+    assert WidgetApi(made.widget).drag(1, 96, 76) == {"moved": True}
     assert made.win.box == [1704 - 800, 824 - 400, 200]
     assert made.store.get_setting("widget_pos") == "904,424"
+
+
+def test_late_drag_call_keeps_core_under_cursor(made):
+    """Нажатие дошло с опозданием: мышь уже уехала на 90 точек. Ядро догоняет её, а не отстаёт навсегда."""
+    made.widget.open()
+    made.win.mouse = (1710, 840)                            # взяли за (1800, 900)
+    made.win.path = [(1700, 830), (1500, 700)]
+    assert WidgetApi(made.widget).drag(1, 96, 76) == {"moved": True}
+    assert made.win.box == [1704 - 300, 824 - 200, 200]
+
+
+def test_quick_flick_is_not_a_click(made):
+    """Подвинули и отпустили раньше, чем нажатие дошло: виджет встаёт туда, куда его бросили."""
+    made.widget.open()
+    api = WidgetApi(made.widget)
+    made.win.mouse = (400, 400)                             # мышь уже далеко, важно место отпускания
+    api.release(1, 96 - 150, 76 - 40)
+    assert api.drag(1, 96, 76) == {"moved": True}
+    assert made.win.box == [1704 - 150, 824 - 40, 200] and made.store.get_setting("widget_pos") == "1554,784"
+    api.release(2, 97, 75)
+    assert api.drag(2, 96, 76) == {"moved": False}          # а это щелчок
 
 
 def test_dragged_away_core_returns_to_screen(made):
     made.widget.open()
     made.win.mouse = (1800, 900)
     made.win.path = [(1800, 900), (1800, 1079)]
-    assert made.widget.drag(1) is True
+    assert made.widget.drag(1, (96, 76)) is True
     assert made.win.box[1] == 1040 - 200 + 32               # не под панелью задач
 
 
@@ -207,22 +228,23 @@ def test_shaky_click_is_still_a_click(made):
     made.widget.open()
     made.win.mouse = (1800, 900)
     made.win.path = [(1801, 901), (1802, 899)]
-    assert WidgetApi(made.widget).drag(1) == {"moved": False}
+    assert WidgetApi(made.widget).drag(1, 96, 76) == {"moved": False}
     assert made.win.box[:2] == [1704, 824] and made.store.get_setting("widget_pos", "") == ""
 
 
 def test_release_from_page_ends_drag_when_windows_hides_button(made):
     """Впереди программа администратора: GetAsyncKeyState всегда 0, об отпускании говорит только страница."""
     made.widget.open()
+    made.win.mouse = (1800, 900)
     api, got = WidgetApi(made.widget), []
-    t = threading.Thread(target=lambda: got.append(api.drag(7)))
+    t = threading.Thread(target=lambda: got.append(api.drag(7, 96, 76)))
     t.start()
     time.sleep(0.05)
-    assert t.is_alive() and api.drag(8) == {"moved": True}  # второе нажатие, пока ведём первое, — не щелчок
-    api.release(7)
+    assert t.is_alive() and api.drag(8, 96, 76) == {"moved": True}  # второе нажатие, пока ведём первое, — не щелчок
+    api.release(7, 96, 76)
     t.join(2)
     assert got == [{"moved": False}]
-    assert api.drag(7) == {"moved": False}                  # отпустили раньше, чем Джарвис начал вести
+    assert api.drag(7, 96, 76) == {"moved": False}                  # отпустили раньше, чем Джарвис начал вести
 
 
 def test_wheel_changes_size_from_center(made):

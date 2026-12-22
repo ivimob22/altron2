@@ -73,10 +73,11 @@ function bridge() {
   const wait = (s, ms = 9000) => widget.waitForFunction((x) => document.documentElement.dataset.state === x, s, { timeout: ms, polling: 20 }).then(() => true, () => false);
   const shot = async (name) => { if (SHOTS) await widget.screenshot({ path: `${SHOTS}/${name}.png`, omitBackground: true }); };
   const press = async (dx = 0, dy = 0) => {        // мышь страницы и мышь «Windows» двигаются вместе
-    await post("/test/mouse", { x: 1000, y: 500, down: true });
+    const box = (await host()).box, x = box[0] + 100, y = box[1] + 90;
+    await post("/test/mouse", { x, y, down: true });
     await widget.mouse.move(100, 90); await widget.mouse.down(); await sleep(120);
-    if (dx || dy) { for (let i = 1; i <= 5; i++) { await post("/test/mouse", { x: 1000 + dx * i / 5, y: 500 + dy * i / 5, down: true }); await sleep(30); } }
-    await post("/test/mouse", { x: 1000 + dx, y: 500 + dy, down: false });
+    if (dx || dy) { for (let i = 1; i <= 5; i++) { await post("/test/mouse", { x: x + dx * i / 5, y: y + dy * i / 5, down: true }); await sleep(30); } }
+    await post("/test/mouse", { x: x + dx, y: y + dy, down: false });
     await widget.mouse.up(); await sleep(150); await widget.mouse.move(0, 0);
   };
 

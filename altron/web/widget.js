@@ -90,25 +90,27 @@
   // ---------- мышь ----------
   const act = (name) => { const a = native(); if (a) a.action(name); };
 
-  let press = 0, lastPress = 0;
+  let press = 0, lastPress = 0, grab = [0, 0];
+  const spot = (e) => [e.clientX * devicePixelRatio, e.clientY * devicePixelRatio];   // точка окна в пикселях экрана
   stage.addEventListener("pointerdown", async (e) => {
     if (e.button !== 0 || e.target.closest("button")) return;
     const a = native();
     if (!a) return;
     press = lastPress = Math.max(Date.now(), lastPress + 1);
+    grab = spot(e);
     try { stage.setPointerCapture(e.pointerId); } catch {}
     html.classList.add("held");
     let moved = true;
-    try { moved = (await a.drag(press)).moved; } catch (err) { console.warn("виджет:", err); }
+    try { moved = (await a.drag(press, ...grab)).moved; } catch (err) { console.warn("виджет:", err); }
     html.classList.remove("held");
     if (moved) return;
     kick(0.6);                                  // отклик сразу, не дожидаясь Джарвиса
     act(confirms.size ? "open" : "talk");       // разрешить что-то можно только в главном окне
   });
-  function letGo() {
+  function letGo(e) {
     if (!press) return;
     const a = native();
-    if (a) a.release(press);
+    if (a) a.release(press, ...(e.type === "pointerup" ? spot(e) : grab));   // у остальных событий нет места
     press = 0;
   }
   for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) stage.addEventListener(type, letGo);
