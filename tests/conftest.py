@@ -98,6 +98,26 @@ def cfg(tmp_path: Path):
 
 
 @pytest.fixture
+def without_minibrain(cfg):
+    """Проверяем саму большую модель: известные команды не должен перехватывать JARVIS MiniBrain."""
+    cfg.data["minibrain"] = {**cfg.data["minibrain"], "mode": "off"}
+
+
+@pytest.fixture
+def opened_urls(monkeypatch):
+    """Сайты, которые Джарвис «открыл» в этом тесте: настоящий браузер не запускается."""
+    urls: list[str] = []
+    real = Brain._tool_context
+
+    def patched(self, *a):
+        ctx = real(self, *a)
+        ctx.open_browser = urls.append
+        return ctx
+    monkeypatch.setattr(Brain, "_tool_context", patched)
+    return urls
+
+
+@pytest.fixture
 def store(cfg):
     s = Store(cfg.db_path)
     yield s

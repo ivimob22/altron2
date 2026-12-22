@@ -4,6 +4,7 @@
 // Нужен Джарвис, подключённый к поддельной Ollama (tests/web/fake_ollama.py), например:
 //   python tests/web/fake_ollama.py --port 11999 &
 //   config.yaml: brain: ollama, ollama_url: http://127.0.0.1:11999, ollama_model: "fake:1b"
+//                minibrain: {mode: ollama}   # здесь проверяется большая модель, а не JARVIS MiniBrain
 //   python -m altron serve --home <папка> --port 7791 --no-browser &
 //   node tests/web/window_scenarios_check.js http://127.0.0.1:7791
 //

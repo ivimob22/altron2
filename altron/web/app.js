@@ -17,7 +17,7 @@
     hotkeyInput: $("hotkeyInput"), hotkeySave: $("hotkeySave"), windowNote: $("windowNote"), voiceBox: $("voiceBox"),
     winctlBox: $("winctlBox"), factSearch: $("factSearch"), factAdd: $("factAdd"), memBackup: $("memBackup"),
     chatSearch: $("chatSearch"), searchBox: $("searchBox"), winctlToggle: $("winctlToggle"), confirms: $("confirms"),
-    stopBtn: $("stopBtn"), brainChip: $("brainChip"), ollamaChip: $("ollamaChip"), linkChip: $("linkChip"),
+    stopBtn: $("stopBtn"), brainChip: $("brainChip"), miniChip: $("miniChip"), ollamaChip: $("ollamaChip"), linkChip: $("linkChip"),
     voiceDialog: $("voiceDialog"), toolsDialog: $("toolsDialog"), monitorDialog: $("monitorDialog"),
     appDialog: $("appDialog"), aboutDialog: $("aboutDialog"), toolList: $("toolList"), toolStats: $("toolStats"),
     monGrid: $("monGrid"), monWarn: $("monWarn"), monModel: $("monModel"), monTools: $("monTools"), monAdvice: $("monAdvice"),
@@ -27,7 +27,7 @@
     widgetRow: $("widgetRow"), widgetBox: $("widgetBox"), widgetSize: $("widgetSize"),
     voiceDock: $("voiceDock"), vdMic: $("vdMic"), vdStage: $("vdStage"), vdLevel: $("vdLevel"), vdMode: $("vdMode"), vdStop: $("vdStop"),
   };
-  const BRAIN_NAMES = { claude: "Claude", gemini: "Gemini", grok: "Grok", ollama: "Ollama" };
+  const BRAIN_NAMES = { claude: "Claude", gemini: "Gemini", grok: "Grok", ollama: "Ollama", minibrain: "JARVIS MiniBrain" };
   // События окна для разделов из features.js: события сервера (memory_proposal, documents_changed, …),
   // а также view, answered, ready.
   const listeners = {};
@@ -517,7 +517,7 @@
             scrollDown();
           } else if (ev.type === "done") {
             brain = ev.brain || ""; model = ev.model || "";
-            if (brain) setBrainChip(brain);
+            if (brain && brain !== "minibrain") setBrainChip(brain);   // чип — про большую модель
           } else if (ev.type === "error") {
             showError();
             ans.wrap.insertBefore(errorBox(ev.message), ans.meta);
@@ -1474,12 +1474,13 @@
       els.offline.hidden = true;
       setLink(true);
       api("/api/confirm").then((list) => list.forEach((c) => showConfirm({ ...c, timeout: 60 }))).catch(() => {});
-      if (wasOffline) { wasOffline = false; api("/api/status").then((st) => { updateBanner(st.providers || []); applyStatus(st); }).catch(() => {}); }
+      if (wasOffline) { wasOffline = false; refreshStatus(); }
     };
     es.onmessage = (m) => {
       let ev;
       try { ev = JSON.parse(m.data); } catch { return; }
       if (ev.type === "ollama") { onOllamaState(ev); return; }
+      if (ev.type === "minibrain" && ev.what === "mode") refreshStatus();
       if (ev.type === "ui") { if (WIDGET_ACTIONS[ev.action]) onWidgetAction(ev); else onTrayAction(ev.action); return; }
       if (ev.type === "core") return;                     // это окно и рассказало
       if (ev.type === "widget") {
@@ -1818,8 +1819,13 @@
     els.linkChip.dataset.on = on ? "1" : "0";
     els.linkChip.textContent = on ? "на связи" : "нет связи";
   }
+  const MINI_MODES = { minibrain: "MiniBrain Only", hybrid: "Hybrid Mode", ollama: "Ollama Mode" };
   function applyStatus(st) {
     state.providers = st.providers || [];
+    state.miniMode = (st.minibrain && st.minibrain.mode) || "off";
+    els.miniChip.hidden = !MINI_MODES[state.miniMode];
+    els.miniChip.textContent = MINI_MODES[state.miniMode] || "";
+    els.miniChip.dataset.kind = state.miniMode === "ollama" ? "idle" : "on";
     setBrainChip(st.active || null);
     const name = st.name || "Джарвис";
     els.assistantName.textContent = name;
@@ -2263,12 +2269,20 @@
     updateBanner(list);
   }
 
+  // Режим JARVIS MiniBrain или мозг сменились: метки в шапке, подсказка и FAST/SMART — под новый порядок.
+  const refreshStatus = () => api("/api/status").then((st) => {
+    applyStatus(st);
+    updateBanner(st.providers || []);
+    showMode((st.providers || []).find((p) => p.id === "ollama"));
+  }).catch(() => {});
+  els.miniChip.addEventListener("click", () => openSection("minibrain"));
+
   async function openSettings() {
     const st = await api("/api/status");
     els.brainSelect.value = st.brain || "auto";
     els.speedSelect.value = st.speed || "normal";
-    applyProviders(st.providers || []);
     applyStatus(st);
+    applyProviders(st.providers || []);
     api("/api/websearch").then(renderSearch).catch(() => {});
     showDialog(els.settingsDialog);
   }
@@ -2542,10 +2556,10 @@
   }
 
   function updateBanner(providers) {
-    if (providers.some((p) => p.key)) { els.banner.hidden = true; els.banner.innerHTML = ""; return; }
+    if (providers.some((p) => p.key) || state.miniMode === "minibrain") { els.banner.hidden = true; els.banner.innerHTML = ""; return; }
     els.banner.hidden = false;
-    els.banner.innerHTML = `<div class="key-form"><div>Чтобы Джарвис заработал, нужен хотя бы один мозг: ключ Claude, Gemini или Grok
-      или своя нейросеть в Ollama — бесплатно, прямо на этом компьютере.</div><div><button class="btn primary" type="button" id="bannerSettings">${icon("ai")} Подключить мозг</button></div></div>`;
+    els.banner.innerHTML = `<div class="key-form"><div>Известные команды Джарвис уже выполняет сам. Для вопросов и бесед нужен мозг: ключ Claude,
+      Gemini или Grok или своя нейросеть в Ollama — бесплатно, прямо на этом компьютере.</div><div><button class="btn primary" type="button" id="bannerSettings">${icon("ai")} Подключить мозг</button></div></div>`;
     $("bannerSettings").addEventListener("click", () => openSection("ai"));
   }
 
@@ -2580,7 +2594,7 @@
                       Digit6: "vision", Digit7: "tools", Digit8: "ai", Digit9: "voice", Digit0: "monitor" };
   const HOTKEYS = [
     ["Разделы", [["Главная · Разговор · История", "Alt+1 · 2 · 3"], ["Документы · Память · Зрение", "Alt+4 · 5 · 6"],
-                 ["Инструменты · Модели ИИ · Голос", "Alt+7 · 8 · 9"], ["Монитор системы", "Alt+0"], ["Настройки", "Ctrl+,"]]],
+                 ["Инструменты · Модели ИИ · Голос", "Alt+7 · 8 · 9"], ["Монитор системы · JARVIS MiniBrain", "Alt+0 · B"], ["Настройки", "Ctrl+,"]]],
     ["Разговор", [["Строка команды или поле ввода", "Ctrl+K"], ["Новый разговор", "Alt+N"], ["Отправить", "Enter"],
                   ["Новая строка", "Shift+Enter"], ["Остановить ответ и речь", "Esc"]]],
     ["Голос", [["Сказать одну фразу", "Alt+V"], ["Включить или выключить микрофон", "Alt+M"]]],
@@ -2598,6 +2612,7 @@
     const k = e.code;
     if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
       if (RAIL_KEYS[k]) { e.preventDefault(); openSection(RAIL_KEYS[k]); return; }
+      if (k === "KeyB") { e.preventDefault(); openSection("minibrain"); return; }
       if (k === "KeyN") { e.preventDefault(); els.newChat.click(); return; }
       if (k === "KeyM") { e.preventDefault(); if (!els.micToggle.disabled) els.micToggle.click(); return; }
       if (k === "KeyV") { e.preventDefault(); if (!els.pushToTalk.disabled) els.pushToTalk.click(); return; }
@@ -2706,7 +2721,7 @@
   els.brainSelect.addEventListener("change", async () => {
     try {
       await api("/api/settings", { method: "POST", body: JSON.stringify({ brain: els.brainSelect.value }) });
-      toast(els.brainSelect.value === "auto" ? "Отвечает первый, у кого есть ключ." : `Теперь отвечает ${BRAIN_NAMES[els.brainSelect.value]}.`);
+      toast(els.brainSelect.value === "auto" ? "Отвечает первый, кто подключён." : `Теперь отвечает ${BRAIN_NAMES[els.brainSelect.value]}.`);
       if (els.brainSelect.value === "ollama" && !(await api("/api/status")).providers.find((p) => p.id === "ollama").key) {
         toast("Ollama ещё не подключена: выбери модель в карточке Ollama ниже.");
       }

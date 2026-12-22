@@ -533,7 +533,7 @@ class Store:
     def search_messages(self, query: str, limit: int = 6, *, skip_local: bool = False,
                         skip_last_of: str = "") -> tuple[list[dict], int]:
         """Сообщения из всех разговоров, где больше всего слов запроса: (найденные, сколько скрыто).
-        skip_local — не отдавать сказанное своей моделью в Ollama и вопросы к ней (только посчитать);
+        skip_local — не отдавать сказанное своей моделью в Ollama или JARVIS MiniBrain и вопросы к ним (только посчитать);
         skip_last_of — разговор, последнее сообщение которого — сам этот вопрос."""
         want = [t.replace("ё", "е") for t in search_terms(query) or query.lower().split()]
         if not want:
@@ -556,7 +556,7 @@ class Store:
                 if not score:
                     continue
                 reply = m if m.get("role") != "user" else next((n for n in display[i + 1:i + 2]), {})
-                if skip_local and reply.get("brain") == "ollama":
+                if skip_local and reply.get("brain") in ("ollama", "minibrain"):
                     hidden += 1
                     continue
                 pos = min(low.find(w) for w in want if w in low)

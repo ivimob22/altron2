@@ -175,12 +175,11 @@ def register(app: FastAPI, cfg: Any, store: Store, brain: Any, bus: EventBus, lo
     def _active_brain() -> dict:
         from .tools import ToolContext, brain_external  # noqa: PLC0415
 
-        brains = brain.candidates()[0]
-        b = brains[0] if brains else ""
+        b = brain.active_brain() or ""
         ctx = ToolContext(cfg=cfg, store=store, brain=b, brain_obj=brain)
         from .providers import NAMES  # noqa: PLC0415
 
-        return {"id": b, "name": NAMES.get(b, ""), "external": brain_external(ctx)}
+        return {"id": b, "name": "JARVIS MiniBrain" if b == "minibrain" else NAMES.get(b, ""), "external": brain_external(ctx)}
 
     @app.get("/api/documents/preview")
     def docs_preview(path: str) -> dict:
