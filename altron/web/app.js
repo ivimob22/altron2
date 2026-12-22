@@ -67,6 +67,7 @@
     speechGen: 0,          // растёт при «замолчи»: недосказанное старым ответом уже не озвучивается
     dialogUntil: 0,        // режим «диалог»: до какого времени микрофон ждёт следующей фразы
     queuedVoice: "",       // голосовая просьба, сказанная, пока шёл прошлый ответ
+    localVoice: { installed: false, models: [], offer: null },   // можно ли слушать без распознавания браузера
     heardLang: "",         // язык последней фразы (Whisper, «язык — сам»)
     view: "home",          // home — главная панель, chat — разговор
   };
@@ -822,16 +823,7 @@
   const STOP_WORDS = new Set(["стоп", "хватит", "замолчи", "тихо", "stop"]);
 
   // Сколько первых слов занимает обращение («Джарвис», «Эй, Джарвис»); -1 — обращения нет.
-  function wakeWords(text) {
-    const t = norm(text);
-    for (const w of state.voice.wake_words.map(norm)) {
-      for (const prefix of ["", "эй ", "окей ", "ok ", "hey "]) {
-        const key = prefix + w;
-        if (t === key || t.startsWith(key + " ")) return key.split(" ").length;
-      }
-    }
-    return -1;
-  }
+  const wakeWords = (text) => (VL ? VL.wakeWords(norm(text), state.voice.wake_words.map(norm).filter(Boolean)) : -1);
 
   function dropWords(original, n) {
     const toks = original.trim().split(/\s+/);
@@ -865,34 +857,113 @@
         return;
       }
       state.followUntil = 0;
+      if (STOP_WORDS.has(norm(request))) { stopSpeaking(); return; }     // «Джарвис, стоп»
       sendVoice(request);
     } else if (Date.now() < state.followUntil) {        // продолжение разговора без имени
       state.followUntil = 0;
       sendVoice(text.trim());
+    } else {                                            // расслышал, но просьба не ему — видно, почему молчит
+      const said = text.trim();
+      setDockNote(`«${said.length > 40 ? said.slice(0, 40) + "…" : said}» — начните с имени «Джарвис»`);
     }
   }
 
-  // В своём окне (WebView2) браузерное распознавание речи Microsoft не поддерживает — тогда
-  // предлагаем тот же Джарвис в Edge или Chrome: память, разговоры и настройки там общие.
+  // В своём окне (WebView2) браузерное распознавание речи Microsoft не поддерживает. Тогда предлагаем слушать
+  // на этом компьютере: одна кнопка скачивает русскую модель и включает её. Второй путь — тот же Джарвис
+  // в Edge или Chrome: память, разговоры и настройки там общие.
+  const canLocalStt = () => !!(state.localVoice.installed && (state.localVoice.models.length || state.localVoice.offer));
+  const mkButton = (text, cls, onClick) => {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "btn " + cls; b.textContent = text;
+    b.addEventListener("click", onClick);
+    return b;
+  };
   function voiceFallback(reason) {
-    if (!state.desktop) return false;
-    els.voiceBanner.innerHTML = "";
-    const text = document.createElement("div");
-    text.textContent = `${reason} Говорить голосом можно в браузере Edge или Chrome — там тот же Джарвис, с той же памятью и разговорами. ` +
-      "Или включите распознавание на этом компьютере (Whisper или sherpa-onnx) в разделе «Голос» — оно работает и в окне.";
-    const row = document.createElement("div");
-    row.className = "key-row";
-    const open = document.createElement("button");
-    open.type = "button"; open.className = "btn primary"; open.textContent = "Открыть голосовой режим в браузере";
-    open.addEventListener("click", () => { const a = desktopApi(); if (a) a.open_in_browser(); els.voiceBanner.hidden = true; });
-    const close = document.createElement("button");
-    close.type = "button"; close.className = "btn ghost"; close.textContent = "Закрыть";
-    close.addEventListener("click", () => { els.voiceBanner.hidden = true; });
-    row.append(open, close);
-    els.voiceBanner.append(text, row);
-    els.voiceBanner.hidden = false;
+    if (!state.desktop && !canLocalStt()) return false;
+    if (voiceSetup.busy) { els.voiceBanner.hidden = false; return true; }   // уже скачивается
+    const buttons = [];
+    if (canLocalStt()) buttons.push(mkButton(localSetupLabel(), "primary", () => setupLocalVoice(els.voiceBanner)));
+    if (state.desktop) buttons.push(mkButton("Открыть голосовой режим в браузере", canLocalStt() ? "ghost" : "primary",
+      () => { const a = desktopApi(); if (a) a.open_in_browser(); els.voiceBanner.hidden = true; }));
+    fillVoiceBanner(els.voiceBanner, reason + (canLocalStt()
+      ? " Джарвис может слушать сам, на этом компьютере: интернет для этого не нужен, звук никуда не уходит."
+      : " Говорить голосом можно в браузере Edge или Chrome — там тот же Джарвис, с той же памятью и разговорами. " +
+        "Чтобы он слушал прямо в окне, нужно распознавание на этом компьютере: как поставить, написано в разделе «Голос»."), buttons);
     tellFromWidget();
     return true;
+  }
+  function fillVoiceBanner(box, text, buttons, extra) {
+    box.innerHTML = "";
+    const t = document.createElement("div");
+    t.textContent = text;
+    const row = document.createElement("div");
+    row.className = "key-row";
+    row.append(...buttons);
+    if (box === els.voiceBanner && !voiceSetup.busy) row.append(mkButton("Закрыть", "ghost", () => { box.hidden = true; }));
+    box.append(t);
+    if (extra) box.append(extra);
+    if (row.childElementCount) box.append(row);
+    box.hidden = false;
+  }
+
+  const voiceSetup = { busy: false };
+  const localModel = () => state.localVoice.models[0] || state.localVoice.offer.name;
+  const localSetupLabel = () => (state.localVoice.models.length ? "Включить голос на этом компьютере"
+    : `Включить голос на этом компьютере (скачать ${state.localVoice.offer.mb} МБ)`);
+  // Скачать модель (если её нет), проверить и включить. box — где показывать ход: баннер или раздел «Голос».
+  // Микрофон сам не включается: после настройки его включает человек, кнопкой.
+  async function setupLocalVoice(box, name = localModel()) {
+    if (voiceSetup.busy) return false;
+    voiceSetup.busy = true;
+    if (state.micOn) setMic(false);                      // слушал браузер, дальше будет слушать Джарвис
+    const bar = document.createElement("progress");
+    bar.max = 1; bar.removeAttribute("value");
+    const place = () => (box.isConnected ? box : els.voiceBanner);      // раздел «Голос» могли перерисовать
+    const show = (text) => fillVoiceBanner(place(), text, [], bar);
+    show("Готовлю распознавание речи…");
+    const MB = (n) => Math.round(n / 1e6);
+    const timer = setInterval(async () => {
+      try {
+        const p = await api("/api/voice/sherpa/progress");
+        if (!voiceSetup.busy) return;
+        if (p.stage === "download") { bar.value = p.done / p.total; show(`Скачиваю русское распознавание речи: ${MB(p.done)} из ${MB(p.total)} МБ. Окно можно свернуть.`); }
+        else if (p.stage) { bar.removeAttribute("value"); show(p.stage === "unpack" ? "Распаковываю…" : "Проверяю, что всё работает…"); }
+      } catch { /* связь моргнула — покажет следующий раз */ }
+    }, 700);
+    let error = "", r = null;
+    try { r = await postJSON("/api/voice/sherpa/setup", { model: name }); } catch (e) { error = e.message; }
+    clearInterval(timer);
+    voiceSetup.busy = false;
+    if (error) {
+      fillVoiceBanner(place(), "Не получилось включить голос. " + error, [mkButton("Повторить", "primary", () => setupLocalVoice(place(), name))]);
+      tellFromWidget();
+      return false;
+    }
+    state.engines = { ...state.engines, ...r.settings };
+    state.localVoice = r.local;
+    els.micToggle.disabled = els.pushToTalk.disabled = false;
+    els.micToggle.title = "";
+    applyVoiceMode();
+    const byButton = voiceMode() === "button";
+    fillVoiceBanner(els.voiceBanner, byButton || voiceMode() === "dialog" ? "Готово: Джарвис слышит вас прямо здесь. Скажите, например: «Открой браузер»."
+      : "Готово: Джарвис слышит вас прямо здесь. Включите микрофон и скажите: «Джарвис, открой браузер».",
+      [mkButton(byButton ? "Сказать" : "Включить микрофон", "primary", () => { els.voiceBanner.hidden = true; if (byButton) pushToTalk(); else setMic(true); })]);
+    if (els.voiceDialog.open) {                          // баннер сейчас под панелью раздела
+      toast("Готово: Джарвис слышит вас прямо здесь. Теперь включите микрофон.");
+      loadVoice().catch(() => {});
+    }
+    return true;
+  }
+
+  // Браузерное распознавание в своём окне: включается, но часто молчит и об ошибке не сообщает. Пока оно
+  // ни разу не сработало, сразу показываем, что можно слушать на этом компьютере.
+  function offerLocalVoice() {
+    if (state.desktop && canLocalStt() && !localStorage.getItem("altron.sr")) voiceFallback("Распознавание речи браузера в этом окне обычно не работает.");
+  }
+  function browserHeard() {
+    if (!state.desktop || localStorage.getItem("altron.sr")) return;
+    localStorage.setItem("altron.sr", "1");
+    if (!voiceSetup.busy) els.voiceBanner.hidden = true;
   }
 
   // ---------- распознавание на этом компьютере (Whisper, sherpa-onnx) ----------
@@ -913,15 +984,21 @@
     try {
       local.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
     } catch (e) {
-      toast("Нет доступа к микрофону: " + (e.message || e.name) + ". Разрешите его, когда окно спросит.", "error");
+      toast(e.name === "NotFoundError" ? "Микрофон не найден. Подключите его и выберите в параметрах звука системы."
+        : e.name === "NotReadableError" ? "Микрофон занят другой программой или выключен."
+        : "Нет доступа к микрофону. Разрешите его, когда спросит окно, и в системе: в Windows — Параметры → " +
+          "Конфиденциальность → Микрофон → доступ для классических приложений.", "error");
       return false;
     }
     local.once = once;
     local.vad = newVad();
     local.barge = null;
-    local.ctx = new (window.AudioContext || window.webkitAudioContext)();
-    local.src = local.ctx.createMediaStreamSource(local.stream);
-    local.node = local.ctx.createScriptProcessor(4096, 1, 1);
+    // Сразу 16 кГц, как нужно распознаванию: браузер понижает частоту чисто, и запись втрое короче.
+    // Firefox так не умеет — тогда частота микрофона, а понизит её сервер.
+    const AC = window.AudioContext || window.webkitAudioContext;
+    try { local.ctx = new AC({ sampleRate: 16000 }); local.src = local.ctx.createMediaStreamSource(local.stream); }
+    catch { if (local.ctx) local.ctx.close().catch(() => {}); local.ctx = new AC(); local.src = local.ctx.createMediaStreamSource(local.stream); }
+    local.node = local.ctx.createScriptProcessor(local.ctx.sampleRate > 16000 ? 4096 : 1024, 1, 1);   // ≈64–93 мс
     local.node.onaudioprocess = (e) => onLocalAudio(e.inputBuffer.getChannelData(0));
     local.src.connect(local.node);
     local.node.connect(local.ctx.destination);   // без этого обработчик не вызывается; на выходе тишина
@@ -939,7 +1016,7 @@
       // Джарвис говорит: слушаем только перебивание (голос заметно громче эха его речи).
       if (!bargeOn() || local.once) return;
       local.pre.push(copy);
-      if (local.pre.length > 4) local.pre.shift();
+      if (local.pre.length > 6) local.pre.shift();
       if (!local.barge) local.barge = VL.createBargeIn({ ratio: state.engines.barge_ratio || 2.5,
                                                          minLevel: state.engines.vad_threshold || 0.015 });
       if (local.barge.step(level, ms)) {
@@ -953,7 +1030,7 @@
     const r = local.vad.step(level, ms);
     if (!local.talking) {
       local.pre.push(copy);                      // чуть звука до начала речи, чтобы не съесть первый слог
-      if (local.pre.length > 3) local.pre.shift();
+      if (local.pre.length > 4) local.pre.shift();
       if (r.event !== "start") return;
       local.talking = true; local.chunks = local.pre.slice(); local.pre = [];
       refreshOrb();
@@ -1037,6 +1114,7 @@
   }
 
   const NO_SR = "Этот браузер не умеет распознавать речь. Откройте Джарвиса в Chrome, Edge или Safari.";
+  const SR_NO_SERVICE = ["network", "language-not-supported"];      // микрофон есть, а сервиса распознавания нет
   const SR_BROKEN = ["network", "service-not-allowed", "not-allowed", "language-not-supported", "audio-capture"];
 
   function startListening() {
@@ -1050,6 +1128,7 @@
     rec.continuous = true;
     rec.interimResults = true;
     rec.onresult = (e) => {
+      browserHeard();
       let interim = "";
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const r = e.results[i];
@@ -1079,14 +1158,16 @@
       } else if (e.error === "not-allowed" || e.error === "service-not-allowed") {
         toast("Нет доступа к микрофону. Разрешите его в настройках браузера.");
         setMic(false);
-      }
+      } else if (SR_NO_SERVICE.includes(e.error) && voiceFallback("Этот браузер не смог распознать речь.")) setMic(false);
     };
     rec.onend = () => { if (state.micOn && !recPaused) setTimeout(() => { try { rec && rec.start(); } catch {} }, 300); };
     try { rec.start(); } catch {}
+    offerLocalVoice();
     startMeter();
     if (state.desktop) {
       // Молчит и не сообщает об ошибке — значит, распознавание в окне не заработало.
-      setTimeout(() => { if (state.micOn && !heardAudio && !recPaused) { voiceFallback("Микрофон в окне не включился."); setMic(false); } }, 6000);
+      const mine = rec;
+      setTimeout(() => { if (state.micOn && rec === mine && !heardAudio && !recPaused) { voiceFallback("Микрофон в окне не включился."); setMic(false); } }, 6000);
     }
     return true;
   }
@@ -1163,13 +1244,18 @@
     els.pushToTalk.classList.add("recording");
     setOrb("listening");
     ptt.onresult = (e) => {
+      browserHeard();
       const r = e.results[e.results.length - 1];
       if (r.isFinal) { els.interim.textContent = ""; sendVoice(r[0].transcript); }
       else { els.interim.textContent = r[0].transcript; core.kick(0.15); }
     };
-    ptt.onerror = (e) => { if (state.desktop && SR_BROKEN.includes(e.error)) voiceFallback("Распознавание речи в окне не работает или нет доступа к микрофону."); };
+    ptt.onerror = (e) => {
+      if (state.desktop && SR_BROKEN.includes(e.error)) voiceFallback("Распознавание речи в окне не работает или нет доступа к микрофону.");
+      else if (SR_NO_SERVICE.includes(e.error)) voiceFallback("Этот браузер не смог распознать речь.");
+    };
     ptt.onend = () => { ptt = null; els.pushToTalk.classList.remove("recording"); els.interim.textContent = ""; resumeListening(); refreshOrb(); };
     try { ptt.start(); } catch { ptt = null; }
+    offerLocalVoice();
     refreshOrb();
   }
   // Остановить запись прямо сейчас: микрофон, «нажми и скажи», речь.
@@ -1600,10 +1686,23 @@
         box.append(b);
       }
     }
+    if (av.sherpa.installed && s.stt_engine !== "whisper") {
+      const about = (n) => ((av.sherpa.catalog || []).find((c) => c.name === n) || {}).about || n;
+      const missing = (av.sherpa.catalog || []).filter((c) => !av.sherpa.models.includes(c.name));
+      const ready = s.stt_engine === "browser" ? av.sherpa.models : [];
+      if (ready.length || missing.length) {
+        if (s.stt_engine === "browser") note("Чтобы Джарвис слушал сам, без сервиса браузера, — включите русскую модель. Звук не уходит с компьютера, интернет не нужен.");
+        const wrap = document.createElement("div"); wrap.className = "voice-downloads";
+        const place = document.createElement("div"); place.className = "voice-setup"; place.hidden = true;
+        for (const n of ready) wrap.append(mkButton(`Включить: ${about(n)}`, "", () => setupLocalVoice(place, n)));
+        for (const c of missing) wrap.append(mkButton(`Скачать и включить: ${c.about} (${c.mb} МБ)`, "", () => setupLocalVoice(place, c.name)));
+        box.append(wrap, place);
+      }
+    }
     if (s.stt_engine === "sherpa") {
       const models = av.sherpa.models;
       row("Модель sherpa-onnx", select("sherpa_model", [["", models.length ? "— выберите —" : "— нет моделей —"], ...models.map((m) => [m, m])], s.sherpa_model));
-      note(`Модели sherpa-onnx (папка с encoder, decoder, joiner и tokens.txt) положите в ${av.sherpa.folder}.`);
+      note(`Свою модель sherpa-onnx (папка с encoder, decoder, joiner и tokens.txt) можно положить в ${av.sherpa.folder}.`);
     }
     if (!av.whisper.installed && !av.sherpa.installed) note(`Локальное распознавание — по желанию (ставится отдельно, с вашего согласия). Whisper: ${av.whisper.install}. sherpa-onnx: ${av.sherpa.install}.`);
 
@@ -2522,6 +2621,7 @@
       const st = await api("/api/status");
       applyStatus(st);
       if (st.voice) state.voice = { ...state.voice, ...st.voice };
+      if (st.voice_local) state.localVoice = st.voice_local;
       if (st.voice_engines) { state.engines = { ...state.engines, ...st.voice_engines }; pickVoice(); }
       applyVoiceMode();
       updateBanner(st.providers || []);
@@ -2531,7 +2631,7 @@
     els.speakToggle.setAttribute("aria-pressed", String(state.speakOn));
     if (localStorage.getItem("altron.side") === "hidden") document.documentElement.classList.add("side-collapsed");
     // В своём окне без распознавания речи кнопки микрофона не гасим: они предложат голосовой режим в браузере.
-    if (!SR && !state.desktop && !usesLocalStt()) { els.micToggle.disabled = true; els.pushToTalk.disabled = true; els.micToggle.title = "Распознавание речи недоступно в этом браузере"; }
+    if (!SR && !state.desktop && !usesLocalStt() && !canLocalStt()) { els.micToggle.disabled = true; els.pushToTalk.disabled = true; els.micToggle.title = "Распознавание речи недоступно в этом браузере"; }
     try { await openChat(state.chatId); } catch {}
     showView(state.view);
     listenEvents();

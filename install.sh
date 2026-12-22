@@ -38,6 +38,9 @@ fi
 echo "→ Ставлю пакеты"
 venv/bin/python -m pip install --quiet --upgrade pip
 venv/bin/python -m pip install --quiet -r requirements.txt
+# Голос без браузера: только движок (≈20 МБ). Модель скачивается потом, кнопкой в окне и с согласия.
+venv/bin/python -m pip install --quiet "sherpa-onnx>=1.10" ||
+  echo "→ Распознавание речи на этом компьютере не поставилось — голос будет работать через браузер"
 if [ "$TRAINING" = 1 ]; then
   echo "→ Ставлю PyTorch для обучения JARVIS MiniBrain"
   venv/bin/python -m pip install --quiet -r requirements-training.txt

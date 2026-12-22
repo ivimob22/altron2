@@ -4,7 +4,9 @@
   browser — Web Speech API браузера (как раньше; Chrome и Edge отправляют звук в облако Google
             или Microsoft, а в окне Джарвиса на WebView2 часто не работает);
   whisper — faster-whisper: модель tiny…large-v3, на процессоре (int8) или видеокарте (float16);
-  sherpa  — sherpa-onnx: папка с моделью (transducer или whisper в ONNX) в data/voice/sherpa.
+  sherpa  — sherpa-onnx: папка с моделью (transducer или whisper в ONNX) в data/voice/sherpa. Русские модели
+            из SHERPA_CATALOG скачиваются и включаются одной кнопкой (setup_sherpa) — так голос работает
+            и в окне Джарвиса, где распознавания браузера нет.
 Озвучка (TTS):
   browser — SpeechSynthesis браузера;
   piper   — Piper: голос .onnx + .onnx.json в data/voice/piper (русские голоса из PIPER_CATALOG
@@ -17,13 +19,14 @@
 и названиями программ на компьютере.
 
 Локальные движки — необязательные пакеты, а модели к ним весят от десятков мегабайт до гигабайтов:
-ничего не скачивается само. Whisper качается только кнопкой (download_whisper), модели sherpa-onnx
-и голоса Piper человек кладёт в папки сам. Звук с микрофона уходит только во внутренний сервер
+ничего не скачивается само, только кнопкой (setup_sherpa, download_whisper, download_piper);
+свои модели sherpa-onnx и голоса Piper человек может положить в папки сам. Звук с микрофона уходит только во внутренний сервер
 Джарвиса (127.0.0.1) и никуда дальше.
 """
 from __future__ import annotations
 
 import array
+import hashlib
 import io
 import json
 import logging
@@ -32,11 +35,12 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import urllib.request
 import wave
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 from http.client import HTTPException
 from pathlib import Path
 from typing import Any, Callable
@@ -63,9 +67,22 @@ PIPER_CATALOG = {
     "ru_RU-ruslan-medium": ("ru/ru_RU/ruslan/medium", "Руслан — мужской, низкий", 63),
     "ru_RU-irina-medium": ("ru/ru_RU/irina/medium", "Ирина — женский", 63),
 }
+# Русские модели sherpa-onnx (выпуски k2-fsa/sherpa-onnx на GitHub), качаются только кнопкой:
+# папка → (описание, МБ, sha256 архива). Первая — та, что предлагается по умолчанию.
+SHERPA_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{name}.tar.bz2"
+SHERPA_CATALOG = {
+    "sherpa-onnx-nemo-transducer-punct-giga-am-v3-russian-2025-12-16": (
+        "GigaAM — точнее, пишет Discord и YouTube латиницей", 170,
+        "f9620a0099019c6afcee26525ef9ed3297fa50dd5691c1902af0c948fc1a470b"),
+    "sherpa-onnx-zipformer-ru-int8-2025-04-20": (
+        "Vosk — легче и быстрее, для слабого компьютера", 60,
+        "d6a651569aacc9a177259fa54705dd76acae23f6a4d62ea6797bd220d4b57163"),
+}
 # Как распознавание обычно записывает английские названия, сказанные по-русски. Хозяин правит список в ⚙️ «Голос».
 DEFAULT_FIXES = """клод код = Claude Code
 клауд код = Claude Code
+клодкод = Claude Code
+клод кот = Claude Code
 клод = Claude
 вс код = VS Code
 ви эс код = VS Code
@@ -315,7 +332,15 @@ def sherpa_models(data_dir: Path) -> list[str]:
     root = voice_dir(data_dir) / "sherpa"
     if not root.is_dir():
         return []
-    return sorted(d.name for d in root.iterdir() if d.is_dir() and (d / "tokens.txt").exists())
+    return sorted(d.name for d in root.iterdir()
+                  if d.is_dir() and not d.name.startswith(".") and (d / "tokens.txt").exists())
+
+
+def local_stt(data_dir: Path) -> dict:
+    """Можно ли слушать прямо здесь, без браузера: движок, модели и что предложить скачать одной кнопкой."""
+    name, (about, mb, _sha) = next(iter(SHERPA_CATALOG.items()))
+    return {"installed": _importable("sherpa_onnx"), "models": sherpa_models(data_dir),
+            "offer": {"name": name, "about": about, "mb": mb}}
 
 
 def _piper_files(root: Path) -> list[Path]:
@@ -349,13 +374,15 @@ def availability(data_dir: Path) -> dict:
     hint = {"whisper": "в Jarvis.exe его нет — он есть в версии из исходников (pip install faster-whisper)",
             "sherpa": "в этой сборке Jarvis.exe его нет — возьмите сборку с голосом",
             "piper": "положите piper.exe в папку data/voice/piper или возьмите сборку с голосом"} if frozen else {
-            "whisper": "pip install faster-whisper", "sherpa": "pip install sherpa-onnx", "piper": "pip install piper-tts"}
+            "whisper": "pip install faster-whisper",
+            "sherpa": "запустите install.ps1 (на macOS и Linux — install.sh) ещё раз или pip install sherpa-onnx", "piper": "pip install piper-tts"}
     return {
         "whisper": {"installed": has_whisper, "models": list(WHISPER_MODELS),
                     "downloaded": [m for m in WHISPER_MODELS if has_whisper and whisper_downloaded(data_dir, m)],
                     "install": hint["whisper"]},
         "sherpa": {"installed": _importable("sherpa_onnx"), "models": sherpa_models(data_dir),
-                   "folder": str(voice_dir(data_dir) / "sherpa"), "install": hint["sherpa"]},
+                   "folder": str(voice_dir(data_dir) / "sherpa"), "install": hint["sherpa"],
+                   "catalog": [{"name": n, "about": about, "mb": mb} for n, (about, mb, _s) in SHERPA_CATALOG.items()]},
         "piper": {"installed": piper_module() is not None or piper_binary(data_dir) is not None,
                   "voices": piper_voices(data_dir), "folder": str(voice_dir(data_dir) / "piper"),
                   "catalog": [{"name": n, "about": about, "mb": mb} for n, (_p, about, mb) in PIPER_CATALOG.items()],
@@ -466,6 +493,24 @@ class WhisperEngine:
         return text
 
 
+def _transducer_type(encoder: Path, decoder: Path) -> str:
+    """Zipformer или NeMo (GigaAM, Parakeet) — по описанию внутри самих файлов.
+
+    Угадывать нельзя: не тот тип или повреждённый файл — и библиотека завершает всю программу, а не бросает ошибку."""
+    def tail(path: Path) -> bytes:      # описание модели лежит в конце файла .onnx
+        with open(path, "rb") as f:
+            f.seek(max(0, path.stat().st_size - (1 << 20)))
+            return f.read()
+    dec = tail(decoder)
+    if b"vocab_size" in dec and b"context_size" in dec:
+        return "transducer"
+    enc = tail(encoder)
+    if b"pred_hidden" in enc and b"vocab_size" in enc:
+        return "nemo_transducer"
+    raise VoiceError(f"Не понял, что за модель в {encoder.parent.name}: файлы повреждены или другого вида. "
+                     f"Удалите папку {encoder.parent} и скачайте модель снова.")
+
+
 class SherpaEngine:
     def __init__(self, folder: Path, threads: int = 2):
         try:
@@ -480,14 +525,18 @@ class SherpaEngine:
             return str(found[0]) if found else None
         enc, dec, join = pick("encoder"), pick("decoder"), pick("joiner")
         tokens = str(folder / "tokens.txt")
-        if enc and dec and join:
-            self.rec = sherpa_onnx.OfflineRecognizer.from_transducer(encoder=enc, decoder=dec, joiner=join,
-                                                                     tokens=tokens, num_threads=threads)
-        elif enc and dec and "whisper" in folder.name.lower():
-            self.rec = sherpa_onnx.OfflineRecognizer.from_whisper(encoder=enc, decoder=dec, tokens=tokens,
-                                                                  num_threads=threads)
-        else:
-            raise VoiceError(f"Не понял, что за модель в {folder.name}: нужны encoder, decoder, joiner и tokens.txt.")
+        try:
+            if enc and dec and join:
+                self.rec = sherpa_onnx.OfflineRecognizer.from_transducer(
+                    encoder=enc, decoder=dec, joiner=join, tokens=tokens, num_threads=threads,
+                    model_type=_transducer_type(Path(enc), Path(dec)))
+            elif enc and dec and "whisper" in folder.name.lower():
+                self.rec = sherpa_onnx.OfflineRecognizer.from_whisper(encoder=enc, decoder=dec, tokens=tokens,
+                                                                      num_threads=threads)
+            else:
+                raise VoiceError(f"Не понял, что за модель в {folder.name}: нужны encoder, decoder, joiner и tokens.txt.")
+        except (RuntimeError, ValueError, OSError) as e:
+            raise VoiceError(f"Распознавание не запустилось ({folder.name}): {e}") from None
 
     def transcribe(self, samples: list[float], lang: str, prompt: str = "") -> str:
         stream = self.rec.create_stream()
@@ -549,6 +598,7 @@ class Voice:
         self._lock = threading.Lock()
         self._engine: tuple[tuple, Any] | None = None
         self.download_lock = threading.Lock()
+        self.progress = {"stage": "", "done": 0, "total": 0}   # что сейчас делает setup_sherpa: видно в окне
         self._speak_lock = threading.Lock()
 
     @property
@@ -612,6 +662,63 @@ class Voice:
         path = next((p for p in _piper_files(root) if p.name == s.piper_voice), root / s.piper_voice)
         with self._speak_lock:  # один голос Piper в памяти — фразы озвучиваются по очереди
             return piper_synthesize(text, path, s.rate, self.data_dir, pitch=s.pitch)
+
+    def setup_sherpa(self, name: str, opener: Callable = urllib.request.urlopen) -> None:
+        """Одна кнопка «Включить голос»: скачать модель, если её ещё нет, проверить, что она загружается,
+        и сделать её распознаванием. Настройки меняются, только когда всё получилось."""
+        _check("sherpa_model", name)
+        if name not in SHERPA_CATALOG and name not in sherpa_models(self.data_dir):
+            raise ValueError("Такой модели нет в списке.")
+        if not self._factory and not _importable("sherpa_onnx"):     # не качать сотни МБ зря
+            raise VoiceError("Не установлен sherpa-onnx: " + availability(self.data_dir)["sherpa"]["install"])
+        if not self.download_lock.acquire(blocking=False):
+            raise VoiceError("Уже что-то скачивается.")
+        try:
+            if name not in sherpa_models(self.data_dir):
+                self._download_sherpa(name, opener)
+            self.progress = {"stage": "load", "done": 0, "total": 0}
+            s = replace(self.settings(), stt_engine="sherpa", sherpa_model=name)
+            with self._lock:
+                self._engine = None
+                self._engine = self._make(s)
+            save_settings(self.store, {"stt_engine": "sherpa", "sherpa_model": name}, self.cfg)
+        finally:
+            self.progress = {"stage": "", "done": 0, "total": 0}
+            self.download_lock.release()
+
+    def _download_sherpa(self, name: str, opener: Callable) -> None:
+        _about, mb, sha = SHERPA_CATALOG[name]
+        root = voice_dir(self.data_dir) / "sherpa"
+        archive, unpacked = root / f"{name}.part", root / f".{name}"
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+            digest, done = hashlib.sha256(), 0
+            with opener(SHERPA_URL.format(name=name), timeout=60) as r, open(archive, "wb") as f:
+                total = int((getattr(r, "headers", None) or {}).get("Content-Length") or mb * 1_000_000)
+                while chunk := r.read(1 << 20):
+                    f.write(chunk)
+                    digest.update(chunk)
+                    done += len(chunk)
+                    self.progress = {"stage": "download", "done": done, "total": total}
+            if digest.hexdigest() != sha:       # оборвалось или подменили по дороге
+                raise OSError("файл скачался не полностью или повреждён")
+            self.progress = {"stage": "unpack", "done": 0, "total": 0}
+            shutil.rmtree(unpacked, ignore_errors=True)
+            unpacked.mkdir()
+            with tarfile.open(archive, "r:bz2") as tar:
+                for m in tar:                   # только сами файлы модели, без путей из архива
+                    base = Path(m.name).name
+                    if m.isfile() and (base.endswith(".onnx") or base in ("tokens.txt", "LICENSE")):
+                        with tar.extractfile(m) as src, open(unpacked / base, "wb") as dst:
+                            shutil.copyfileobj(src, dst, 1 << 20)
+            (root / name).mkdir(exist_ok=True)
+            for f in sorted(unpacked.iterdir(), key=lambda f: f.name == "tokens.txt"):
+                f.replace(root / name / f.name)  # tokens.txt последним: без него папка — ещё не модель
+        except (OSError, HTTPException, tarfile.TarError, EOFError) as e:
+            raise VoiceError(f"Не удалось скачать модель: {e}") from None
+        finally:
+            archive.unlink(missing_ok=True)
+            shutil.rmtree(unpacked, ignore_errors=True)
 
     def download_piper(self, name: str, opener: Callable = urllib.request.urlopen) -> None:
         """Скачать голос Piper из PIPER_CATALOG — только по нажатию кнопки, с согласия человека."""

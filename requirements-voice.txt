@@ -1,6 +1,6 @@
 # Голос на этом компьютере — по желанию: venv/bin/pip install -r requirements-voice.txt
-# Пакеты не скачивают модели сами. Модель Whisper скачивается кнопкой в ⚙️ «Голос»,
-# модели sherpa-onnx и голоса Piper кладутся в data/voice/sherpa и data/voice/piper.
+# Пакеты не скачивают модели сами: модели и голоса — кнопками в ⚙️ «Голос» (свои кладутся
+# в data/voice/sherpa и data/voice/piper). sherpa-onnx ставит и install.sh / install.ps1.
 faster-whisper>=1.1
 sherpa-onnx>=1.10
 piper-tts>=1.3
