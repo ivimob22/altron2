@@ -124,20 +124,27 @@ def test_claude_without_money_hands_over_to_gemini(make_brain, cfg, store):
     assert len(fake.requests) == 1 and len(http.calls) == 1
 
 
-def test_no_second_brain_after_tools_ran(cfg, store):
+def test_next_brain_finishes_without_repeating_what_is_done(cfg, store):
     put_key(cfg, "gemini.key", GEMINI_KEY)
     put_key(cfg, "xai.key", XAI_KEY)
+    again = {"id": "c1", "type": "function", "function": {
+        "name": "add_reminder", "arguments": json.dumps({"text": "Чай", "in_minutes": 5})}}
+    busy = HttpError(503, '{"error": {"message": "overloaded"}}')
     http = FakeHttp([
         {"candidates": [{"content": {"role": "model", "parts": [
-            {"functionCall": {"name": "add_reminder", "args": {"text": "Чай", "in_minutes": 5}}}]}}]},
-        HttpError(503, '{"error": {"message": "overloaded"}}'),
+            {"text": "Ставлю."}, {"functionCall": {"name": "add_reminder", "args": {"text": "Чай", "in_minutes": 5}}}]}}]},
+        busy, busy, busy,                          # Gemini упал посреди ответа, повторы не помогли
+        {"choices": [{"message": {"role": "assistant", "content": "", "tool_calls": [again]}}]},
+        {"choices": [{"message": {"role": "assistant", "content": "Напомню через пять минут."}}]},
     ])
     brain = Brain(cfg, store, EventBus(), http=http)
     evs = list(brain.run(None, "Напомни про чай", "web"))
-    errors = [e["message"] for e in evs if e["type"] == "error"]
-    assert errors and "Gemini" in errors[0] and "сбоит" in errors[0]
-    assert len(http.calls) == 2                    # Grok не спрашивали: напоминание уже поставлено
-    assert len(store.list_reminders()) == 1
+    assert not [e for e in evs if e["type"] == "error"]
+    assert evs[-1]["text"] == "Ставлю.\n\nНапомню через пять минут." and evs[-1]["brain"] == "grok"
+    assert len(store.list_reminders()) == 1        # Grok попросил то же самое — второй раз не поставлено
+    told = http.calls[4]["body"]["messages"][-1]["content"]
+    assert "Уже выполнено" in told and "add_reminder" in told and "Ставлю." in told
+    assert "Уже сделано" in http.calls[5]["body"]["messages"][-1]["content"]
 
 
 def test_chosen_brain_answers_first_and_missing_key_is_explained(cfg, store):

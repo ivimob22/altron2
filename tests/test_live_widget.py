@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import faulthandler
 import json
 import os
 import subprocess
@@ -21,6 +22,34 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 BACKDROP = ("import tkinter as t; r = t.Tk(); r.configure(bg='#ffffff'); r.attributes('-fullscreen', True); "
             "r.after(300, r.focus_force); r.mainloop()")
+LIMIT_S = 170  # обычно проверка идёт около минуты
+
+
+def run_child(args: list[str], log: Path, limit: float) -> int | None:
+    """Код выхода программы или None, если она не уложилась в limit (тогда остановлена со всеми, кого запустила).
+
+    Не subprocess.run(capture_output=…, timeout=…): на Windows после остановки он без срока ждёт, пока закроют
+    вывод, а его держат открытым белое окно и WebView2 — проверка висела бы до конца задания и молчала."""
+    with log.open("wb") as out:
+        p = subprocess.Popen(args, cwd=ROOT, stdout=out, stderr=subprocess.STDOUT)
+        try:
+            return p.wait(limit)
+        except subprocess.TimeoutExpired:
+            subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=30)
+            p.wait(30)
+            return None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="taskkill есть только в Windows")
+def test_hung_check_is_stopped_and_shows_its_log(tmp_path):
+    """Зависшая проверка останавливается вовремя, даже если её вывод держит открытым запущенная ею программа."""
+    held = "import subprocess, sys, time; print('начало', flush=True); " \
+           "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); time.sleep(60)"
+    t = time.monotonic()
+    assert run_child([sys.executable, "-X", "utf8", "-c", held], tmp_path / "log.txt", 3) is None
+    assert time.monotonic() - t < 30
+    assert "начало" in (tmp_path / "log.txt").read_text(encoding="utf-8")
 
 
 @pytest.mark.skipif(sys.platform != "win32" or os.environ.get("ALTRON_LIVE_WIDGET") != "1",
@@ -29,9 +58,11 @@ def test_real_widget_on_windows(tmp_path):
     shots = Path(os.environ.get("ALTRON_LIVE_SHOTS") or tmp_path / "shots")
     shots.mkdir(parents=True, exist_ok=True)
     report = tmp_path / "report.json"
-    p = subprocess.run([sys.executable, "-X", "utf8", "-m", "tests.test_live_widget", str(tmp_path / "home"), str(report), str(shots)],
-                       cwd=ROOT, timeout=170, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    print(p.stdout[-3000:], p.stderr[-6000:])
+    log = tmp_path / "log.txt"
+    code = run_child([sys.executable, "-X", "utf8", "-m", "tests.test_live_widget", str(tmp_path / "home"), str(report), str(shots)],
+                     log, LIMIT_S)
+    print(log.read_text(encoding="utf-8", errors="replace")[-20000:])
+    assert code is not None, f"проверка не закончилась за {LIMIT_S} с: где она стоит — в журнале выше"
     r = json.loads(report.read_text(encoding="utf-8"))
     print(json.dumps(r, ensure_ascii=False, indent=1))
     assert "error" not in r, r["error"]
@@ -47,7 +78,7 @@ def test_real_widget_on_windows(tmp_path):
     assert "widget_talk" in r["click_actions"], "щелчок должен включать разговор"
     assert r["front"] == r["front_drag"] == ["другая программа"], "виджет не должен отнимать фокус у программы"
     assert "thinking" in r["states"], "окно спрятано в трей, а виджет показывает, что Джарвис думает"
-    assert p.returncode == 0 and r["quit_s"] < 15
+    assert code == 0 and r["quit_s"] < 15
 
 
 # ---------- сама проверка: отдельный процесс, потому что окну нужен главный поток ----------
@@ -70,6 +101,7 @@ def main(home: str, out: str, shots: str) -> int:
     from .web import fake_ollama
 
     logging.basicConfig(level=logging.INFO, stream=sys.stderr)
+    faulthandler.dump_traceback_later(LIMIT_S - 20)  # зависли — в журнале будет, где стоит каждый поток
     u = ctypes.WinDLL("user32")
     u.WindowFromPoint.argtypes, u.WindowFromPoint.restype = [wintypes.POINT], wintypes.HWND
     u.GetAncestor.argtypes, u.GetAncestor.restype = [wintypes.HWND, wintypes.UINT], wintypes.HWND

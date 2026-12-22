@@ -21,7 +21,7 @@ HISTORY = 50
 
 @dataclass
 class Generation:
-    """Один ответ своей модели: сколько грузилась, когда пошёл первый токен, с какой скоростью."""
+    """Один ответ модели: сколько грузилась (своя), когда пошёл первый токен, с какой скоростью."""
     model: str
     at: float
     load_ms: float | None = None        # загрузка модели в память (0 — уже была загружена)
@@ -31,6 +31,8 @@ class Generation:
     tokens_per_s: float | None = None
     total_ms: float | None = None
     num_ctx: int | None = None
+    brain: str = "ollama"               # кто отвечал: ollama, claude, gemini, grok
+    cached_tokens: int | None = None    # сколько токенов подсказки взято из кэша (у внешних мозгов)
 
 
 @dataclass
@@ -64,8 +66,10 @@ class Metrics:
 
     def summary(self) -> dict:
         with self.lock:
-            gens = list(self.generations)
+            every = list(self.generations)
             tools = list(self.tools)
+        gens = [g for g in every if g.brain == "ollama"]  # средние — о своей модели: с облаком их не сравнить
+        cloud = [g for g in every if g.brain != "ollama"]
         speeds = [g.tokens_per_s for g in gens if g.tokens_per_s]
         ttfts = [g.ttft_ms for g in gens if g.ttft_ms is not None]
         by_tool: dict[str, list[float]] = {}
@@ -73,6 +77,7 @@ class Metrics:
             by_tool.setdefault(t.name, []).append(t.ms)
         return {
             "last": asdict(gens[-1]) if gens else None,
+            "cloud_last": asdict(cloud[-1]) if cloud else None,
             "avg_tokens_per_s": round(sum(speeds) / len(speeds), 1) if speeds else None,
             "avg_ttft_ms": round(sum(ttfts) / len(ttfts)) if ttfts else None,
             "loads": [asdict(g) for g in gens if g.load_ms and g.load_ms > 50][-5:],

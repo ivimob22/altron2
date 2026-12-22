@@ -34,12 +34,12 @@ TOKEN_COOKIE = "altron_token"
 
 
 TOOL_GROUPS = [
-    ("Память", ("remember", "recall", "forget", "propose_memories", "update_profile")),
+    ("Память", ("remember", "recall", "forget", "propose_memories", "search_conversations", "update_profile")),
     ("Напоминания и дела", ("add_reminder", "list_reminders", "cancel_reminder", "task")),
     ("Документы", ("documents", "read_document", "create_document", "edit_document")),
     ("Зрение", ("look_at_screen", "analyze_image")),
     ("Файлы в рабочей папке", ("list_files", "read_file", "write_file", "open_file")),
-    ("Компьютер и сайты", ("system_info", "open_url", "list_apps", "open_app", "get_weather")),
+    ("Компьютер и сайты", ("system_info", "open_url", "list_apps", "open_app", "get_weather", "calculate")),
     ("Интернет", ("internet_search",)),
     ("Окна Windows", ("list_windows", "active_window", "window_action", "open_windows_settings",
                       "window_controls", "click_control")),
@@ -122,7 +122,7 @@ class KeyIn(BaseModel):
 
 class SettingsIn(BaseModel):
     brain: str | None = None
-    speed: str | None = None  # скорость Claude: fast | normal | smart
+    speed: str | None = None  # скорость Claude: auto | fast | normal | smart
 
 
 class OllamaIn(BaseModel):
@@ -227,7 +227,9 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
                   "ollama": brain.ollama_model()}
         out = [{"id": p, "name": name, "key": brain.available(p), "saved_key": bool(cfg.provider_key(p)),
                 "model": models[p], "key_page": KEY_PAGES[p]} for p, name in NAMES.items()]
+        resting = brain.resting()
         for p in out:
+            p["resting"] = resting.get(p["id"], {}).get("reason", "")  # недавно не ответил — пока спрашивается последним
             if p["id"] == "ollama":
                 s = brain.ollama_settings()
                 p["url"] = s.url
@@ -413,6 +415,7 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
             raise HTTPException(400, str(e)) from None
         if body.provider == "claude":
             brain.reset_client()
+        brain.wake(body.provider)
         return {"ok": True, "providers": providers_info()}
 
     @app.delete("/api/key/{provider}")
@@ -437,9 +440,10 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
         if body.brain is not None and body.brain not in ("auto", *NAMES):
             raise HTTPException(400, "brain: auto, claude, gemini, grok или ollama")
         if body.speed is not None and body.speed not in SPEEDS:
-            raise HTTPException(400, "speed: fast, normal или smart")
+            raise HTTPException(400, "speed: auto, fast, normal или smart")
         if body.brain is not None:
             store.set_setting("brain", body.brain)
+            brain.wake(None if body.brain == "auto" else body.brain)
         if body.speed is not None:
             store.set_setting("speed", body.speed)
         return {"ok": True, "brain": brain.choice(), "speed": brain.speed(), "providers": providers_info()}
@@ -471,6 +475,7 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
                 raise HTTPException(400, str(e)) from None
         model = body.model.strip()
         brain.set_ollama(base, model)
+        brain.wake("ollama")
         if model and body.use:
             store.set_setting("brain", "ollama")
         elif not model and brain.choice() == "ollama":
