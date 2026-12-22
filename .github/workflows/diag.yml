@@ -5,36 +5,20 @@ on:
 permissions:
   contents: read
 jobs:
-  widget:
-    strategy:
-      fail-fast: false
-      matrix:
-        kind: [old-show, new-show, full]
-        n: [1, 2, 3]
+  dead:
     runs-on: windows-latest
-    timeout-minutes: 14
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: requirements*.txt
       - run: python -m pip install -q -r requirements-dev.txt
-      - if: matrix.kind == 'old-show'
-        run: git checkout 1696b32 -- altron/desktop.py
-      - name: показывать окно много раз
-        if: matrix.kind != 'full'
-        env: {PYTHONUTF8: "1", ALTRON_LIVE_WIDGET: "1", ALTRON_LIVE_SHOTS: widget-shots}
-        run: python -m pytest -q -s -rs tests/test_live_window.py -k never_freezes
-      - name: как в build.yml
-        if: matrix.kind == 'full'
-        env: {PYTHONUTF8: "1", ALTRON_LIVE_WIDGET: "1", ALTRON_LIVE_SHOTS: widget-shots}
-        run: python -m pytest -q -s -rs --durations=0 tests/test_live_widget.py tests/test_live_window.py
-      - name: снимки в журнал
-        if: always() && matrix.kind == 'full' && matrix.n == 1
+      - env: {PYTHONUTF8: "1", ALTRON_LIVE_WIDGET: "1", ALTRON_LIVE_SHOTS: widget-shots}
+        run: python -m pytest -q -s -rs tests/test_live_window.py -k "dead or slow"
+      - if: always()
         shell: python
         run: |
           import base64, glob, io, os

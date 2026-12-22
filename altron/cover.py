@@ -61,20 +61,24 @@ class WinForms:
         def do() -> None:
             self._drop()
             panel, label = F.Panel(), F.Label()
-            panel.Dock = label.Dock = F.DockStyle.Fill
+            panel.Dock = F.DockStyle.Fill
             panel.BackColor, label.ForeColor = ColorTranslator.FromHtml(BG), ColorTranslator.FromHtml(TEXT)
             label.Font = Font("Segoe UI", 11.0 if button else 16.0)
-            label.TextAlign = ContentAlignment.MiddleCenter
-            label.Padding = F.Padding(40)
+            label.Padding = F.Padding(40, 0, 40, 24)
             label.Text = text
-            panel.Controls.Add(label)
             if button:
+                # Кнопка сразу под текстом, а не внизу окна: на маленьком экране низ окна — под панелью задач.
                 b = F.Button()
-                b.Text, b.Font, b.Dock, b.Height = button, Font("Segoe UI", 12.0), F.DockStyle.Bottom, 64
+                b.Text, b.Font, b.Dock, b.Height = button, Font("Segoe UI", 12.0), F.DockStyle.Top, 64
                 b.FlatStyle = F.FlatStyle.Flat
                 b.BackColor, b.ForeColor = ColorTranslator.FromHtml(BG), ColorTranslator.FromHtml(ACCENT)
                 b.Click += lambda _s, _e: threading.Thread(target=on_click, daemon=True).start()  # окно не ждёт
                 panel.Controls.Add(b)
+                label.Dock, label.Height = F.DockStyle.Top, int(self._form.ClientSize.Height * 0.55)
+                label.TextAlign = ContentAlignment.BottomCenter
+            else:
+                label.Dock, label.TextAlign = F.DockStyle.Fill, ContentAlignment.MiddleCenter
+            panel.Controls.Add(label)
             self._form.Controls.Add(panel)
             panel.BringToFront()
             self._panel = panel

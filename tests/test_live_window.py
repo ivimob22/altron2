@@ -72,6 +72,7 @@ def test_dead_webview2_is_explained_in_window(tmp_path):
     r = run_case("dead", tmp_path)
     assert r["fails"] >= 2 and len(r["cover"]) == 2 and "Окно Джарвиса не открылось" in r["cover"][1]
     assert r["bright"] > 300, "объяснение должно быть видно в окне"
+    assert r["button_on_screen"], "кнопка не должна прятаться под панелью задач"
     assert r["opened"] == [r["url"]] and r["server"] and r["widget"] is False and r["code"] == 1
 
 
@@ -96,7 +97,7 @@ def main(case: str, home: str, out: str, shots: str, limit: str) -> int:
     from altron.events import EventBus
     from altron.server import create_app
     from altron.storage import Store
-    from altron.widget import Widget
+    from altron.widget import Widget, Win32
 
     from .slow_webview2 import freeze_first
     from .test_desktop import FakeHotkey, FakeServices, FakeTray
@@ -192,7 +193,10 @@ def main(case: str, home: str, out: str, shots: str, limit: str) -> int:
                 time.sleep(1)
                 report["bright"] = bright("window-dead")
                 panel = natives[0]._panel
-                natives[0]._ui(lambda: panel.Controls[1].PerformClick())
+                button, box = panel.Controls[0], wintypes.RECT()
+                ctypes.windll.user32.GetWindowRect(wintypes.HWND(button.Handle.ToInt64()), ctypes.byref(box))
+                report["button_on_screen"] = 0 < box.top and box.bottom <= Win32().work_area(0, 0)[3]
+                natives[0]._ui(lambda: button.PerformClick())
                 wait("кнопка не сработала", lambda: report["opened"], 5)
                 report["server"] = bool(desktop.probe_altron(port))
                 report["widget"] = bool(widgets[0].window)
