@@ -50,8 +50,10 @@ MAX_CUT_CALLS = 2         # сколько раз вызов инструмен�
 COMPACT_AT_CHARS = 260_000  # примерно 100 тыс. токенов истории — пора сжимать
 MEMORIES_IN_CONTEXT = 5
 SPEEDS = ("auto", "fast", "normal", "smart")  # скорость ответа Claude (см. Brain.claude_setup)
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # Пометки в ходе ответа: это ещё не действие, после них текст не начинается с нового абзаца.
 _MARKS = {"notice", "brain", "switch", "compact"}
+DIGEST_CHARS = 200_000    # сколько символов разговора пересказывается за один запрос к внешнему мозгу
 DIGEST_TOKENS = 700       # предел длины пересказа, который делает своя модель
 RESUME_NOTE = ("(Служебное: связь оборвалась, и ответ прервался на этом месте. Продолжи ровно с него: "
                "без повторов, извинений и вступлений.)")
@@ -124,18 +126,19 @@ class Brain:
 
     def claude_setup(self, level: str = "normal", voice: bool = False) -> tuple[str, str]:
         """Модель и глубина размышлений Claude для текущей скорости. В «Авто» решает трудность просьбы (router.py):
-        простое — быстрая модель, трудное — глубокие размышления; вслух отвечаем быстрее: ждать голос дольше."""
-        speed = self.speed()
+        простое — быстрая модель, трудное — глубокие размышления; вслух думаем на ступень меньше: ждать голос дольше."""
+        speed, spoken = self.speed(), False
         if speed == "auto":
             speed = {"simple": "fast", "hard": "smart"}.get(level, "normal")
-            if voice and speed != "fast":
-                return self.cfg.model, "medium" if speed == "smart" else "low"
+            spoken = voice
+        effort = str(self.cfg.get("effort", "medium"))
+        rank = EFFORTS.index(effort) if effort in EFFORTS else 1
         if speed == "fast":
             fast = str(self.cfg.get("fast_model") or "").strip()
             return (fast if fast and fast not in self._fast_unavailable else self.cfg.model), "low"
-        if speed == "smart":
-            return self.cfg.model, "high"
-        return self.cfg.model, str(self.cfg.get("effort", "medium"))
+        if speed == "smart":  # не меньше, чем настроено для обычных ответов
+            rank = max(rank, EFFORTS.index("high"))
+        return self.cfg.model, EFFORTS[max(0, rank - 1) if spoken else rank]
 
     # ---------- своя модель в Ollama ----------
     def _setting(self, key: str) -> str:
@@ -413,14 +416,18 @@ class Brain:
         return cid in self._stops
 
     @staticmethod
-    def _close_history(history: list[dict], tail: str, why: str = STOPPED_NOTE) -> None:
+    def _close_history(history: list[dict], tail: str, why: str = STOPPED_NOTE,
+                       done: list[tuple[str, bool]] | None = None) -> None:
         """Оборванный ответ не должен ломать историю Claude: на каждый вызов инструмента — результат, а сказанное
-        (tail — то, чего в истории ещё нет) — сообщением ассистента, чтобы следующий ход начался с чистого места."""
+        (tail — то, чего в истории ещё нет) — сообщением ассистента, чтобы следующий ход начался с чистого места.
+        done — результаты вызовов этого шага, которые успели выполниться: их нельзя назвать несделанными."""
         ids = dialog.closing(history)
         if ids:
             out = "Хозяин остановил ответ — не выполнено." if why == STOPPED_NOTE else "Не выполнено: ответ оборвался."
+            results = [*(done or []), *[(out, True)] * len(ids)]
             history.append({"role": "user", "content": [
-                {"type": "tool_result", "tool_use_id": i, "content": out, "is_error": True} for i in ids]})
+                {"type": "tool_result", "tool_use_id": i, "content": text, **({"is_error": True} if is_err else {})}
+                for i, (text, is_err) in zip(ids, results)]})
         text = "\n\n".join(t for t in (tail, why) if t)
         if text and (tail or (history and history[-1].get("role") == "user")):
             history.append({"role": "assistant", "content": [{"type": "text", "text": text}]})
@@ -470,7 +477,8 @@ class Brain:
         level = router.difficulty(text, previous=previous, voice=voice)
         brains, note = self._order()
 
-        if "claude" in brains and len(json.dumps(history, ensure_ascii=False)) > COMPACT_AT_CHARS:
+        # Сжимает Claude и только когда отвечает сама: разговор со своей моделью ради пересказа никуда не уходит.
+        if brains[:1] == ["claude"] and len(json.dumps(history, ensure_ascii=False)) > COMPACT_AT_CHARS:
             yield {"type": "tool", "name": "compact", "label": "Сжимаю длинный разговор"}
             try:
                 history, summary, upto = self._compact(display, summary, upto)
@@ -531,7 +539,7 @@ class Brain:
                 del history[next(i for i, m in enumerate(history) if m is opening):]
                 asked["refused"] = True
             elif why or tail:
-                self._close_history(history, tail, why)
+                self._close_history(history, tail, why, tctx.step)
             reply = {"role": "assistant", "text": answer, "ts": _now_iso(), "tools": used}
             reply.update({k: v for k, v in (("brain", answered_by), ("model", model), ("error", error)) if v})
             if refused:
@@ -552,18 +560,20 @@ class Brain:
 
             queue = list(brains)
             resumed: set[str] = set()     # кто уже продолжал собственный оборванный ответ
+            private = False               # своя модель читала документы или экран: до конца ответа внешним — ни слова
             while queue:
                 if self._stopped(cid):
                     stopped = True
                     break
                 brain = queue.pop(0)
-                was_local = tctx.brain == "ollama" and not brain_external(tctx)
+                if tctx.brain == "ollama" and not brain_external(tctx) and dialog.carries_private(tctx.journal):
+                    private = True
                 tctx.brain = brain   # кто отвечает: от этого зависит, спрашивать ли согласие на отправку документов
                 baton = ""
                 if tctx.journal or "".join(said).strip():
                     # Прошлый мозг оборвался на середине: этот продолжает, зная, что уже сделано и сказано.
                     # Прочитанное своей моделью (документы, экран) внешнему мозгу без согласия не передаётся.
-                    hide = was_local and brain_external(tctx) and dialog.carries_private(tctx.journal)
+                    hide = private and brain_external(tctx)
                     baton = dialog.handover_note(tctx.journal, "".join(said).strip(), hide_private=hide)
                     if hide:
                         tctx.journal = dialog.without_private(tctx.journal)
@@ -579,13 +589,13 @@ class Brain:
                                              router.wants_long(text, previous))
                 try:
                     for ev in steps:
+                        kind = ev["type"]
+                        if kind == "kept":        # сказанное записано в историю Claude (и до проверки «Стоп» тоже)
+                            loose.clear()
+                            continue
                         if self._stopped(cid):
                             stopped = True
                             break
-                        kind = ev["type"]
-                        if kind == "kept":        # сказанное записано в историю Claude
-                            loose.clear()
-                            continue
                         if kind == "model":
                             model = ev["name"]
                             continue
@@ -771,8 +781,14 @@ class Brain:
         сбои до этого SDK уже повторил сам."""
         with self.client.beta.messages.stream(**kwargs) as stream:
             opened.append(True)
-            yield from stream
-            yield stream.get_final_message()
+            ended = False
+            for event in stream:
+                ended = ended or event.type == "message_stop"
+                yield event
+            message = stream.get_final_message() if ended else None
+            if message is None or message.stop_reason is None:  # поток закрылся без признака конца: это обрыв, а не полный ответ
+                raise ProviderError("Нет связи с Claude. Проверь интернет.", "offline")
+            yield message
 
     def _claude_turn(self, cid: str, history: list[dict], tctx: ToolContext, level: str = "normal",
                      voice: bool = False, rebuild: Callable[[], list[dict]] | None = None) -> Iterator[dict]:
@@ -823,14 +839,16 @@ class Brain:
                     log.warning("быстрая модель %s недоступна (%s), отвечает %s", model, e.message, self.cfg.model)
                     yield {"type": "tool", "name": "notice",
                            "label": f"Быстрая модель {model} недоступна — отвечает {self.cfg.model}"}
-                    suspect, model, steps = model, self.cfg.model, steps - 1
+                    # Запомнить отказ можно, только если дело в самой модели, а не в этом разговоре.
+                    about_model = not isinstance(e, anthropic.BadRequestError) or "model" in str(e.message).lower()
+                    suspect, model, steps = model if about_model else "", self.cfg.model, steps - 1
                     yield {"type": "model", "name": model}
                     continue
                 if isinstance(e, anthropic.BadRequestError) and steps == 1 and rebuild and len(history) > 1 \
                         and original is None and not _no_money(e):
                     # Не принята прежняя история (слишком длинная, осталась незакрытой) — продолжаем с её пересказа.
                     log.warning("история разговора не принята (%s), собираю заново", e.message)
-                    original = list(history)
+                    original, suspect = list(history), ""  # дело было в истории, а не в быстрой модели
                     history[:] = [*rebuild(), history[-1]]
                     steps -= 1
                     continue
@@ -898,6 +916,7 @@ class Brain:
                 content = dialog.without_open_searches(content)
                 yield {"type": "tool", "name": "notice", "label": "Поиск затянулся — отвечаю тем, что нашлось"}
             if content:
+                tctx.step = []
                 history.append({"role": "assistant", "content": content})
                 yield {"type": "kept"}
 
@@ -939,10 +958,12 @@ class Brain:
         уже готов (сделан в фоне) или последние реплики и так короткие, модель не спрашивается."""
         if dialog.size(display[upto:]) > dialog.CLAUDE_TAIL_CHARS:
             end = dialog.tail_start(display, upto, dialog.CLAUDE_TAIL_CHARS)
-            short = self._summarize(display[upto:end], summary)
-            if not short:
-                raise ValueError("пустая сводка")  # отказ модели: без сводки разговор забылся бы
-            summary, upto = short, end
+            while upto < end:  # очень длинное — по частям
+                part = dialog.fits_until(display, upto, end, DIGEST_CHARS - len(summary) - 20)
+                short = self._summarize(display[upto:part], summary)
+                if not short:
+                    raise ValueError("пустая сводка")  # отказ модели: без сводки разговор забылся бы
+                summary, upto = short, part
         history = dialog.claude_history(display[upto:], summary)
         if not history:
             raise ValueError("нечего сохранять")
@@ -954,7 +975,7 @@ class Brain:
             max_tokens=4000,
             output_config={"effort": "low"},
             system=SUMMARY_PROMPT,
-            messages=[{"role": "user", "content": dialog.digest_text(messages, previous, 200_000)}],
+            messages=[{"role": "user", "content": dialog.digest_text(messages, previous, DIGEST_CHARS)}],
         )
         return "".join(b.text for b in resp.content if b.type == "text").strip()
 
@@ -984,7 +1005,7 @@ class Brain:
             upto = min(int(chat.get("summary_upto") or 0), len(display))
             fresh = display[upto:]
             if brain == "claude":
-                room, limit = dialog.CLAUDE_TAIL_CHARS, 200_000
+                room, limit = dialog.CLAUDE_TAIL_CHARS, DIGEST_CHARS
                 due = len(json.dumps(chat.get("api_messages", []), ensure_ascii=False)) > 0.8 * COMPACT_AT_CHARS \
                     and dialog.size(fresh) > room
             elif brain == "ollama":
@@ -993,16 +1014,15 @@ class Brain:
                 limit = max(3000, int((s.num_ctx - DIGEST_TOKENS - 600) * 2.5))
                 due = len(trim_history(fresh, room)) < len(dialog.useful(fresh))
             else:
-                room, limit = dialog.CLOUD_HISTORY_CHARS, 200_000
+                room, limit = dialog.CLOUD_HISTORY_CHARS, DIGEST_CHARS
                 # сказанное своей модели внешнему мозгу ради пересказа не отправляется
                 due = dialog.size(fresh) > 0.8 * room and not any(m.get("brain") == "ollama" for m in fresh)
             if not due:
                 return False
             end = dialog.tail_start(display, upto, room // 2)
-            if brain == "ollama":
-                end = dialog.fits_until(display, upto, end, limit - len(summary))
             if end <= upto:
                 return False
+            end = dialog.fits_until(display, upto, end, limit - len(summary) - 20)  # остальное — в следующий раз
             short = self._digest_by(brain, dialog.digest_text(display[upto:end], summary, limit),
                                     display[upto:end], summary, cancel)
             if not short or (brain == "ollama" and cancel.is_set()):

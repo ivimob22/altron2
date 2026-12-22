@@ -11,7 +11,7 @@ import datetime as dt
 import math
 import operator
 import re
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, localcontext
 from typing import Any
 
 MAX_CHARS = 400
@@ -53,10 +53,17 @@ def _factorial(n: Any) -> int:
 
 def _round(x: Any, digits: Any = 0) -> Any:
     """Округление, как в школе и в чеке: 2.5 → 3, 2.675 → 2.68 (round в Python дал бы 2 и 2.67)."""
-    if isinstance(x, int):
-        return x
-    value = Decimal(repr(float(x))).quantize(Decimal(1).scaleb(-int(digits)), rounding=ROUND_HALF_UP)
-    return int(value) if int(digits) <= 0 else float(value)
+    digits = int(digits)
+    if abs(digits) > 300:
+        raise CalcError("round: слишком много знаков")
+    if isinstance(x, int):  # round(1234, -2) → 1200
+        unit = 10 ** max(0, -digits)
+        whole = (abs(x) + unit // 2) // unit * unit
+        return whole if x >= 0 else -whole
+    with localcontext() as exact:
+        exact.prec = 700  # столько цифр может быть у самого длинного float, округлённого до 300 знаков
+        value = Decimal(repr(float(x))).quantize(Decimal(1).scaleb(-digits), rounding=ROUND_HALF_UP)
+    return int(value) if digits <= 0 else float(value)
 
 
 OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: _mul, ast.Div: operator.truediv,
@@ -81,11 +88,60 @@ def _prepare(text: str) -> str:
     text = re.sub(r"(?<=\d)[ \u00a0\u202f](?=\d{3}(?!\d))", "", text)
     if not re.search(r"[A-Za-z]", text):  # без функций запятая между цифрами — десятичная
         text = re.sub(r"(?<=\d),(?=\d)", ".", text)
-    text = re.sub(r"(\d+(?:\.\d+)?)\s*%\s*(?:от|of)\s*", r"\1/100*", text)
+    text = _percent_of(text)
     if re.search(r"[+-]\s*\d+(?:\.\d+)?\s*%(?!\s*[\d(\w])", text):  # 1000 − 20%: от чего процент — неясно
         raise CalcError("процент с плюсом или минусом неоднозначен: запиши 1000*(1 - 20/100) или 1000 - 20% от 1000")
     text = re.sub(r"(\d+(?:\.\d+)?)\s*%(?!\s*[\d(\w])", r"(\1/100)", text)
     return text
+
+
+_PERCENT_OF = re.compile(r"\s*%\s*(?:от|of)\s*", re.IGNORECASE)
+
+
+def _percent_of(text: str) -> str:
+    """«15% от 2000» → «((15)*(2000)/100)». Скобки обязательны: 300 / 15% от 2000 — это 300 / 300."""
+    while True:
+        found = None
+        for found in _PERCENT_OF.finditer(text):  # с последнего: «10% от 20% от 500» — сначала 20% от 500
+            pass
+        if found is None:
+            return text
+        start, end = _operand_before(text, found.start()), _operand_after(text, found.end())
+        text = f"{text[:start]}(({text[start:found.start()]})*({text[found.end():end]})/100){text[end:]}"
+
+
+def _operand_before(text: str, end: int) -> int:
+    """Где начинается число или скобка, которые заканчиваются в end."""
+    if text[:end].endswith(")"):
+        depth = 0
+        for i in range(end - 1, -1, -1):
+            depth += (text[i] == ")") - (text[i] == "(")
+            if depth == 0:
+                return len(text[:i]) - len(re.search(r"[A-Za-z0-9_]*$", text[:i]).group())
+    else:
+        m = re.search(r"\d+(?:\.\d+)?$", text[:end])
+        if m:
+            return m.start()
+    raise CalcError("перед «% от» нужно число, например 15% от 2000")
+
+
+def _operand_after(text: str, start: int) -> int:
+    """Где заканчивается то, от чего берётся процент: число, скобка, функция или степень."""
+    m = re.compile(r"[-+]?\s*(?:\d+(?:\.\d+)?|[A-Za-z_][A-Za-z0-9_]*)?\s*").match(text, start)
+    end = m.end()
+    if text[end:end + 1] == "(":
+        depth = 0
+        for end in range(end, len(text)):
+            depth += (text[end] == "(") - (text[end] == ")")
+            if depth == 0:
+                end += 1
+                break
+        else:
+            raise CalcError("не закрыта скобка")
+    elif not re.search(r"[A-Za-z0-9_]", m.group()):
+        raise CalcError("после «% от» нужно число, например 15% от 2000")
+    power = re.compile(r"\s*\*\*\s*").match(text, end)
+    return _operand_after(text, power.end()) if power else end
 
 
 def evaluate(expression: str, today: dt.date | None = None) -> str:

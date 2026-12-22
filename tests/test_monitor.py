@@ -65,22 +65,22 @@ def test_load_reports_time_and_sends_same_context(cfg):
     assert monitor.METRICS.summary()["loads"][0]["load_ms"] == 4200.0
 
 
-def test_history_drops_errors_and_shortens_old_answers():
+def test_history_drops_empty_errors_and_shortens_old_answers():
     long = "слово " * 300
     msgs = [{"role": "user", "text": "первый"}, {"role": "assistant", "text": long},
             {"role": "user", "text": "второй"}, {"role": "assistant", "text": "", "error": "сбой"},
-            {"role": "assistant", "text": "Ошибка", "error": "сбой"},
+            {"role": "assistant", "text": "Начало", "error": "сбой"},   # начало оборванного ответа хозяин прочитал
             {"role": "user", "text": "третий"}, {"role": "assistant", "text": long},
             {"role": "user", "text": "четвёртый"}, {"role": "assistant", "text": "ok"}]
     out = trim_history(msgs, 100_000)
-    assert [m["text"][:7] for m in out] == ["первый", "слово с", "второй", "третий", "слово с", "четвёрт", "ok"]
+    assert [m["text"][:7] for m in out] == ["первый", "слово с", "второй", "Начало", "третий", "слово с", "четвёрт", "ok"]
     assert out[1]["text"].endswith("[…]") and len(out[1]["text"]) < 620   # старый длинный ответ сокращён
-    assert out[4]["text"] == long.strip()                                   # последние — целиком
+    assert out[5]["text"] == long.strip()                                   # последние — целиком
     small = trim_history(msgs, 700)
     assert small[-1]["text"] == "ok" and sum(len(m["text"]) for m in small) <= 700
     # последний длинный ответ не влезает целиком — передаётся сокращённым, а не пропадает
     cut = trim_history(msgs[:7], 1000)
-    assert [m["text"][:6] for m in cut] == ["слово ", "второй", "третий", "слово "]
+    assert [m["text"][:6] for m in cut] == ["слово ", "второй", "Начало", "третий", "слово "]
     assert cut[0]["text"].endswith("[…]") and cut[-1]["text"].endswith("[…]")
     assert sum(len(m["text"]) for m in cut) <= 1000
 

@@ -15,6 +15,7 @@ Ollama — нейросеть на своём компьютере (или на 
 """
 from __future__ import annotations
 
+import html
 import http.client
 import json
 import logging
@@ -1017,9 +1018,21 @@ class CallFilter:
         if self.state != "held" or not body or body in quoted:
             return raw, []
         calls = self._parse(body)
+        if calls and {resolve_tool(c["function"]["name"]) for c in calls} & self._mentioned(quoted):
+            return raw, []
         if calls and all(resolve_tool(c["function"]["name"]) in known for c in calls):
             return "", calls
         return raw, []
+
+    # «"name": "open_url"», «name=open_url», «<function=open_url>» — в любых кавычках и с любыми пробелами
+    _MENTION = re.compile(r"""(?:name|function|tool)["'`]?\s*[:=]\s*["'`]?\s*([\w./:-]+)""", re.IGNORECASE)
+
+    @classmethod
+    def _mentioned(cls, quoted: str) -> set[str]:
+        """Какие инструменты вызываются в прочитанном. Модель могла переписать вызов по-своему (другие пробелы,
+        порядок, экранирование), поэтому сравнивается не текст, а имя: такой вызов считается цитатой."""
+        plain = re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m[1], 16)), html.unescape(quoted)).replace("\\", "")
+        return {resolve_tool(m[1].rstrip(".:/-")) for m in cls._MENTION.finditer(plain)}
 
     def _parse(self, body: str) -> list[dict]:
         found: list[dict] = []

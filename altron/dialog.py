@@ -21,9 +21,9 @@ NOTE_RESULT_CHARS = 700        # сколько символов каждого 
 
 
 def useful(messages: list[dict]) -> list[dict]:
-    """Без пустых, без сообщений-ошибок и без того, на что модель отказалась отвечать."""
-    return [m for m in messages if (m.get("text") or "").strip() and not m.get("refused")
-            and not (m.get("error") and m.get("role") != "user")]
+    """Без пустых (в том числе ответов, от которых осталась одна ошибка) и без того, на что модель отказалась
+    отвечать. Начало оборванного ответа остаётся: хозяин его прочитал и может сказать «продолжи»."""
+    return [m for m in messages if (m.get("text") or "").strip() and not m.get("refused")]
 
 
 def size(messages: list[dict]) -> int:
@@ -91,12 +91,17 @@ def tail_start(display: list[dict], upto: int, keep_chars: int) -> int:
     return start if start < len(display) else upto
 
 
+def _digest_cap(limit: int) -> int:
+    """До какого размера сокращается реплика в пересказе: вопрос с ответом должны поместиться вместе."""
+    return min(DIGEST_MESSAGE_CHARS, max(300, limit // 3))
+
+
 def fits_until(display: list[dict], start: int, end: int, limit: int) -> int:
-    """До какого сообщения (перед репликой хозяина) кусок ещё влезет в limit символов: своя модель
-    пересказывает длинный разговор по частям."""
-    good, used = start, 0
+    """До какого сообщения (перед репликой хозяина) кусок ещё влезет в limit символов: очень длинный разговор
+    пересказывается по частям, иначе его начало пропало бы. limit — без прежнего пересказа."""
+    good, used, cap = start, 0, _digest_cap(limit)
     for i in range(start, end):
-        used += min(len(str(display[i].get("text") or "")), DIGEST_MESSAGE_CHARS) + 12
+        used += min(len(str(display[i].get("text") or "")), cap) + 20
         if used > limit and good > start:
             break
         if i + 1 == end or display[i + 1].get("role") == "user":
@@ -106,13 +111,13 @@ def fits_until(display: list[dict], start: int, end: int, limit: int) -> int:
 
 def digest_text(messages: list[dict], previous: str, limit: int) -> str:
     """Текст для пересказа: прежний пересказ и реплики. Слишком длинное сокращается, прежний пересказ — никогда."""
-    lines = []
+    head = f"[Ранее]\n{previous}\n\n" if previous else ""
+    lines, cap = [], _digest_cap(limit - len(head))
     for m in useful(messages):
         text = m["text"].strip()
-        if len(text) > DIGEST_MESSAGE_CHARS:
-            text = text[:DIGEST_MESSAGE_CHARS].rstrip() + " […]"
+        if len(text) > cap:
+            text = text[:cap].rstrip() + " […]"
         lines.append(f"{'Хозяин' if m.get('role') == 'user' else 'Джарвис'}: {text}")
-    head = f"[Ранее]\n{previous}\n\n" if previous else ""
     body = "\n\n".join(lines)
     return head + body[-max(1000, limit - len(head)):]
 

@@ -9,6 +9,7 @@ import datetime as dt
 import difflib
 import json
 import platform
+import posixpath
 import re
 import time
 import urllib.parse
@@ -79,6 +80,8 @@ class ToolContext:
     # Что уже сделано за этот ответ: защищает от повторов и передаётся другому мозгу, если этот оборвался.
     # None — журнала нет (инструмент вызван сам по себе, а не в ответе).
     journal: list | None = None
+    # Результаты вызовов текущего шага: если ответ прервут посреди шага, модель узнает, что уже выполнено.
+    step: list = field(default_factory=list)
 
 
 @dataclass
@@ -1155,6 +1158,10 @@ PARALLEL = {"get_weather", "internet_search"}
 PRIVATE_SOURCES = {"read_file", "documents", "read_document", "look_at_screen", "analyze_image", "search_conversations"}
 SAME_FAILS = 2   # столько раз одинаковый вызов может не удаться, прежде чем его перестанут запускать
 SAME_READS = 2   # столько раз можно прочитать одно и то же, если с тех пор ничего не менялось
+# Показывают то, что меняется само (программа ещё открывается): их повторяют, но не бесконечно.
+LIVE = {"list_windows", "active_window", "window_controls", "look_at_screen", "system_info"}
+LIVE_READS = 6
+FILE_CHANGES = {"write_file", "create_document", "edit_document"}
 
 # Как модели называют инструменты по привычке. Поиск называет и сама подсказка (web_search у Claude).
 _NICKNAMES = {"web_search": "internet_search", "search_web": "internet_search", "google_search": "internet_search",
@@ -1182,7 +1189,26 @@ def tool_event(name: str) -> dict:
     return {"type": "tool", "name": name, "label": tool.label if tool else name}
 
 
-def _repeated(journal: list, name: str, args: dict, key: str) -> tuple[str, bool] | None:
+def _same_path(a: dict, b: dict) -> bool:
+    one, two = (posixpath.normpath(str(x.get("path") or "").replace("\\", "/")).casefold() for x in (a, b))
+    return one == two
+
+
+def _overrides(e: dict, name: str, args: dict) -> bool:
+    """Изменил ли вызов e то же самое, что name(args): тогда повторить name — не ошибка, а новое действие
+    (записать прежний текст поверх нового, снова отметить возвращённую задачу, открыть закрытую программу)."""
+    if name in FILE_CHANGES:
+        return e["name"] in FILE_CHANGES and _same_path(e["args"], args)
+    if name == "task" and args.get("task_id") is not None:
+        return e["name"] == "task" and e["args"].get("task_id") == args["task_id"]
+    if name == "update_profile":
+        return e["name"] == name
+    if name in ("open_app", "open_file", "open_url"):
+        return e["name"] in ("window_action", "click_control")
+    return False
+
+
+def _repeated(journal: list, name: str, args: dict, key: str, brain: str = "") -> tuple[str, bool] | None:
     """Ответ на вызов, который в этом ответе уже был, если второй раз запускать его нельзя или незачем.
     Маленькие модели зацикливаются на одном вызове, а после сбоя новый мозг мог бы повторить сделанное."""
     same = [e for e in journal if e["key"] == key]
@@ -1199,7 +1225,16 @@ def _repeated(journal: list, name: str, args: dict, key: str) -> tuple[str, bool
     if not is_read_only(name, args):
         if name in REPEATABLE:
             return None
+        since = journal[max(i for i, e in enumerate(journal) if e["key"] == key) + 1:]
+        if last["brain"] == brain and any(not e["error"] and _overrides(e, name, args) for e in since
+                                          if not is_read_only(e["name"], e["args"])):
+            return None
         return f"Уже сделано в этом ответе, второй раз не выполняю. Результат был: {last['out'][:500]}", False
+    if name in LIVE:
+        if len(same) < LIVE_READS:
+            return None
+        return (f"Ты уже смотрел это {len(same)} раз за один ответ. Больше не проверяй — скажи хозяину, что видишь "
+                f"сейчас:\n{last['out'][:1500]}"), False
     changed = max((i for i, e in enumerate(journal) if not e["error"] and not is_read_only(e["name"], e["args"])),
                   default=-1)
     if sum(1 for e in journal[changed + 1:] if e["key"] == key) < SAME_READS:
@@ -1228,7 +1263,7 @@ def run_tool(ctx: ToolContext, name: str, args: Any) -> tuple[str, bool]:
         return f"INVALID_INPUT: {problem}. Получено: {json.dumps(args, ensure_ascii=False)[:500]}", True
     key = f"{name} {json.dumps(args, ensure_ascii=False, sort_keys=True)}"
     if ctx.journal is not None:
-        known = _repeated(ctx.journal, name, args, key)
+        known = _repeated(ctx.journal, name, args, key, ctx.brain)
         if known is not None:
             return known
     started = time.monotonic()
@@ -1252,6 +1287,7 @@ def run_calls(ctx: ToolContext, calls: list[tuple[str, Any]]) -> Iterator[dict]:
     """Выполнить вызовы одного шага по порядку, отдавая событие перед каждым. Возвращает (через yield from)
     список (результат, ошибка ли). Подряд идущие запросы в сеть (PARALLEL) выполняются одновременно."""
     out: list[tuple[str, bool]] = []
+    ctx.step = out
     i = 0
     while i < len(calls):
         j = i
