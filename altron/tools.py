@@ -1179,6 +1179,11 @@ def resolve_tool(name: str) -> str:
     return clean if clean in BY_NAME else name
 
 
+def written_names(tool: str) -> list[str]:
+    """Как ещё модели пишут имя этого инструмента (см. resolve_tool)."""
+    return [tool, *(nick for nick, real in _NICKNAMES.items() if real == tool)]
+
+
 def is_read_only(name: str, args: Any = None) -> bool:
     return name in READ_ONLY or (name == "task" and isinstance(args, dict) and args.get("action") == "list")
 
@@ -1198,13 +1203,17 @@ def _overrides(e: dict, name: str, args: dict) -> bool:
     """Изменил ли вызов e то же самое, что name(args): тогда повторить name — не ошибка, а новое действие
     (записать прежний текст поверх нового, снова отметить возвращённую задачу, открыть закрытую программу)."""
     if name in FILE_CHANGES:
+        if args.get("append") or args.get("action") == "append" or \
+                (args.get("action") == "replace" and str(args.get("find") or "") in str(args.get("replace") or "")):
+            return False  # добавленное накапливается: повтор дописал бы то же самое ещё раз
         return e["name"] in FILE_CHANGES and _same_path(e["args"], args)
-    if name == "task" and args.get("task_id") is not None:
-        return e["name"] == "task" and e["args"].get("task_id") == args["task_id"]
+    if name == "task" and args.get("action") in ("done", "undo") and args.get("task_id"):
+        return e["name"] == "task" and e["args"].get("action") in ("done", "undo") \
+            and e["args"].get("task_id") == args["task_id"]
     if name == "update_profile":
         return e["name"] == name
     if name in ("open_app", "open_file", "open_url"):
-        return e["name"] in ("window_action", "click_control")
+        return e["name"] == "window_action" and e["args"].get("action") == "close"
     return False
 
 
@@ -1230,15 +1239,14 @@ def _repeated(journal: list, name: str, args: dict, key: str, brain: str = "") -
                                           if not is_read_only(e["name"], e["args"])):
             return None
         return f"Уже сделано в этом ответе, второй раз не выполняю. Результат был: {last['out'][:500]}", False
-    if name in LIVE:
-        if len(same) < LIVE_READS:
-            return None
-        return (f"Ты уже смотрел это {len(same)} раз за один ответ. Больше не проверяй — скажи хозяину, что видишь "
-                f"сейчас:\n{last['out'][:1500]}"), False
     changed = max((i for i, e in enumerate(journal) if not e["error"] and not is_read_only(e["name"], e["args"])),
                   default=-1)
-    if sum(1 for e in journal[changed + 1:] if e["key"] == key) < SAME_READS:
+    looked = sum(1 for e in journal[changed + 1:] if e["key"] == key)
+    if looked < (LIVE_READS if name in LIVE else SAME_READS):
         return None
+    if name in LIVE:
+        return (f"Ты посмотрел это уже {looked} раз подряд. Больше не проверяй — скажи хозяину, что видел "
+                f"в последний раз:\n{last['out'][:1500]}"), False
     return ("Этот вызов уже дал тот же результат, и с тех пор ничего не изменилось. Больше его не повторяй — "
             f"отвечай хозяину по тому, что есть:\n{last['out'][:1500]}"), False
 

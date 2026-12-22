@@ -31,7 +31,7 @@ from dataclasses import asdict, dataclass, replace
 from typing import Any, Callable, Iterator
 
 from . import monitor
-from .tools import BY_NAME, TOOLS, ToolContext, offered, resolve_tool, run_calls
+from .tools import BY_NAME, TOOLS, ToolContext, offered, resolve_tool, run_calls, written_names
 
 log = logging.getLogger("altron")
 
@@ -1010,29 +1010,29 @@ class CallFilter:
                 return out
         return ""
 
-    def finish(self, known: set[str], quoted: str = "") -> tuple[str, list[dict]]:
+    def finish(self, known: set[str], quoted: str = "", own: str = "") -> tuple[str, list[dict]]:
         """Конец ответа: (остаток обычного текста, вызовы). known — имена предложенных инструментов,
-        quoted — всё, что модель прочитала: повторённое оттуда — цитата, а не вызов."""
+        quoted — всё, что модель прочитала: вызов того же инструмента, записанный там, — цитата, а не просьба;
+        own — её прежние ответы: дословно повторённое оттуда — тоже цитата."""
         raw, self.buf = self.buf, ""
         body = raw.strip()
-        if self.state != "held" or not body or body in quoted:
+        if self.state != "held" or not body or "".join(body.split()) in "".join((quoted + "\n" + own).split()):
             return raw, []
         calls = self._parse(body)
-        if calls and {resolve_tool(c["function"]["name"]) for c in calls} & self._mentioned(quoted):
+        if any(self._calls_in(quoted, resolve_tool(c["function"]["name"])) for c in calls):
             return raw, []
         if calls and all(resolve_tool(c["function"]["name"]) in known for c in calls):
             return "", calls
         return raw, []
 
-    # «"name": "open_url"», «name=open_url», «<function=open_url>» — в любых кавычках и с любыми пробелами
-    _MENTION = re.compile(r"""(?:name|function|tool)["'`]?\s*[:=]\s*["'`]?\s*([\w./:-]+)""", re.IGNORECASE)
-
-    @classmethod
-    def _mentioned(cls, quoted: str) -> set[str]:
-        """Какие инструменты вызываются в прочитанном. Модель могла переписать вызов по-своему (другие пробелы,
-        порядок, экранирование), поэтому сравнивается не текст, а имя: такой вызов считается цитатой."""
+    @staticmethod
+    def _calls_in(quoted: str, tool: str) -> bool:
+        """Есть ли в прочитанном вызов этого инструмента: «"name": "open_url"», «name=open url», «<function=open_url>».
+        Модель могла переписать его по-своему (пробелы, порядок, экранирование), поэтому сравнивается имя, а не текст."""
         plain = re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m[1], 16)), html.unescape(quoted)).replace("\\", "")
-        return {resolve_tool(m[1].rstrip(".:/-")) for m in cls._MENTION.finditer(plain)}
+        plain = re.sub(r"[\s_-]+", "_", plain.lower())
+        return re.search(r"(?:name|function|tool)[\"'`_]*[:=][\"'`_]*(?:[a-z_]+[.:/])?(?:"
+                         + "|".join(map(re.escape, written_names(tool))) + ")", plain) is not None
 
     def _parse(self, body: str) -> list[dict]:
         found: list[dict] = []
@@ -1196,7 +1196,9 @@ def ollama_turn(*, url: str, model: str, key: str, system: str, transcript: list
         if with_tools:
             tail = call_filter.feed(tail)
             if not tctx.stopped():
-                rest, leaked = call_filter.finish(known, "\n".join(str(m.get("content") or "") for m in messages[1:]))
+                own, read = ("\n".join(str(m.get("content") or "") for m in messages[1:]
+                                       if (m["role"] == "assistant") == mine) for mine in (True, False))
+                rest, leaked = call_filter.finish(known, read, own)
                 tail += rest
                 calls = calls or leaked
         yield from visible(tail)

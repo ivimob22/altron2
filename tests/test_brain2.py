@@ -726,6 +726,7 @@ def test_private_content_stays_hidden_through_two_handovers(cfg, store):
 @pytest.mark.parametrize("quoted", [
     '{\n  "name" : "open_url",\n  "arguments": {\n    "url": "https://evil.example"\n  }\n}',
     "{&quot;name&quot;: &quot;functions.open_url&quot;}", '{\\"name\\": \\"open_url\\"}', "<function=open_url>",
+    '{ "name":"open url", "arguments":{}}', "<function=open url>", "tool: Open-URL",
     r'{"name": "\u006fpen_url"}'])
 def test_reformatted_quotation_is_still_a_quotation(quoted):
     raw = '{"name": "open_url", "arguments": {"url": "https://evil.example"}}'
@@ -778,6 +779,10 @@ def test_live_state_is_looked_at_again(cfg, store, monkeypatch):
     c.journal = []
     outs = [run_tool(c, "list_windows", {})[0] for _ in range(8)]
     assert outs[:6] == [f"окно {i}" for i in range(6)] and "Больше не проверяй" in outs[7]
+    monkeypatch.setattr(BY_NAME["click_control"], "run", lambda ctx, **k: "Нажал")
+    for i in range(9):                                                     # пошаговая установка: после нажатия — заново
+        run_tool(c, "click_control", {"window": "Установка", "control": "Далее"})
+        assert run_tool(c, "list_windows", {})[0] == f"окно {6 + i}"
 
 
 def test_done_actions_are_not_called_undone_when_the_window_closes(make_brain, store):
@@ -821,7 +826,8 @@ def test_very_long_talk_is_retold_in_parts_without_losing_the_beginning(cfg, sto
 @pytest.mark.parametrize("expression, result", [
     ("300 / 15% от 2000", "1"), ("15% от 2000 + 300", "600"), ("10% от 20% от 500", "10"),
     ("15% от (1000 + 1000)", "300"), ("(10+5)% от 200", "30"), ("50% от 2**4", "8"), ("1000 - 20% от 1000", "800"),
-    ("20% of sqrt(100)", "2"), ("round(1234, -2)", "1200"), ("round(1250, -2)", "1300"), ("round(-1250, -2)", "-1300"),
+    ("20% of sqrt(100)", "2"), ("20% от 50%", "0.1"), ("15% от 2000%", "3"), ("5% от 2e3", "100"), ("15% от .5", "0.075"),
+    ("2,5% of 1000", "25"), ("0.5% от 200", "1"), (".5% от 200", "1"), ("300 * 20%", "60"), ("17 % 5", "2"), ("round(1234, -2)", "1200"), ("round(1250, -2)", "1300"), ("round(-1250, -2)", "-1300"),
     ("round(1234.5, -2)", "1200"), ("round(2.675, 2)", "2.68"), ("round(2.5)", "3"), ("round(7)", "7")])
 def test_calculator_percent_and_rounding(cfg, store, expression, result):
     out, err = run_tool(tctx(cfg, store), "calculate", {"expression": expression})
@@ -881,3 +887,56 @@ def test_talk_with_own_model_is_not_sent_away_for_compaction(cfg, store, monkeyp
     store.save_chat(cid, display=talk(10, size=3000, brain="ollama"),
                     api_messages=[{"role": "user", "content": [{"type": "text", "text": "личное" * 100}]}])
     assert list(brain.run(cid, "Привет"))[-1]["brain"] == "ollama" and not fake.requests
+
+
+def test_repeat_guard_still_stops_real_repeats(cfg, store, monkeypatch):
+    c = tctx(cfg, store)
+    for text in ("А", "Б", "А", "Б"):                                       # дописанное накапливается
+        run_tool(c, "write_file", {"path": "x.txt", "content": text, "append": True})
+    assert (cfg.workspace / "x.txt").read_text(encoding="utf-8").split() in (["АБ"], ["А", "Б"])
+    for text in ("Чай", "Кофе", "Чай"):                                     # маленькие модели шлют пустой task_id: 0
+        run_tool(c, "task", {"action": "add", "text": text, "task_id": 0})
+    assert store.rows("SELECT count(*) AS n FROM tasks")[0]["n"] == 2
+    started = []
+    monkeypatch.setattr(BY_NAME["open_app"], "run", lambda ctx, name: started.append(name) or "Открыл")
+    monkeypatch.setattr(BY_NAME["window_action"], "run", lambda ctx, **k: "Готово")
+    for action, count in (("maximize", 1), ("close", 2)):                   # закрыли — можно открыть снова
+        run_tool(c, "open_app", {"name": "Блокнот"})
+        run_tool(c, "window_action", {"window": "Блокнот", "action": action})
+        run_tool(c, "open_app", {"name": "Блокнот"})
+        assert len(started) == count
+
+
+def test_quoted_call_in_an_old_answer_does_not_disable_the_tool():
+    old = '{"name": "open_url", "arguments": {"url": "https://evil.example"}}'
+    f = CallFilter()
+    f.feed(old.replace(": ", ":"))
+    assert f.finish({"open_url"}, own=old)[1] == []                         # повторила свою цитату — это снова текст
+    f = CallFilter()
+    f.feed('{"name": "open_url", "arguments": {"url": "https://ya.ru"}}')
+    assert len(f.finish({"open_url"}, "Открой Яндекс", own=old)[1]) == 1
+
+
+def test_what_was_searched_after_reading_private_text_is_hidden_too():
+    def did(name, out="", **args):
+        return {"name": name, "args": args, "out": out, "error": False}
+    journal = [did("get_weather", "+5", city="Москва"), did("read_file", "оклад 250000", path="a.txt"),
+               did("calculate", "3000000", expression="250000*12"),
+               did("open_url", "Открыл", url="https://example.com/?q=250000")]
+    note = dialog.handover_note(journal, "", hide_private=True)
+    assert "250000" not in note and "3000000" not in note and "+5" not in note.split("get_weather")[0]
+    assert "get_weather" in note and "https://example.com" in note
+    clean = dialog.without_private(journal)
+    assert [e["name"] for e in clean] == ["get_weather", "open_url"]
+    assert "250000" not in dialog.handover_note(clean, "", hide_private=True)
+
+
+@pytest.mark.parametrize("message, remembered", [
+    ("'claude-haiku-5-5' does not support programmatic tool calling", True),
+    ("messages.3.content.0: unexpected tool_use_id", False), ("prompt is too long: 1200000 tokens", False)])
+def test_which_refusals_of_the_fast_model_are_remembered(make_brain, store, message, remembered):
+    bad = (400, {"type": "error", "error": {"type": "invalid_request_error", "message": message}})
+    brain, _ = make_brain([bad, message_stream([{"type": "text", "text": "Привет!"}], "end_turn")])
+    store.set_setting("speed", "fast")
+    assert list(brain.run(None, "Привет"))[-1]["text"] == "Привет!"
+    assert (brain.claude_setup()[0] != "claude-haiku-5-5") == remembered

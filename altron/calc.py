@@ -86,16 +86,22 @@ def _prepare(text: str) -> str:
     if "'" in text or '"' in text:  # с датами в кавычках ничего не подменяем
         return text
     text = re.sub(r"(?<=\d)[ \u00a0\u202f](?=\d{3}(?!\d))", "", text)
+    text = re.sub(r"%\s*of\b", "% от", text, flags=re.IGNORECASE)
     if not re.search(r"[A-Za-z]", text):  # без функций запятая между цифрами — десятичная
         text = re.sub(r"(?<=\d),(?=\d)", ".", text)
     text = _percent_of(text)
     if re.search(r"[+-]\s*\d+(?:\.\d+)?\s*%(?!\s*[\d(\w])", text):  # 1000 − 20%: от чего процент — неясно
         raise CalcError("процент с плюсом или минусом неоднозначен: запиши 1000*(1 - 20/100) или 1000 - 20% от 1000")
-    text = re.sub(r"(\d+(?:\.\d+)?)\s*%(?!\s*[\d(\w])", r"(\1/100)", text)
+    text = re.sub(rf"(?<![\w.])({_NUM})\s*%(?!\s*[\d(\w.])", r"(\1/100)", text)
     return text
 
 
-_PERCENT_OF = re.compile(r"\s*%\s*(?:от|of)\s*", re.IGNORECASE)
+_NUM = r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
+_PERCENT_OF = re.compile(r"\s*%\s*от\s*", re.IGNORECASE)
+_BEFORE = re.compile(_NUM + "$")
+_AFTER = re.compile(rf"[-+]?\s*(?:{_NUM}|[A-Za-z_][A-Za-z0-9_]*)?\s*")
+_TAIL_PERCENT = re.compile(r"\s*%(?!\s*[\d(\w.])")
+_POWER = re.compile(r"\s*\*\*\s*")
 
 
 def _percent_of(text: str) -> str:
@@ -119,7 +125,7 @@ def _operand_before(text: str, end: int) -> int:
             if depth == 0:
                 return len(text[:i]) - len(re.search(r"[A-Za-z0-9_]*$", text[:i]).group())
     else:
-        m = re.search(r"\d+(?:\.\d+)?$", text[:end])
+        m = _BEFORE.search(text[:end])
         if m:
             return m.start()
     raise CalcError("перед «% от» нужно число, например 15% от 2000")
@@ -127,7 +133,7 @@ def _operand_before(text: str, end: int) -> int:
 
 def _operand_after(text: str, start: int) -> int:
     """Где заканчивается то, от чего берётся процент: число, скобка, функция или степень."""
-    m = re.compile(r"[-+]?\s*(?:\d+(?:\.\d+)?|[A-Za-z_][A-Za-z0-9_]*)?\s*").match(text, start)
+    m = _AFTER.match(text, start)
     end = m.end()
     if text[end:end + 1] == "(":
         depth = 0
@@ -140,7 +146,10 @@ def _operand_after(text: str, start: int) -> int:
             raise CalcError("не закрыта скобка")
     elif not re.search(r"[A-Za-z0-9_]", m.group()):
         raise CalcError("после «% от» нужно число, например 15% от 2000")
-    power = re.compile(r"\s*\*\*\s*").match(text, end)
+    percent = _TAIL_PERCENT.match(text, end)  # «20% от 50%»
+    if percent:
+        return percent.end()
+    power = _POWER.match(text, end)
     return _operand_after(text, power.end()) if power else end
 
 

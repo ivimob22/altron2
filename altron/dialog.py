@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from .prompts import summary_note
@@ -141,8 +142,11 @@ def carries_private(journal: list[dict]) -> bool:
 
 
 def without_private(journal: list[dict]) -> list[dict]:
-    """Журнал для внешнего мозга: без прочитанного своей моделью. Понадобится — прочитает сам, с согласия хозяина."""
-    return [e for e in journal if e["name"] not in PRIVATE_SOURCES]
+    """Журнал для внешнего мозга: без прочитанного своей моделью и без того, что она после этого искала и считала
+    (в запросе могло быть прочитанное). Понадобится — прочитает сам, с согласия хозяина."""
+    first = next((i for i, e in enumerate(journal) if e["name"] in PRIVATE_SOURCES), len(journal))
+    return [e for i, e in enumerate(journal) if e["name"] not in PRIVATE_SOURCES
+            and (i < first or not is_read_only(e["name"], e["args"]))]
 
 
 def handover_note(journal: list[dict], said: str, hide_private: bool = False) -> str:
@@ -151,13 +155,15 @@ def handover_note(journal: list[dict], said: str, hide_private: bool = False) ->
     по нему текст и подробности сделанного не передаются."""
     lines = ["(Служебное: ответ на это сообщение уже начинали, но он оборвался из-за сбоя связи с моделью. "
              "Закончи его.)"]
-    done = [e for e in journal if not e["error"] and not (hide_private and e["name"] in PRIVATE_SOURCES)]
+    done = [e for e in (without_private(journal) if hide_private else journal) if not e["error"]]
     if done:
         lines.append("Уже выполнено — второй раз не делай, пользуйся результатами:")
         for e in done:
             change = not is_read_only(e["name"], e["args"])
             if hide_private and change:
-                shown = {k: v for k, v in e["args"].items() if k in ("path", "action", "url", "name")}
+                shown = {k: v for k, v in e["args"].items() if k in ("path", "action", "name")}
+                if e["args"].get("url"):  # после адреса сайта могло стоять прочитанное
+                    shown["url"] = re.sub(r"^(\w+://)?([^/?#]*).*", r"\1\2", str(e["args"]["url"]), flags=re.DOTALL)
                 result = "готово"
             else:
                 shown, result = e["args"], e["out"][:NOTE_RESULT_CHARS]

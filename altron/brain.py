@@ -840,7 +840,7 @@ class Brain:
                     yield {"type": "tool", "name": "notice",
                            "label": f"Быстрая модель {model} недоступна — отвечает {self.cfg.model}"}
                     # Запомнить отказ можно, только если дело в самой модели, а не в этом разговоре.
-                    about_model = not isinstance(e, anthropic.BadRequestError) or "model" in str(e.message).lower()
+                    about_model = not (isinstance(e, anthropic.BadRequestError) and _ABOUT_TALK.search(str(e.message)))
                     suspect, model, steps = model if about_model else "", self.cfg.model, steps - 1
                     yield {"type": "model", "name": model}
                     continue
@@ -1059,6 +1059,10 @@ class Brain:
 
 
 GARBLED = "Модель несколько раз прислала нечитаемый вызов инструмента. Повтори просьбу."
+
+
+# Отказ из-за самого разговора (история не сходится, слишком длинный): другой разговор та же модель примет.
+_ABOUT_TALK = re.compile(r"\bmessages[.:\[]|tool_use|tool_result|prompt is too long|signature", re.IGNORECASE)
 
 
 def _no_money(e: Exception) -> bool:
