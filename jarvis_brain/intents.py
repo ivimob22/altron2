@@ -206,6 +206,8 @@ def search_file(env: Env) -> Plan:
     stems, ext = slots.document(env.text)
     # Инструмент ищет часть названия: спрашиваем по самому длинному слову, остальные — чтобы упорядочить.
     key = max(stems, key=len, default="") or ext
+    if not key and not re.search(r"файл|документ|папк|\bдоки\b", low(env.text)):    # просто «поищи»
+        raise Handoff("не сказано, что найти", "Что найти?")
     out, err = yield Call("documents", {"query": key} if key else {})
     if err:
         return problem(out)

@@ -112,7 +112,7 @@
         <span class="chip link" id="linkChip" data-on="0" title="Связь окна с Джарвисом">связь…</span>
       </div>
       <div class="top-actions">
-        <button class="pill mode-pill" id="modeToggle" type="button" hidden title="Режим своей модели: FAST — быстро, без размышлений; SMART — думает дольше, отвечает вдумчивее">FAST</button>
+        <button class="pill mode-pill" id="modeToggle" type="button" hidden title="Режим своей модели: AUTO — думает только над трудным; FAST — быстро, без размышлений; SMART — думает всегда">AUTO</button>
         <button class="pill mic-pill" id="micToggle" type="button" aria-pressed="false" title="Слушать всё время и отзываться на имя (Alt+M)"><svg class="i"><use href="#i-mic"/></svg><span class="mic-label"> Микрофон выкл</span></button>
         <button class="icon-btn" id="speakToggle" type="button" aria-pressed="true" title="Озвучивать ответы" aria-label="Озвучивать ответы"><svg class="i"><use href="#i-speaker"/></svg></button>
         <button class="icon-btn" id="helpBtn" type="button" title="Горячие клавиши (F1)" aria-label="Горячие клавиши"><svg class="i"><use href="#i-keyboard"/></svg></button>
@@ -401,12 +401,13 @@
   <h3>Скорость Claude</h3>
   <label class="brain-pick">
     <select id="speedSelect" aria-label="Скорость ответа Claude">
-      <option value="fast">Быстро — лёгкая модель, почти без раздумий (лучше для голоса)</option>
-      <option value="normal">Обычно</option>
-      <option value="smart">Вдумчиво — дольше, но умнее</option>
+      <option value="auto">Авто — простое быстро, над трудным думает дольше</option>
+      <option value="fast">Быстро — всегда лёгкая модель, почти без раздумий</option>
+      <option value="normal">Обычно — всегда основная модель</option>
+      <option value="smart">Вдумчиво — всегда думает дольше</option>
     </select>
   </label>
-  <p class="muted small">Чем быстрее, тем дешевле. Какая модель отвечает сейчас, видно в карточке Claude ниже.</p>
+  <p class="muted small">Чем быстрее, тем дешевле. Какая модель ответила, написано под каждым ответом.</p>
   <h3>Своя нейросеть</h3>
   <div id="ollamaBox" class="providers"></div>
   <h3>Ключи</h3>

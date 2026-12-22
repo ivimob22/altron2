@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -258,6 +259,50 @@ def test_big_model_sees_what_minibrain_did(cfg, store, desk):
     assert roles == ["user", "assistant", "user"] and "Открываю браузер." in json.dumps(fake.requests[0]["messages"], ensure_ascii=False)
     shown = store.get_chat(evs[0]["id"])["display"]
     assert [m.get("brain") for m in shown] == [None, "minibrain", None, "claude"]
+
+
+def test_command_after_a_retelling_does_not_lose_the_beginning(cfg, store, desk):
+    """История Claude пуста (разговор вёл другой мозг или его пересказали): команда MiniBrain не должна её обрубить."""
+    fake = FakeClaude([message_stream([{"type": "text", "text": "Бюджет — 40 тысяч."}], "end_turn")])
+    brain = Brain(cfg, store, EventBus(), client=fake.client)
+    cid = store.create_chat()
+    store.save_chat(cid, api_messages=[], summary="Хозяин планирует ремонт кухни.", summary_upto=2, display=[
+        {"role": "user", "text": "Начало про ремонт"}, {"role": "assistant", "text": "Понял"},
+        {"role": "user", "text": "Бюджет 40 тысяч"}, {"role": "assistant", "text": "Записал", "brain": "gemini"}])
+    ask(brain, "открой браузер", chat=cid)
+    ask(brain, "Почему такой бюджет может оказаться маленьким для кухни?", chat=cid)
+    seen = json.dumps(fake.requests[-1]["messages"], ensure_ascii=False)
+    assert desk == ["https://www.google.com"]
+    assert "ремонт кухни" in seen and "Бюджет 40 тысяч" in seen and "открой браузер" in seen and "Начало про" not in seen
+
+
+def test_words_said_to_minibrain_are_not_shown_to_other_companies(cfg, store, desk):
+    """search_conversations: сказанное своим моделям (Ollama и MiniBrain) внешнему ИИ не отдаётся."""
+    brain, _ = ollama(cfg, store)
+    ask(brain, "запомни, что сейф за картиной")
+    hits, hidden = store.search_messages("сейф", skip_local=True)
+    assert not hits and hidden == 2                       # и просьба, и ответ
+    assert len(store.search_messages("сейф")[0]) == 2
+
+
+@pytest.mark.parametrize("text", ["Поищи", "найди", "Джарвис, поищи"])
+def test_search_without_an_object_is_clarified(cfg, store, desk, text):
+    brain, stream = ollama(cfg, store, ["Что поискать?"])
+    _, answer = ask(brain, text)
+    assert answer == "Что поискать?" and len(stream.calls) == 1
+    brain.minibrain.set_mode("minibrain")
+    assert "документ" not in ask(brain, text)[1].lower()
+
+
+def test_recently_failed_brain_is_not_counted_on(cfg, store, desk):
+    """Мозг, который недавно сбоил, спрашивается последним — и MiniBrain судит о поиске по тому, кто ответит на деле."""
+    brain, _ = ollama(cfg, store)
+    brain._client = FakeClaude([]).client
+    cfg.data["brain"] = "claude"
+    assert brain._web_answers(brain._order()[0])           # Claude ищет в интернете сама
+    brain._resting["claude"] = (time.monotonic() + 60, "сбой")
+    evs, answer = ask(brain, "найди в интернете рецепт блинов")
+    assert evs[-1]["brain"] == "minibrain" and "рецепт блинов" in answer and desk
 
 
 def test_short_answer_to_a_question_is_not_a_command(cfg, store, desk):
