@@ -1,11 +1,11 @@
 ; Установщик Джарвиса (Inno Setup 6). Собирается в CI после PyInstaller:
-;   iscc /DAppVersion=2.3.0 /DSourceDir=dist\Jarvis packaging\altron.iss
+;   iscc /DAppVersion=2.3.1 /DSourceDir=dist\Jarvis packaging\altron.iss
 ; Ставит в профиль пользователя без прав администратора: %LOCALAPPDATA%\Programs\Jarvis.
 ; Настройки, ключи и память создаются рядом с Jarvis.exe (config, data) и при удалении НЕ стираются.
 ; Веса моделей Ollama и голосовые модели в установщик не входят — их человек ставит сам и по согласию.
 
 #ifndef AppVersion
-  #define AppVersion "2.3.0"
+  #define AppVersion "2.3.1"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\dist\Jarvis"
