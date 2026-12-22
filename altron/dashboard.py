@@ -105,18 +105,18 @@ class Dashboard:
         from .providers import NAMES  # noqa: PLC0415
 
         prof = self.store.profile()
-        brains, note = self.brain.candidates()
-        active = brains[0] if brains else None
+        _, note = self.brain.candidates()
+        active = self.brain.active_brain()
         model = ""
         if active == "ollama":
             model = self.brain.ollama_model()
         elif active == "claude":
             model = self.brain.claude_setup()[0]
-        elif active:
+        elif active and active != "minibrain":
             model = str(self.cfg.get(f"{active}_model") or "")
         now = now_local()
         return {"greeting": greeting(now), "name": prof.get("name", ""), "time": now.isoformat(timespec="seconds"),
-                "brain": active, "brain_name": NAMES.get(active, "") if active else "", "model": model,
+                "brain": active, "brain_name": "JARVIS MiniBrain" if active == "minibrain" else NAMES.get(active, "") if active else "", "model": model,
                 "note": note, "ready": bool(active)}
 
     def data(self, ids: list[str] | None = None) -> dict:

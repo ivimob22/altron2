@@ -1,0 +1,5 @@
+# Обучение JARVIS MiniBrain (JARVIS Training System) — по желанию: venv/bin/pip install -r requirements-training.txt
+# Для работы Джарвиса PyTorch не нужен. В Windows этот файл ставит сборку для процессора: обучение занимает
+# около минуты. Для видеокарты NVIDIA вместо него поставьте сборку с CUDA — команду даёт https://pytorch.org/get-started/locally/
+torch>=2.2
+numpy>=1.24

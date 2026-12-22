@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from altron.brain import Brain
 from altron.events import EventBus
 from altron.providers import HttpError, gemini_schema, gemini_tools, openai_tools
@@ -38,6 +40,7 @@ def test_gemini_schema_is_converted():
     assert all(t["type"] == "function" for t in openai_tools())
 
 
+@pytest.mark.usefixtures("without_minibrain")
 def test_gemini_answers_and_uses_tools(cfg, store):
     put_key(cfg, "gemini.key", GEMINI_KEY)
     http = FakeHttp([
@@ -76,6 +79,7 @@ def test_gemini_answers_and_uses_tools(cfg, store):
     assert contents[0]["parts"][0]["text"] == "Запомни, что я люблю чай"
 
 
+@pytest.mark.usefixtures("without_minibrain")
 def test_grok_tool_calls(cfg, store):
     put_key(cfg, "xai.key", XAI_KEY)
     call = {"id": "call_1", "type": "function",

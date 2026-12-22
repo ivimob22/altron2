@@ -83,6 +83,7 @@ def test_not_connected_until_model_chosen(cfg, store):
     assert not brain.available("ollama")
 
 
+@pytest.mark.usefixtures("without_minibrain")
 def test_ollama_streams_answer_and_uses_tools(ollama_brain, store):
     brain, stream = ollama_brain([
         call("remember", {"fact": "Хозяин любит чай"}),
@@ -118,6 +119,7 @@ def test_ollama_streams_answer_and_uses_tools(ollama_brain, store):
     assert roles == ["system", "user", "assistant", "user"]
 
 
+@pytest.mark.usefixtures("without_minibrain")
 def test_tool_arguments_as_text_are_understood(ollama_brain, store):
     brain, _ = ollama_brain([
         call("add_reminder", json.dumps({"text": "Позвонить маме", "in_minutes": 30})),
@@ -329,6 +331,7 @@ def test_out_of_memory_and_old_ollama_are_explained(ollama_brain):
     assert "новая Ollama" in err and "ollama.com/download" in err
 
 
+@pytest.mark.usefixtures("without_minibrain")
 def test_prepare_checks_model_and_loads_it_without_downloading(cfg, store):
     bus = EventBus()
     q = bus.subscribe()
@@ -423,6 +426,7 @@ def test_remember_request(text, fact):
     assert remember_request(text) == fact
 
 
+@pytest.mark.usefixtures("without_minibrain")
 def test_remember_is_saved_even_if_the_model_does_not_call_the_tool(ollama_brain, store):
     brain, stream = ollama_brain([say("Запомнил!")])     # маленькая модель ответила, но remember не вызвала
     evs = list(brain.run(None, "Запомни, что мою собаку зовут Рекс", "web"))

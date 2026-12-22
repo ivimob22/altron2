@@ -1,7 +1,8 @@
 ﻿# Установка Джарвиса на Windows.
 #   powershell -ExecutionPolicy Bypass -File install.ps1             — пакеты и настройки
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -Autostart  — ещё и запуск при входе в Windows
-param([switch]$Autostart)
+#   powershell -ExecutionPolicy Bypass -File install.ps1 -Training   — ещё и PyTorch, чтобы обучать JARVIS MiniBrain
+param([switch]$Autostart, [switch]$Training)
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
@@ -40,6 +41,10 @@ Test-Step "поставить пакеты"
 # Голос прямо в окне: только движок (≈20 МБ). Модель скачивается потом, кнопкой в окне и с согласия.
 & venv\Scripts\python.exe -m pip install --quiet "sherpa-onnx>=1.10"
 if ($LASTEXITCODE -ne 0) { Write-Host "-> Распознавание речи на этом компьютере не поставилось: голос будет работать через браузер" }
+if ($Training) {
+    & venv\Scripts\python.exe -m pip install --quiet -r requirements-training.txt
+    Test-Step "поставить PyTorch для обучения JARVIS MiniBrain"
+}
 
 if (-not (Test-Path "config\config.yaml")) {
     Copy-Item "config\config.example.yaml" "config\config.yaml"

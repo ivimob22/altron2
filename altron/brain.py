@@ -30,7 +30,10 @@ from typing import Any, Callable, Iterator
 
 import anthropic
 
-from . import dialog, hardware, monitor, providers, router
+from jarvis_brain.brain_manager import ManagerError
+from jarvis_brain.intents import Handoff
+
+from . import dialog, hardware, monitor, providers, router, websearch
 from .config import Config, anthropic_login_exists
 from .confirm import Confirmations
 from .dialog import trim_history
@@ -324,11 +327,18 @@ class Brain:
         return chosen if chosen in NAMES else "auto"
 
     def candidates(self) -> tuple[list[str], str]:
-        """Кто отвечает по порядку, и пояснение, если выбранный мозг недоступен."""
+        """Кто отвечает по порядку, и пояснение, если выбранный мозг недоступен.
+        Режим MiniBrain Only — большие модели не вызываются; Ollama Mode — первой отвечает Ollama;
+        Hybrid — Ollama первая, если она подключена и другой мозг не выбран явно."""
+        mode = self.minibrain.mode()
+        if mode == "minibrain":
+            return [], ""
         order = [p for p in self.cfg.get("brain_order", list(NAMES)) if p in NAMES]
         order += [p for p in NAMES if p not in order]
         ready = [p for p in order if self.available(p)]
         chosen, note = self.choice(), ""
+        if mode == "ollama" or (mode == "hybrid" and chosen == "auto" and "ollama" in ready):
+            chosen = "ollama"
         if chosen != "auto":
             if chosen in ready:
                 ready.remove(chosen)
@@ -362,6 +372,12 @@ class Brain:
             note = f"{NAMES[ready[0]]} недавно не ответил — пока отвечает {NAMES[order[0]]}"
         return order, note
 
+    def active_brain(self) -> str | None:
+        """Кто отвечает сейчас — для окна: большая модель, «minibrain» в режиме MiniBrain Only или никто."""
+        if self.minibrain.mode() == "minibrain":
+            return "minibrain"
+        return (self.candidates()[0] or [None])[0]
+
     def _chat_lock(self, chat_id: str) -> threading.Lock:
         with self._guard:
             return self._locks[chat_id]
@@ -391,6 +407,17 @@ class Brain:
             kwargs["container"] = container
         kwargs["betas"] = betas
         return kwargs
+
+    @property
+    def minibrain(self) -> Any:
+        """JARVIS MiniBrain — своя маленькая нейросеть для известных команд (jarvis_brain.brain_manager)."""
+        from jarvis_brain.brain_manager import BrainManager  # noqa: PLC0415
+
+        with self._guard:
+            mini = getattr(self, "_minibrain", None)
+            if mini is None:
+                mini = self._minibrain = BrainManager(self.cfg, self.store, self.bus)
+            return mini
 
     @property
     def memory(self) -> Any:
@@ -455,7 +482,9 @@ class Brain:
         if allow_docs and channel in ("web", "voice"):
             self._doc_grants[cid].update(str(p) for p in allow_docs[:20])
         try:
-            yield from self._turn(cid, text, channel)
+            # Известные команды выполняет JARVIS MiniBrain; не справился — обычный ход с большой моделью.
+            if allow_docs or not (yield from self._mini_turn(cid, text, channel)):
+                yield from self._turn(cid, text, channel)
         except Exception as e:  # noqa: BLE001 — сбой одного ответа не должен ронять окно чата или бота
             traceback.print_exc()
             log.exception("сбой ответа")
@@ -464,6 +493,105 @@ class Brain:
         finally:
             self._stops.discard(cid)
             lock.release()
+
+    def _tool_context(self, cid: str, text: str, channel: str) -> ToolContext:
+        """Окружение инструментов одного ответа — одно и то же, кто бы ни отвечал."""
+        local = channel in ("web", "voice")
+        halted = partial(self._stopped, cid)
+        return ToolContext(cfg=self.cfg, store=self.store, bus=self.bus, source="web" if local else channel,
+                           # опасные действия подтверждаются в окне Джарвиса; из Telegram и терминала — нет
+                           confirm=partial(self.confirmations.ask, stopped=halted) if local else None,
+                           request=partial(self.confirmations.request, stopped=halted) if local else None,
+                           stopped=halted, brain_obj=self, chat_id=cid, user_text=text,
+                           grants=self._doc_grants[cid], journal=[])
+
+    # ---------- JARVIS MiniBrain ----------
+    def _web_answers(self, brains: list[str]) -> bool:
+        """Умеет ли модель, которая ответит, сама искать в интернете (тогда «найди в интернете» — ей)."""
+        if not brains:
+            return False
+        return bool(self.cfg.get("web_search", True)) if brains[0] == "claude" else bool(websearch.configured(self.cfg))
+
+    def _mini_turn(self, cid: str, text: str, channel: str) -> Iterator[dict]:
+        """Ход без большой модели: MiniBrain узнаёт команду, действие выполняют обычные инструменты.
+        Возвращает False, если фразу нужно передать большой модели; тогда здесь ещё ничего не сделано и не записано."""
+        mini = self.minibrain
+        if not mini.active():
+            return False
+        only = mini.mode() == "minibrain"
+        brains, _ = self.candidates()
+        chat = self.store.get_chat(cid) or {}
+        display: list[dict] = chat.get("display", [])
+        used: list[str] = []
+        tctx = self._tool_context(cid, text, channel)
+        tctx.brain = "minibrain"
+        error = None
+        decision = None
+        try:
+            decision = mini.decide(text, answering=not only and _just_asked(display))
+            if decision.plan is None:
+                if not only:
+                    mini.note(decision, "handoff" if brains else "unknown")
+                    return False
+                mini.note(decision, "unknown")
+                answer = mini.fallback(decision)
+            else:
+                env = mini.env(text, voice=channel == "voice", local=not channel.startswith("telegram"),
+                               strict=bool(brains), web_answers=self._web_answers(brains), apps=tctx.list_apps)
+                steps = mini.execute(decision, env, tctx)
+                while True:
+                    try:
+                        ev = next(steps)
+                    except StopIteration as e:
+                        answer = e.value
+                        break
+                    used.append(ev["label"])
+                    yield ev
+                mini.note(decision, "done")
+        except Handoff as h:
+            mini.note(decision, "handoff" if brains else "unknown", h.reason)
+            if brains:
+                return False
+            answer = h.say
+        except ManagerError as e:            # модели нет или она не читается
+            log.warning("MiniBrain: %s", e)
+            if not only:
+                return False
+            answer, error = "", f"JARVIS MiniBrain не работает: {e}. Выбери другой режим в разделе «JARVIS MiniBrain»."
+        except Exception as e:  # noqa: BLE001 — ошибка одной команды: разговор продолжит большая модель, если она есть
+            log.exception("MiniBrain")
+            if brains and not used:
+                return False
+            answer, error = "", f"JARVIS MiniBrain не справился с командой: {type(e).__name__}: {e}"
+
+        stopped = self._stopped(cid)
+        if stopped:
+            answer = ""
+            used.append("Остановлено")
+
+        # В историю пишется тот же вид сообщений, что и у больших моделей: они потом видят, что уже сделано.
+        # Записывается до показа: если окно закроют на этом месте, выполненная команда из разговора не пропадёт.
+        history: list[dict] = chat.get("api_messages", [])
+        summary = chat.get("summary", "")
+        if not history and display:
+            history = dialog.claude_history(display[int(chat.get("summary_upto") or 0):], summary)
+        ctx_text = context_block(now=now_local(), channel=channel, profile=self.store.profile(), memories=[],
+                                 summary=summary if not history else "", auto_memory=self.memory.auto_enabled())
+        history.append({"role": "user", "content": [{"type": "text", "text": ctx_text}, {"type": "text", "text": text}]})
+        self._close_history(history, answer, STOPPED_NOTE if stopped else BROKEN_NOTE if error else "")
+        intent = {"intent": decision.intent, "confidence": round(decision.confidence, 4)} if decision else {}
+        display.append({"role": "user", "text": text, "ts": _now_iso(), "channel": channel.split(":")[0]})
+        display.append({"role": "assistant", "text": answer, "ts": _now_iso(), "tools": used, "brain": "minibrain",
+                        **intent, **({"error": error} if error else {})})
+        self.store.save_chat(cid, api_messages=history, display=display, title=chat.get("title") or text[:48])
+        if stopped:
+            yield {"type": "tool", "name": "stopped", "label": "Остановлено"}
+        if answer:
+            yield {"type": "text", "text": answer}
+        if error:
+            yield {"type": "error", "message": error}
+        yield {"type": "done", "text": answer, "brain": "minibrain", **intent}
+        return True
 
     def _turn(self, cid: str, text: str, channel: str) -> Iterator[dict]:
         chat = self.store.get_chat(cid) or {}
@@ -511,14 +639,7 @@ class Brain:
         display.append(asked)
         self.store.save_chat(cid, api_messages=history, display=display, title=title)
 
-        local = channel in ("web", "voice")
-        halted = partial(self._stopped, cid)
-        tctx = ToolContext(cfg=self.cfg, store=self.store, bus=self.bus, source="web" if local else channel,
-                           # опасные действия подтверждаются в окне Джарвиса; из Telegram и терминала — нет
-                           confirm=partial(self.confirmations.ask, stopped=halted) if local else None,
-                           request=partial(self.confirmations.request, stopped=halted) if local else None,
-                           stopped=halted, brain_obj=self, chat_id=cid, user_text=text,
-                           grants=self._doc_grants[cid], journal=[])
+        tctx = self._tool_context(cid, text, channel)
         said: list[str] = []      # всё, что хозяин увидел
         loose: list[str] = []     # из этого — чего ещё нет в истории Claude
         used: list[str] = []
@@ -1106,6 +1227,17 @@ def _claude_error(e: Exception, model: str) -> ProviderError:
     if isinstance(e, TypeError) and "authentication" in str(e):
         return ProviderError("Нет ключа Anthropic. Вставь его в ⚙️ «Мозг и ключи».", "auth")
     raise e
+
+
+def _just_asked(display: list[dict]) -> bool:
+    """Большая модель только что задала вопрос: короткая фраза хозяина скорее ответ ей, чем команда."""
+    last = display[-1] if display else {}
+    if last.get("role") != "assistant" or last.get("brain") == "minibrain" or not str(last.get("text") or "").rstrip().endswith("?"):
+        return False
+    try:
+        return now_local() - dt.datetime.fromisoformat(last["ts"]) < dt.timedelta(minutes=5)
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 def describe_due(rem: dict) -> str:

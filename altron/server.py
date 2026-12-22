@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import __version__, apps, autostart, features_api, hardware, monitor, providers, websearch
+from . import __version__, apps, autostart, features_api, hardware, minibrain_api, monitor, providers, websearch
 from . import tray as tray_mod
 from . import voice as voice_mod
 from . import widget as widget_mod
@@ -293,7 +293,8 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
             "credentials": any(brain.available(p) for p in NAMES),
             "brain": brain.choice(),
             "providers": providers_info(),
-            "active": (brain.candidates()[0] or [None])[0],   # кто ответит на следующее сообщение
+            "active": brain.active_brain(),   # кто ответит на следующее сообщение
+            "minibrain": {"mode": brain.minibrain.mode(), "version": brain.minibrain.registry.active()},
             "profile": store.profile(),
             "voice": cfg.get("voice", {}),
             "web_search": bool(cfg.get("web_search", True)),
@@ -868,6 +869,7 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
         return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-store"})
 
     features_api.register(app, cfg, store, brain, bus, loaded_models=_loaded_models)
+    minibrain_api.register(app, cfg, store, brain, bus)
 
     @app.get("/favicon.ico")
     def favicon() -> Response:

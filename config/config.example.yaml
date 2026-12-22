@@ -5,7 +5,8 @@
 
 assistant_name: Джарвис
 
-# Кто отвечает: auto (первый по порядку brain_order, у кого есть ключ) | claude | gemini | grok | ollama.
+# Кто отвечает: auto (первый по порядку brain_order, у кого есть ключ; в режиме MiniBrain hybrid — сначала Ollama,
+# если она подключена) | claude | gemini | grok | ollama.
 # Выбор в окне «Мозг и ключи» важнее этой строки. Если выбранный не смог ответить
 # (нет денег, лимит, нет связи), сразу отвечает следующий, у кого есть ключ.
 brain: auto
@@ -31,6 +32,16 @@ ollama_top_p: null                  # null — значение самой мо�
 ollama_keep_alive: 10m              # сколько держать модель в памяти после ответа: 10m, 1h; -1 — всегда; 0 — сразу выгружать
 ollama_warmup: true                 # при запуске заранее загрузить модель, чтобы первый ответ не ждал
 ollama_unload_on_exit: true         # при выключении Джарвиса освободить видеопамять
+
+# JARVIS MiniBrain — своя маленькая нейросеть: узнаёт известные команды («открой браузер», «который час») сама,
+# без интернета и Ollama. Режим и остальное проще менять в окне: раздел «JARVIS MiniBrain» — выбор там важнее.
+minibrain:
+  mode: hybrid                      # minibrain — только она; hybrid — остальное большой модели; ollama — всё в Ollama; "off"
+  threshold: null                   # порог уверенности 0.4–0.99; null — подобранный при обучении
+  device: auto                      # auto и cpu — процессор (доли миллисекунды); cuda — видеокарта (нужен PyTorch с CUDA)
+  home_page: https://www.google.com # что открыть по команде «открой браузер»
+  search_url: https://www.google.com/search?q=
+  music: ""                         # программа («Spotify») или адрес для «включи музыку»; пусто — подобрать
 
 # Как открывать Джарвиса: auto (Windows и Jarvis.exe — своё окно, иначе браузер) | window | browser.
 ui: auto

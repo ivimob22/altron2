@@ -189,6 +189,7 @@ def test_claude_cut_twice_is_an_honest_error_and_text_is_kept(make_brain, store)
     assert last["role"] == "assistant" and last["content"][0]["text"].startswith("два") and "оборвался" in last["content"][0]["text"]
 
 
+@pytest.mark.usefixtures("without_minibrain")
 def test_step_limit_ends_with_an_answer(make_brain, monkeypatch):
     monkeypatch.setattr(brain_mod, "MAX_STEPS", 2)
     use = [message_stream([{"type": "tool_use", "id": f"t{i}", "name": "recall", "input": {"query": f"чай {i}"}}], "tool_use")
@@ -199,6 +200,7 @@ def test_step_limit_ends_with_an_answer(make_brain, monkeypatch):
     assert fake.requests[2]["tool_choice"] == {"type": "none"} and "tool_choice" not in fake.requests[1]
 
 
+@pytest.mark.usefixtures("without_minibrain")
 def test_other_brains_also_end_with_an_answer(cfg, store, local_brain, monkeypatch):
     monkeypatch.setattr(providers, "MAX_STEPS", 1)
     save_provider_key(cfg, "gemini", GEMINI_KEY)

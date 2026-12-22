@@ -74,8 +74,9 @@ async function main() {
   }, null, { timeout: 30000 }).then((h) => h.jsonValue(), () => "");
   check("Фраза с микрофона дошла до разговора без имени «Джарвис»", /запомни/i.test(heard) && !/джарвис/i.test(heard), heard);
   let facts = "";
-  for (let i = 0; i < 40 && !/любит чай/.test(facts); i++) { await page.waitForTimeout(250); facts = JSON.stringify(await json("/api/memory")); }
-  check("Команда выполнена: инструмент запомнил факт", /любит чай/.test(facts));
+  const tea = /люб(ит|лю) чай/;     // «любит» запишет большая модель, «люблю» — JARVIS MiniBrain
+  for (let i = 0; i < 40 && !tea.test(facts); i++) { await page.waitForTimeout(250); facts = JSON.stringify(await json("/api/memory")); }
+  check("Команда выполнена: инструмент запомнил факт", tea.test(facts));
   await shot("4-done");
   check("Нет ошибок на странице", !errors.length, errors.slice(0, 3).join(" | "));
   await browser.close();

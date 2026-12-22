@@ -88,12 +88,19 @@ class Services:
         if self.prepare_model:
             # Проверить свою модель и заранее загрузить её в память — в фоне, чтобы окно не ждало.
             threading.Thread(target=self._prepare_model, name="altron-ollama-warmup", daemon=True).start()
+            threading.Thread(target=self._prepare_minibrain, name="jarvis-minibrain-warmup", daemon=True).start()
 
     def _prepare_model(self) -> None:
         try:
             self.brain.ollama_prepare()
         except Exception:  # noqa: BLE001 — подготовка модели не должна ронять Джарвиса
             log.exception("не удалось подготовить модель Ollama")
+
+    def _prepare_minibrain(self) -> None:
+        try:
+            self.brain.minibrain.warmup()
+        except Exception:  # noqa: BLE001 — без MiniBrain Джарвис работает как раньше
+            log.exception("не удалось подготовить JARVIS MiniBrain")
 
     def stop(self) -> None:
         with self._lock:
@@ -105,6 +112,10 @@ class Services:
         if self.telegram:
             self.telegram.stop()
         self.bus.close()
+        try:
+            self.brain.minibrain.close()          # прервать обучение, если оно идёт
+        except Exception:  # noqa: BLE001
+            log.exception("не удалось остановить обучение MiniBrain")
         try:
             self.brain.ollama_release()
         except Exception:  # noqa: BLE001
