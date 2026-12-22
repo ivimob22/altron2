@@ -6,7 +6,6 @@
 """
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from .prompts import summary_note
@@ -143,10 +142,11 @@ def carries_private(journal: list[dict]) -> bool:
 
 def without_private(journal: list[dict]) -> list[dict]:
     """Журнал для внешнего мозга: без прочитанного своей моделью и без того, что она после этого искала и считала
-    (в запросе могло быть прочитанное). Понадобится — прочитает сам, с согласия хозяина."""
+    (в запросе могло быть прочитанное). Сделанное после этого помечается hidden: видно, что оно было, но не
+    подробности — даже имя файла могло взяться из документа. Понадобится — прочитает сам, с согласия хозяина."""
     first = next((i for i, e in enumerate(journal) if e["name"] in PRIVATE_SOURCES), len(journal))
-    return [e for i, e in enumerate(journal) if e["name"] not in PRIVATE_SOURCES
-            and (i < first or not is_read_only(e["name"], e["args"]))]
+    return [e if i < first else {**e, "hidden": True} for i, e in enumerate(journal)
+            if e["name"] not in PRIVATE_SOURCES and (i < first or not is_read_only(e["name"], e["args"]))]
 
 
 def handover_note(journal: list[dict], said: str, hide_private: bool = False) -> str:
@@ -160,11 +160,9 @@ def handover_note(journal: list[dict], said: str, hide_private: bool = False) ->
         lines.append("Уже выполнено — второй раз не делай, пользуйся результатами:")
         for e in done:
             change = not is_read_only(e["name"], e["args"])
-            if hide_private and change:
-                shown = {k: v for k, v in e["args"].items() if k in ("path", "action", "name")}
-                if e["args"].get("url"):  # после адреса сайта могло стоять прочитанное
-                    shown["url"] = re.sub(r"^(\w+://)?([^/?#]*).*", r"\1\2", str(e["args"]["url"]), flags=re.DOTALL)
-                result = "готово"
+            if e.get("hidden"):
+                shown = {k: v for k, v in e["args"].items() if k == "action"}
+                result = "готово (подробности из личных документов скрыты)"
             else:
                 shown, result = e["args"], e["out"][:NOTE_RESULT_CHARS]
             args = ", ".join(f"{k}={str(v)[:120]}" for k, v in shown.items())

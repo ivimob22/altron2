@@ -1013,26 +1013,41 @@ class CallFilter:
     def finish(self, known: set[str], quoted: str = "", own: str = "") -> tuple[str, list[dict]]:
         """Конец ответа: (остаток обычного текста, вызовы). known — имена предложенных инструментов,
         quoted — всё, что модель прочитала: вызов того же инструмента, записанный там, — цитата, а не просьба;
-        own — её прежние ответы: дословно повторённое оттуда — тоже цитата."""
+        own — её прежние ответы: тот же вызов с теми же данными, записанный там, — тоже цитата."""
         raw, self.buf = self.buf, ""
         body = raw.strip()
         if self.state != "held" or not body or "".join(body.split()) in "".join((quoted + "\n" + own).split()):
             return raw, []
         calls = self._parse(body)
-        if any(self._calls_in(quoted, resolve_tool(c["function"]["name"])) for c in calls):
-            return raw, []
+        for fn in (c["function"] for c in calls):
+            tool = resolve_tool(fn["name"])
+            if self._calls_in(quoted, tool) or (self._calls_in(own, tool) and self._same_data(own, fn["arguments"])):
+                return raw, []
         if calls and all(resolve_tool(c["function"]["name"]) in known for c in calls):
             return "", calls
         return raw, []
 
-    @staticmethod
-    def _calls_in(quoted: str, tool: str) -> bool:
+    @classmethod
+    def _calls_in(cls, quoted: str, tool: str) -> bool:
         """Есть ли в прочитанном вызов этого инструмента: «"name": "open_url"», «name=open url», «<function=open_url>».
         Модель могла переписать его по-своему (пробелы, порядок, экранирование), поэтому сравнивается имя, а не текст."""
-        plain = re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m[1], 16)), html.unescape(quoted)).replace("\\", "")
-        plain = re.sub(r"[\s_-]+", "_", plain.lower())
-        return re.search(r"(?:name|function|tool)[\"'`_]*[:=][\"'`_]*(?:[a-z_]+[.:/])?(?:"
-                         + "|".join(map(re.escape, written_names(tool))) + ")", plain) is not None
+        # У имени из одного слова («task», «weather») дальше не должно быть другого: «tool: weather station» — не вызов.
+        names = "|".join(re.escape(n) + ("(?![a-z0-9])" if "_" in n else r"(?!_?\w)") for n in written_names(tool))
+        return re.search(rf"(?<![a-z0-9])(?:name|function|tool)[\"'`_]*[:=][\"'`_]*(?:[a-z_]+[.:/])?(?:{names})(?!\.\w)",
+                         cls._plain(quoted)) is not None
+
+    @staticmethod
+    def _plain(text: str) -> str:
+        """Текст без экранирования и разницы в пробелах: «\\"name\\": &quot;Open URL&quot;» → «"name":_"open_url"»."""
+        text = re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m[1], 16)), html.unescape(text)).replace("\\", "")
+        return re.sub(r"[\s_-]+", "_", text.lower())
+
+    @classmethod
+    def _same_data(cls, own: str, args: Any) -> bool:
+        """Все ли данные вызова уже стоят в прежнем ответе."""
+        plain = cls._plain(own)
+        values = args.values() if isinstance(args, dict) else [args]
+        return all(cls._plain(v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)) in plain for v in values)
 
     def _parse(self, body: str) -> list[dict]:
         found: list[dict] = []

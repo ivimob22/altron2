@@ -1194,6 +1194,9 @@ def tool_event(name: str) -> dict:
     return {"type": "tool", "name": name, "label": tool.label if tool else name}
 
 
+_CLOSES = re.compile(r"закры|выход|выйти|заверш|\bclose\b|\bexit\b|\bquit\b", re.IGNORECASE)
+
+
 def _same_path(a: dict, b: dict) -> bool:
     one, two = (posixpath.normpath(str(x.get("path") or "").replace("\\", "/")).casefold() for x in (a, b))
     return one == two
@@ -1203,17 +1206,22 @@ def _overrides(e: dict, name: str, args: dict) -> bool:
     """Изменил ли вызов e то же самое, что name(args): тогда повторить name — не ошибка, а новое действие
     (записать прежний текст поверх нового, снова отметить возвращённую задачу, открыть закрытую программу)."""
     if name in FILE_CHANGES:
+        if e["name"] not in FILE_CHANGES or not _same_path(e["args"], args):
+            return False
         if args.get("append") or args.get("action") == "append" or \
                 (args.get("action") == "replace" and str(args.get("find") or "") in str(args.get("replace") or "")):
-            return False  # добавленное накапливается: повтор дописал бы то же самое ещё раз
-        return e["name"] in FILE_CHANGES and _same_path(e["args"], args)
+            # Добавленное накапливается: повтор дописал бы то же ещё раз. Другое дело, если файл с тех пор переписали.
+            return e["name"] == "create_document" or e["args"].get("action") == "rewrite" or \
+                (e["name"] == "write_file" and not e["args"].get("append"))
+        return True
     if name == "task" and args.get("action") in ("done", "undo") and args.get("task_id"):
         return e["name"] == "task" and e["args"].get("action") in ("done", "undo") \
             and e["args"].get("task_id") == args["task_id"]
     if name == "update_profile":
         return e["name"] == name
     if name in ("open_app", "open_file", "open_url"):
-        return e["name"] == "window_action" and e["args"].get("action") == "close"
+        return (e["name"] == "window_action" and e["args"].get("action") == "close") or \
+            (e["name"] == "click_control" and _CLOSES.search(str(e["args"].get("control") or "")) is not None)
     return False
 
 

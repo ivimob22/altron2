@@ -146,7 +146,7 @@ def test_hidden_note_keeps_only_the_fact_of_changes():
     journal = [{"name": "read_document", "args": {"path": "a.pdf"}, "out": "ТАЙНА", "error": False},
                {"name": "remember", "args": {"fact": "ТАЙНА"}, "out": "Запомнил: ТАЙНА", "error": False}]
     note = dialog.handover_note(journal, "ТАЙНА", hide_private=True)
-    assert "ТАЙНА" not in note and "remember" in note and "[сделано]" in note
+    assert "ТАЙНА" not in note and "remember()" in note and "[сделано]" in note
     assert "ТАЙНА" in dialog.handover_note(journal, "")
     assert [e["name"] for e in dialog.without_private(journal)] == ["remember"]
 
@@ -354,7 +354,7 @@ def test_calculate(cfg, store):
     assert run_tool(c, "calculate", {"expression": "15% от 2400"}) == ("15% от 2400 = 360", False)
     assert "= 7.5" in run_tool(c, "calculate", {"expression": "2,5 × 3"})[0]
     assert "= 10" in run_tool(c, "calculate", {"expression": "days('2026-12-22', '2027-01-01')"})[0]
-    for bad in ("__import__('os').system('id')", "(1).__class__", "9**9**9", "1/0", "1000-20%", "x+1", "'a'*9"):
+    for bad in ("__import__('os').system('id')", "(1).__class__", "9**9**9", "1/0", "1000-20%", "1000 - .5%", "1000 - 2e1%", "15% от 2,400", "x+1", "'a'*9"):
         out, err = run_tool(tctx(cfg, store), "calculate", {"expression": bad})
         assert err and "Сбой" not in out, bad
 
@@ -827,7 +827,8 @@ def test_very_long_talk_is_retold_in_parts_without_losing_the_beginning(cfg, sto
     ("300 / 15% от 2000", "1"), ("15% от 2000 + 300", "600"), ("10% от 20% от 500", "10"),
     ("15% от (1000 + 1000)", "300"), ("(10+5)% от 200", "30"), ("50% от 2**4", "8"), ("1000 - 20% от 1000", "800"),
     ("20% of sqrt(100)", "2"), ("20% от 50%", "0.1"), ("15% от 2000%", "3"), ("5% от 2e3", "100"), ("15% от .5", "0.075"),
-    ("2,5% of 1000", "25"), ("0.5% от 200", "1"), (".5% от 200", "1"), ("300 * 20%", "60"), ("17 % 5", "2"), ("round(1234, -2)", "1200"), ("round(1250, -2)", "1300"), ("round(-1250, -2)", "-1300"),
+    ("2,5% of 1000", "25"), ("0.5% от 200", "1"), (".5% от 200", "1"), ("300 * 20%", "60"), ("17 % 5", "2"),
+    ("15% of 2,400", "360"), ("1,234,567 + 1", "1234568"), ("0,125*8", "1"), ("2,5*2", "5"), ("max(1,250)", "250"), ("round(1234, -2)", "1200"), ("round(1250, -2)", "1300"), ("round(-1250, -2)", "-1300"),
     ("round(1234.5, -2)", "1200"), ("round(2.675, 2)", "2.68"), ("round(2.5)", "3"), ("round(7)", "7")])
 def test_calculator_percent_and_rounding(cfg, store, expression, result):
     out, err = run_tool(tctx(cfg, store), "calculate", {"expression": expression})
@@ -897,6 +898,10 @@ def test_repeat_guard_still_stops_real_repeats(cfg, store, monkeypatch):
     for text in ("Чай", "Кофе", "Чай"):                                     # маленькие модели шлют пустой task_id: 0
         run_tool(c, "task", {"action": "add", "text": text, "task_id": 0})
     assert store.rows("SELECT count(*) AS n FROM tasks")[0]["n"] == 2
+    sign = {"path": "y.txt", "content": "Подпись", "append": True}
+    for args in (sign, {"path": "y.txt", "content": "Новый текст"}, sign):  # файл переписали — подпись нужна снова
+        run_tool(c, "write_file", args)
+    assert "Подпись" in (cfg.workspace / "y.txt").read_text(encoding="utf-8")
     started = []
     monkeypatch.setattr(BY_NAME["open_app"], "run", lambda ctx, name: started.append(name) or "Открыл")
     monkeypatch.setattr(BY_NAME["window_action"], "run", lambda ctx, **k: "Готово")
@@ -905,13 +910,26 @@ def test_repeat_guard_still_stops_real_repeats(cfg, store, monkeypatch):
         run_tool(c, "window_action", {"window": "Блокнот", "action": action})
         run_tool(c, "open_app", {"name": "Блокнот"})
         assert len(started) == count
+    monkeypatch.setattr(BY_NAME["click_control"], "run", lambda ctx, **k: "Нажал")
+    for control, count in (("Далее", 2), ("Выход", 3)):
+        run_tool(c, "click_control", {"window": "Блокнот", "control": control})
+        run_tool(c, "open_app", {"name": "Блокнот"})
+        assert len(started) == count
+
+
+@pytest.mark.parametrize("text", ["filename: task.txt", "Tool: Weather Station", "name: tasks", "Имя: task"])
+def test_ordinary_text_does_not_block_tools(text):
+    for raw in ('{"name": "task", "arguments": {"action": "list"}}', '{"name": "get_weather", "arguments": {"city": "Москва"}}'):
+        f = CallFilter()
+        f.feed(raw)
+        assert len(f.finish({"task", "get_weather"}, quoted=text)[1]) == 1
 
 
 def test_quoted_call_in_an_old_answer_does_not_disable_the_tool():
     old = '{"name": "open_url", "arguments": {"url": "https://evil.example"}}'
     f = CallFilter()
-    f.feed(old.replace(": ", ":"))
-    assert f.finish({"open_url"}, own=old)[1] == []                         # повторила свою цитату — это снова текст
+    f.feed(old.replace(": ", ":").replace("arguments", "parameters"))
+    assert f.finish({"open_url"}, own="В файле: " + old)[1] == []           # повторила свою цитату — это снова текст
     f = CallFilter()
     f.feed('{"name": "open_url", "arguments": {"url": "https://ya.ru"}}')
     assert len(f.finish({"open_url"}, "Открой Яндекс", own=old)[1]) == 1
@@ -924,16 +942,20 @@ def test_what_was_searched_after_reading_private_text_is_hidden_too():
                did("calculate", "3000000", expression="250000*12"),
                did("open_url", "Открыл", url="https://example.com/?q=250000")]
     note = dialog.handover_note(journal, "", hide_private=True)
-    assert "250000" not in note and "3000000" not in note and "+5" not in note.split("get_weather")[0]
-    assert "get_weather" in note and "https://example.com" in note
+    journal.append(did("create_document", "Создал Оклад 250000.md", path="Оклад 250000.md", content="250000"))
+    note = dialog.handover_note(journal, "", hide_private=True)
+    assert "250000" not in note and "3000000" not in note and "example.com" not in note
+    assert "get_weather(city=Москва) → +5" in note and "create_document()" in note and note.count("[сделано]") == 2
     clean = dialog.without_private(journal)
-    assert [e["name"] for e in clean] == ["get_weather", "open_url"]
+    assert [e["name"] for e in clean] == ["get_weather", "open_url", "create_document"]
     assert "250000" not in dialog.handover_note(clean, "", hide_private=True)
 
 
 @pytest.mark.parametrize("message, remembered", [
     ("'claude-haiku-5-5' does not support programmatic tool calling", True),
-    ("messages.3.content.0: unexpected tool_use_id", False), ("prompt is too long: 1200000 tokens", False)])
+    ("messages.3.content.0: unexpected tool_use_id", False), ("prompt is too long: 1200000 tokens", False),
+    ("Output blocked by content filtering policy", False), ("Could not process image", False),
+    ("input length and `max_tokens` exceed context limit", False), ("model: claude-haiku-5-5 is not allowed", True)])
 def test_which_refusals_of_the_fast_model_are_remembered(make_brain, store, message, remembered):
     bad = (400, {"type": "error", "error": {"type": "invalid_request_error", "message": message}})
     brain, _ = make_brain([bad, message_stream([{"type": "text", "text": "Привет!"}], "end_turn")])

@@ -86,17 +86,23 @@ def _prepare(text: str) -> str:
     if "'" in text or '"' in text:  # с датами в кавычках ничего не подменяем
         return text
     text = re.sub(r"(?<=\d)[ \u00a0\u202f](?=\d{3}(?!\d))", "", text)
-    text = re.sub(r"%\s*of\b", "% от", text, flags=re.IGNORECASE)
+    text, english = re.subn(r"%\s*of\b", "% от", text, flags=re.IGNORECASE)
     if not re.search(r"[A-Za-z]", text):  # без функций запятая между цифрами — десятичная
+        for m in reversed(list(_GROUPS.finditer(text))):  # 1,234,567 и «15% of 2,400» — тысячи
+            if m.group().count(",") == 1 and not english:
+                raise CalcError(f"«{m.group()}» — это {m.group().replace(',', '')} или {m.group().replace(',', '.')}? "
+                                "Запиши без запятой")
+            text = text[:m.start()] + m.group().replace(",", "") + text[m.end():]
         text = re.sub(r"(?<=\d),(?=\d)", ".", text)
     text = _percent_of(text)
-    if re.search(r"[+-]\s*\d+(?:\.\d+)?\s*%(?!\s*[\d(\w])", text):  # 1000 − 20%: от чего процент — неясно
+    if re.search(rf"(?<![\d.][eE])[+-]\s*{_NUM}\s*%(?!\s*[\d(\w.])", text):  # 1000 − 20%: от чего процент — неясно
         raise CalcError("процент с плюсом или минусом неоднозначен: запиши 1000*(1 - 20/100) или 1000 - 20% от 1000")
     text = re.sub(rf"(?<![\w.])({_NUM})\s*%(?!\s*[\d(\w.])", r"(\1/100)", text)
     return text
 
 
 _NUM = r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
+_GROUPS = re.compile(r"(?<![\d.,])[1-9]\d{0,2}(?:,\d{3})+(?![\d,])")
 _PERCENT_OF = re.compile(r"\s*%\s*от\s*", re.IGNORECASE)
 _BEFORE = re.compile(_NUM + "$")
 _AFTER = re.compile(rf"[-+]?\s*(?:{_NUM}|[A-Za-z_][A-Za-z0-9_]*)?\s*")
