@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import faulthandler
 import json
 import os
 import subprocess
@@ -17,7 +18,8 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
+from .test_live_widget import run_child
+
 LIMIT_S = 150
 FROZEN_S = 25   # дольше 20 секунд, которые pywebview готов ждать сам: на этом проверка виджета и падала
 # Чужая программа держит тот же профиль WebView2 с другими параметрами — второй запуск получает отказ.
@@ -28,19 +30,14 @@ BLOCKER = ("import sys, webview; webview.settings['REMOTE_DEBUGGING_PORT'] = 934
 
 
 def run_case(case: str, tmp_path: Path) -> dict:
-    """Случай — в отдельном процессе: окну нужен главный поток. Вывод — в файл: его держали бы и дочерние программы."""
+    """Случай — в отдельном процессе: окну нужен главный поток."""
     shots = Path(os.environ.get("ALTRON_LIVE_SHOTS") or tmp_path / "shots")
     shots.mkdir(parents=True, exist_ok=True)
     out, log = tmp_path / "report.json", tmp_path / "log.txt"
-    with log.open("wb") as f:
-        p = subprocess.Popen([sys.executable, "-X", "utf8", "-m", "tests.test_live_window", case, str(tmp_path / "home"),
-                              str(out), str(shots)], cwd=ROOT, stdout=f, stderr=subprocess.STDOUT)
-        try:
-            p.wait(LIMIT_S)
-        except subprocess.TimeoutExpired:
-            subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True, timeout=30)
-            p.wait(30)
-    print(log.read_text(encoding="utf-8", errors="replace")[-8000:])
+    code = run_child([sys.executable, "-X", "utf8", "-m", "tests.test_live_window", case, str(tmp_path / "home"),
+                      str(out), str(shots)], log, LIMIT_S)
+    print(log.read_text(encoding="utf-8", errors="replace")[-20000:])
+    assert code is not None, f"проверка не закончилась за {LIMIT_S} с: где она стоит — в журнале выше"
     r = json.loads(out.read_text(encoding="utf-8"))
     print(json.dumps(r, ensure_ascii=False, indent=1))
     assert "error" not in r, r["error"]
@@ -97,6 +94,7 @@ def main(case: str, home: str, out: str, shots: str) -> int:
     from .test_desktop import FakeHotkey, FakeServices, FakeTray
 
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    faulthandler.dump_traceback_later(LIMIT_S - 20)  # зависли — в журнале будет, где стоит каждый поток
     port = desktop.free_port()
     (Path(home) / "config").mkdir(parents=True)
     (Path(home) / "config" / "config.yaml").write_text(
