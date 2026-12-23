@@ -423,3 +423,77 @@ def test_sherpa_model_type_is_read_from_files(tmp_path, monkeypatch):
     assert len(calls) == 2                               # до библиотеки повреждённая модель не дошла
     with pytest.raises(voice.VoiceError, match="bad model"):
         voice.SherpaEngine(zipformer)
+
+
+# Словарь, как у GigaAM (есть заглавные буквы) и как у Zipformer (только строчные)
+GIGA = ["▁", "▁Д", "▁Ж", "Д", "жа", "же", "а", "р", "ар", "ви", "с", "▁Клод", "▁К", "л", "о", "д", "в", "и", "ж", "е"]
+ZIP = ["▁", "▁д", "▁ж", "ж", "а", "е", "р", "ви", "с"]
+
+
+def test_name_becomes_hint_in_model_pieces():
+    assert voice.hotword_tokens("джарвис", set(GIGA)) == "▁Д жа р ви с"
+    assert voice.hotword_tokens("Джарвис", set(ZIP)) == "▁д ж а р ви с"
+    assert voice.hotword_tokens("Kubernetes", set(GIGA)) == ""           # таких букв модель не знает
+    names = ["джарвис", "джервис", "жарвис", "jarvis"]
+    lines = voice.sherpa_hotwords(names, ["Клод", "Лида", "дар"], set(GIGA) | set("jarvis"))
+    assert lines[0] == f"▁Д жа р ви с :{voice.NAME_SCORE}" and len(lines) == 4
+    assert lines[-1] == f"▁Д ар :{voice.WORD_SCORE}"       # «Клод» модель знает целиком, «Лида» написать нечем
+    assert not any("j" in x for x in lines)                # латиница портит русскую модель
+    assert voice.sherpa_hotwords(["jarvis"], [], {"▁", *"jarvis"}) == [f"▁ j a r v i s :{voice.NAME_SCORE}"]
+    many = [a + b + c for a in "дж" for b in "аеиов" for c in "аеиолрвсдж"]
+    assert len(voice.sherpa_hotwords(names, many, set(GIGA))) == voice.MAX_HOTWORDS
+
+
+@pytest.mark.parametrize("version, hinted", [("2.0.4", True), ("2.1.0", True), ("2.0.0", False), ("1.13.8", False), (None, False)])
+def test_sherpa_engine_gets_name_and_own_words(tmp_path, monkeypatch, version, hinted):
+    """Имя подсказывается распознаванию; старому sherpa-onnx — нет: с незнакомым режимом он завершает весь процесс."""
+    import sys
+    import types
+    calls = []
+
+    class Recognizer:
+        @staticmethod
+        def from_transducer(**kw):
+            calls.append(kw)
+    lib = types.SimpleNamespace(OfflineRecognizer=Recognizer, **({"__version__": version} if version else {}))
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", lib)
+    for file, data in {"encoder.int8.onnx": b"..vocab_size..pred_hidden", "decoder.onnx": b"d", "joiner.onnx": b"j",
+                       "tokens.txt": "\n".join(f"{t} {i}" for i, t in enumerate(GIGA)).encode()}.items():
+        (tmp_path / file).write_bytes(data)
+    voice.SherpaEngine(tmp_path, names=["джарвис"], words=["дар"])
+    kw = calls[0]
+    assert (kw.get("decoding_method") == "modified_beam_search") == hinted
+    if hinted:
+        with open(kw["hotwords_file"], encoding="utf-8") as f:
+            assert f.read().splitlines() == ["▁Д жа р ви с :3.0", "▁Д ар :1.5"]
+        assert kw["modeling_unit"] == "cjkchar"
+
+
+def test_wake_names_and_own_words_reach_the_engine(client, cfg, monkeypatch):
+    c, app = client
+    made = []
+
+    class Engine(FakeEngine):
+        def __init__(self, folder, names=(), words=()):
+            super().__init__("sherpa", folder.name)
+            made.append((list(names), list(words)))
+    monkeypatch.setattr(voice, "SherpaEngine", Engine)
+    app.state.voice._factory = None
+    c.post("/api/voice/settings", json={"stt_engine": "sherpa", "sherpa_model": "ru", "hotwords": "Жайык, Claude Code"})
+    for _ in range(2):
+        assert c.post("/api/voice/transcribe", content=tone(0.3)).status_code == 200
+    assert made == [(cfg.get("voice")["wake_words"], ["Жайык", "Claude Code"])]      # одна загрузка на две фразы
+    c.post("/api/voice/settings", json={"hotwords": "Уральск"})
+    c.post("/api/voice/transcribe", content=tone(0.3))
+    assert made[-1][1] == ["Уральск"]
+
+
+def test_model_is_loaded_when_microphone_turns_on(client):
+    c, _app = client
+    assert c.post("/api/voice/prepare", json={}).json() == {"ok": False} and not FakeEngine.made     # слушает браузер
+    c.post("/api/voice/settings", json={"stt_engine": "sherpa", "sherpa_model": "ru"})
+    assert c.post("/api/voice/prepare", json={}).json() == {"ok": True}
+    c.post("/api/voice/transcribe", content=tone(0.3))
+    assert len(FakeEngine.made) == 1                       # фраза взяла уже загруженную модель
+    c.post("/api/voice/settings", json={"sherpa_model": ""})
+    assert c.post("/api/voice/prepare", json={}).status_code == 409

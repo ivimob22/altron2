@@ -39,7 +39,7 @@ Write-Host "-> Ставлю пакеты"
 & venv\Scripts\python.exe -m pip install --quiet -r requirements.txt
 Test-Step "поставить пакеты"
 # Голос прямо в окне: только движок (≈20 МБ). Модель скачивается потом, кнопкой в окне и с согласия.
-& venv\Scripts\python.exe -m pip install --quiet "sherpa-onnx>=1.10"
+& venv\Scripts\python.exe -m pip install --quiet "sherpa-onnx>=2.0.4"
 if ($LASTEXITCODE -ne 0) { Write-Host "-> Распознавание речи на этом компьютере не поставилось: голос будет работать через браузер" }
 if ($Training) {
     & venv\Scripts\python.exe -m pip install --quiet -r requirements-training.txt

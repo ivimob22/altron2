@@ -130,7 +130,7 @@ class VoiceSettings:
     vad_silence_ms: int = 900         # сколько тишины считается концом фразы (локальные движки)
     vad_threshold: float = 0.015      # громкость, выше которой звук считается речью
     fixes: str = DEFAULT_FIXES        # «что слышится = что имелось в виду», по строке на замену
-    hotwords: str = ""                # свои слова для Whisper через запятую: имена, названия, термины
+    hotwords: str = ""                # свои слова для распознавания через запятую: имена, названия, термины
     # Голос 2.0
     mode: str = "wake"                # button — по кнопке; dialog — разговор без имени; wake — по имени «Джарвис»
     barge_in: bool = True             # перебить Джарвиса голосом, пока он говорит
@@ -294,6 +294,11 @@ def whisper_prompt(s: VoiceSettings, app_names: list[str] = ()) -> str:
             break
         out += (", " if out else "") + w
     return head + (out + "." if out else "")
+
+
+def own_words(s: VoiceSettings) -> list[str]:
+    """Свои слова хозяина («имена, названия, термины») из раздела «Голос»."""
+    return [w for w in (" ".join(x.split()) for x in re.split(r"[,;\n]+", s.hotwords)) if w]
 
 
 # ---------- что установлено ----------
@@ -511,8 +516,53 @@ def _transducer_type(encoder: Path, decoder: Path) -> str:
                      f"Удалите папку {encoder.parent} и скачайте модель снова.")
 
 
+# Подсказки (hotwords) помогают с этой версии sherpa-onnx: на 1.13.8 и 2.0.0 проверено — имя почти не узнаётся.
+# На старых распознаём как раньше: с незнакомым режимом библиотека завершает весь процесс.
+SHERPA_HOTWORDS_FROM = (2, 0, 4)
+NAME_SCORE, WORD_SCORE = 3.0, 1.5       # сила подсказки для имени и для своих слов хозяина
+MAX_HOTWORDS = 60
+
+
+def _sherpa_version(module: Any) -> tuple[int, ...]:
+    return tuple(int(x) for x in re.findall(r"\d+", str(getattr(module, "__version__", "")))[:3])
+
+
+def hotword_tokens(phrase: str, vocab: set[str]) -> str:
+    """Слово или фраза → кусочки из словаря модели через пробел («▁Д жа р ви с»); "" — модель таких букв не знает.
+
+    Модель с заглавными буквами (GigaAM) пишет имена с заглавной, без них (Zipformer) — всё строчными."""
+    words = re.findall(r"\w+", phrase)
+    if any(t.isupper() for t in vocab if len(t) == 1):
+        words = [w if any(c.isupper() for c in w) else w.capitalize() for w in words]
+    else:
+        words = [w.lower() for w in words]
+    out = []
+    for word in words:
+        rest = "▁" + word
+        while rest:
+            piece = next((rest[:n] for n in range(len(rest), 0, -1) if rest[:n] in vocab), "")
+            if not piece:
+                return ""
+            out.append(piece)
+            rest = rest[len(piece):]
+    return " ".join(out)
+
+
+def sherpa_hotwords(names: list[str], words: list[str], vocab: set[str]) -> list[str]:
+    """Строки подсказок для sherpa-onnx: сначала имя помощника, потом свои слова хозяина (послабее)."""
+    # Русская модель на подсказку «jarvis» начинает писать латиницей и чаще ошибается в остальных словах.
+    names = [n for n in names if re.search("[а-яё]", n, re.I)] or list(names)
+    lines: dict[str, float] = {}
+    for group, score in ((names, NAME_SCORE), (words, WORD_SCORE)):
+        for w in group:
+            tokens = hotword_tokens(w, vocab)
+            if tokens and len(tokens.split()) > 1:      # один кусочек — обычное слово, модель его и так знает
+                lines.setdefault(tokens, score)
+    return [f"{t} :{score}" for t, score in list(lines.items())[:MAX_HOTWORDS]]
+
+
 class SherpaEngine:
-    def __init__(self, folder: Path, threads: int = 2):
+    def __init__(self, folder: Path, threads: int = 2, names: list[str] = (), words: list[str] = (), paths: int = 4):
         try:
             import sherpa_onnx  # noqa: PLC0415
         except ImportError:
@@ -527,9 +577,25 @@ class SherpaEngine:
         tokens = str(folder / "tokens.txt")
         try:
             if enc and dec and join:
+                # Имени «Джарвис» модель не знает и пишет «Джой» или «Чарльз». Подсказка с именем и своими
+                # словами хозяина это исправляет; ей нужен поиск по нескольким вариантам, а не по одному.
+                hints: dict[str, Any] = {}
+                lines = []
+                if _sherpa_version(sherpa_onnx) >= SHERPA_HOTWORDS_FROM:
+                    vocab = {line.rsplit(" ", 1)[0] for line in
+                             (folder / "tokens.txt").read_text(encoding="utf-8").splitlines() if line.strip()}
+                    lines = sherpa_hotwords(list(names), list(words), vocab)
+                if lines:
+                    hint_file = folder / "hotwords.txt"
+                    try:
+                        hint_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                        hints = {"decoding_method": "modified_beam_search", "max_active_paths": paths,
+                                 "hotwords_file": str(hint_file), "hotwords_score": NAME_SCORE, "modeling_unit": "cjkchar"}
+                    except OSError as e:        # папка только для чтения — распознаём без подсказок
+                        log.warning("Подсказки распознаванию не записаны: %s", e)
                 self.rec = sherpa_onnx.OfflineRecognizer.from_transducer(
                     encoder=enc, decoder=dec, joiner=join, tokens=tokens, num_threads=threads,
-                    model_type=_transducer_type(Path(enc), Path(dec)))
+                    model_type=_transducer_type(Path(enc), Path(dec)), **hints)
             elif enc and dec and "whisper" in folder.name.lower():
                 self.rec = sherpa_onnx.OfflineRecognizer.from_whisper(encoder=enc, decoder=dec, tokens=tokens,
                                                                       num_threads=threads)
@@ -619,9 +685,10 @@ class Voice:
         if s.stt_engine == "sherpa":
             if not s.sherpa_model:
                 raise VoiceError("Не выбрана модель sherpa-onnx.")
-            key = ("sherpa", s.sherpa_model)
+            key = self._key(s)
             folder = voice_dir(self.data_dir) / "sherpa" / s.sherpa_model
-            return key, (self._factory(*key) if self._factory else SherpaEngine(folder))
+            return key, (self._factory(*key[:2]) if self._factory
+                         else SherpaEngine(folder, names=self.wake_names(), words=own_words(s)))
         raise VoiceError("Распознавание идёт в браузере: локальный движок не выбран.")
 
     def transcribe(self, wav: bytes) -> str:
@@ -633,10 +700,7 @@ class Voice:
         samples, rate = read_wav(wav)
         samples = resample(samples, rate)
         with self._lock:
-            if self._engine is None or self._engine[0] != self._key(s):
-                self._engine = None
-                self._engine = self._make(s)
-            engine = self._engine[1]
+            engine = self._load(s)
             prompt = whisper_prompt(s, self._app_names()) if s.stt_engine == "whisper" else ""
             auto = s.lang_mode == "auto" and s.stt_engine == "whisper"
             text = engine.transcribe(samples, "" if auto else s.lang, prompt)
@@ -644,11 +708,32 @@ class Voice:
             lang = (getattr(engine, "last_lang", "") if auto else "") or guess_lang(text) or s.lang[:2]
         return {"text": text, "lang": lang}
 
+    def _load(self, s: VoiceSettings) -> Any:
+        """Движок для этих настроек (под self._lock): тот, что уже в памяти, или новый."""
+        if self._engine is None or self._engine[0] != self._key(s):
+            self._engine = None
+            self._engine = self._make(s)
+        return self._engine[1]
+
+    def prepare(self) -> bool:
+        """Загрузить модель заранее, когда включили микрофон: иначе первое «Джарвис» ждёт её загрузки."""
+        s = self.settings()
+        if s.stt_engine == "browser":
+            return False
+        with self._lock:
+            self._load(s)
+        return True
+
+    def wake_names(self) -> list[str]:
+        """Слова вызова из config.yaml — их же ждёт окно в начале фразы."""
+        words = (self.cfg.get("voice", {}) or {}).get("wake_words") or []
+        return [str(w).strip() for w in words if str(w).strip()] if isinstance(words, list) else []
+
     def _key(self, s: VoiceSettings) -> tuple:
         if s.stt_engine == "whisper":
             adv = resource_advice(s, self._gpus())
             return ("whisper", s.whisper_model, adv["device"], adv["compute_type"])
-        return (s.stt_engine, s.sherpa_model)
+        return (s.stt_engine, s.sherpa_model, tuple(own_words(s)))      # поменялись свои слова — новые подсказки
 
     def release(self) -> None:
         with self._lock:
