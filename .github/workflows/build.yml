@@ -79,7 +79,7 @@ jobs:
 
       - name: Голосовые движки для сборки (без моделей)
         # sherpa-onnx и Piper кладутся в сборку как программы; модели и голоса человек ставит сам, по согласию.
-        run: python -m pip install sherpa-onnx piper-tts
+        run: python -m pip install "sherpa-onnx>=2.0.4" piper-tts
 
       - name: Собрать Jarvis (папка, основная сборка)
         # --windowed: своё окно без чёрной консоли. Папка запускается быстрее одного файла.

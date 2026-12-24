@@ -786,6 +786,14 @@ def create_app(cfg: Config, store: Store, brain: Brain, bus: EventBus) -> FastAP
             raise HTTPException(409, str(e)) from None
         return heard
 
+    @app.post("/api/voice/prepare")
+    def voice_prepare() -> dict:
+        """Микрофон включили — загрузить модель распознавания, пока человек ещё не заговорил."""
+        try:
+            return {"ok": voice.prepare()}
+        except voice_mod.VoiceError as e:
+            raise HTTPException(409, str(e)) from None
+
     @app.post("/api/voice/speak")
     def voice_speak(body: SpeakIn) -> Response:
         try:

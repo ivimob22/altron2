@@ -1,10 +1,13 @@
 /* Голос 2.0 — чистая логика без браузерных API (её проверяет node: tests/web/voice_logic_check.js).
  *
  * createVad    — где начинается и кончается фраза: порог по громкости с подстройкой под шум комнаты
- *                и гистерезисом (начало — громче порога, конец — тише 0,7 порога), короткий щелчок — не фраза.
+ *                (в тихой комнате опускается — слышно и тихий микрофон, в шумной поднимается) и гистерезисом
+ *                (начало — громче порога, конец — тише 0,7 порога), короткий щелчок — не фраза.
  * createBargeIn — перебивание: пока Джарвис говорит, микрофон слушает; голос заметно громче эха
  *                собственной речи держится ≥ holdMs — значит, человек перебивает.
- * wakeWords    — обращение по имени: «Джарвис» узнаётся и тогда, когда расслышано «джарвиз» или «жарвис».
+ * address      — обращение по имени и просьба без него: «Джарвис, открой…», «Ну что, Джарвис, как дела?»,
+ *                «Открой браузер, Джарвис», а перед командой — и плохо расслышанное имя («Джой, открой браузер»).
+ * wakeWords    — имя в начале фразы: узнаётся и тогда, когда расслышано «джарвиз» или «жарвис».
  * isEcho       — браузерное распознавание услышало то, что Джарвис сам только что сказал.
  * guessLang    — язык текста по буквам (ru, uk, kk, en), как voice.guess_lang на сервере.
  */
@@ -20,16 +23,27 @@
   }
 
   // Определение фразы. step(level, ms) → { event: "start" | "end" | "drop" | null, loud, threshold, floor }.
-  // threshold — чувствительность (ниже — чувствительнее); adaptive — поднимать порог в шумной комнате.
+  // threshold — чувствительность (ниже — чувствительнее); adaptive — порог по шуму комнаты: в тишине он ниже
+  // заданного (до threshold · quietShare), чтобы слышать тихий микрофон, в шуме — выше.
   function createVad(opts = {}) {
     const o = { threshold: 0.015, silenceMs: 900, adaptive: true, minVoicedMs: 250, maxPhraseMs: 55000,
-                floorRatio: 2.5, ...opts };
+                floorRatio: 2.5, quietRatio: 4, quietShare: 0.15, ...opts };
     const s = { floor: o.threshold / 3, talking: false, silence: 0, voiced: 0, total: 0 };
-    const thr = () => (o.adaptive ? Math.max(o.threshold, s.floor * o.floorRatio) : o.threshold);
+    const thr = () => (o.adaptive ? Math.max(clamp(s.floor * o.quietRatio, o.threshold * o.quietShare, o.threshold),
+                                             s.floor * o.floorRatio) : o.threshold);
+    // Самое тихое за последние ≈3 с, пока идёт «фраза»: в речи всегда есть паузы, а ровный гул (вентилятор
+    // включился сразу громче порога) пауз не имеет — тогда это шум, порог поднимается и «фраза» кончается.
+    let low = [], bucket = { min: Infinity, ms: 0 };
+    const quietest = (level, ms) => {
+      bucket.min = Math.min(bucket.min, level); bucket.ms += ms;
+      if (bucket.ms >= 500) { low.push(bucket.min); if (low.length > 6) low.shift(); bucket = { min: Infinity, ms: 0 }; }
+      return low.length >= 6 ? Math.min(...low) : 0;
+    };
+    const forget = () => { low = []; bucket = { min: Infinity, ms: 0 }; };
     return {
       opts: o,
       get state() { return { ...s, threshold: thr() }; },
-      reset() { s.talking = false; s.silence = 0; s.voiced = 0; s.total = 0; },
+      reset() { s.talking = false; s.silence = 0; s.voiced = 0; s.total = 0; forget(); },
       // Фраза уже идёт (человек перебил Джарвиса): начать отсчёт с voicedMs звука.
       begin(voicedMs = 0) { s.talking = true; s.silence = 0; s.voiced = voicedMs; s.total = voicedMs; },
       // Пока Джарвис говорит, шум не меряем: в нём эхо его речи.
@@ -47,7 +61,8 @@
           }
           return { event: null, loud: false, threshold: t, floor: s.floor };
         }
-        const loud = level > t * 0.7;
+        if (o.adaptive && measureFloor) s.floor = clamp(Math.max(s.floor, quietest(level, ms)), 0.0005, 0.2);
+        const loud = level > thr() * 0.7;
         s.total += ms;
         if (loud) { s.voiced += ms; s.silence = 0; } else s.silence += ms;
         if (s.silence >= o.silenceMs || s.total >= o.maxPhraseMs) {
@@ -137,6 +152,67 @@
     return -1;
   }
 
+  // Слово, с которого начинается просьба. После него и плохо расслышанное имя — обращение: «Джой, открой браузер».
+  const COMMAND = new RegExp("^(?:(?:при)?откр(?:ой|ывай)|закр(?:ой|ывай)|запус(?:ти|кай)|включ(?:и|ай)|выключ(?:и|ай)|вруби|выруби|постав(?:ь|и)|" +
+    "с?делай|сыграй|напомни|запомни|забудь|найди|поищи|покажи|скажи|подскажи|расскажи|объясни|переведи|напиши|запиши|создай|" +
+    "удали|убери|добавь|прочитай|прочти|посчитай|сверни|разверни|останови|продолжи|переключи|проверь|посмотри|помоги|отправь|позвони|" +
+    "выполни|установи|измени|сохрани|скачай|убавь|прибавь|увеличь|уменьши|громче|тише|погромче|потише|пауза|стоп|хватит|сколько|" +
+    "какая|какой|какое|какие|кто|что|где|когда|почему|зачем|как|который|open|close|start|stop|play|show|what|how|find|set)$");
+  // Настоящие имена и слова, похожие на «Джарвис», и то, как их пишет распознавание («Жарас» → «Жарст», «Жар»):
+  // «Жарас, открой дверь» — это не ему.
+  const NOT_NAME = /^(?:жар(?:а|ас|аст|асик|с|ст)?|женис|жорик|тарас|сервис|дарвин|дж[еиэ]нн?[иы]|джон|джек)$/;
+  const POLITE = /^(?:ну что|ну как|доброе утро|добрый день|добрый вечер|будь добр|будь другом)(?= )/;
+  // Имя расслышано плохо («Джой», «Чарльз», «Жалес»): начало похоже, отличий — не больше limit.
+  function looksLike(heard, name, limit = 3) {
+    if (heard.length < 3 || NOT_NAME.test(heard) || !/^[джчцшзт]/.test(heard)) return false;
+    const n = sound(name);
+    return n.length >= 6 && distance(sound(heard), n) <= limit;
+  }
+
+  // Обращение к Джарвису: просьба без имени ("" — только позвали) или null — говорят не с ним.
+  // text — как расслышано, со знаками препинания, если они есть; names — нормализованные слова вызова.
+  function address(text, names) {
+    const src = String(text || "").toLowerCase().replace(/ё/g, "е"), original = String(text || "");
+    const toks = [...src.matchAll(/[\p{L}\p{N}]+/gu)].map((m) => ({ w: m[0], from: m.index, to: m.index + m[0].length }));
+    if (!toks.length || !names.length) return null;
+    const line = toks.map((t) => t.w).join(" ");
+    const tail = (n) => (n >= toks.length ? "" : original.slice(toks[n].from).trim());
+    // 1. Имя в начале, перед ним — «эй», «слушай», «ну что», «доброе утро»…
+    const n = wakeWords(line, names);
+    if (n >= 0) return tail(n);
+    const polite = POLITE.exec(line);
+    if (polite) {
+      const m = wakeWords(line.slice(polite[0].length + 1), names);
+      if (m >= 0) return tail(m + 2) || original.slice(0, toks[1].to).trim();
+    }
+    // 2. Имя в середине или в конце, отделённое знаками: «Открой браузер, Джарвис», «Ну всё, Джарвис, спасибо».
+    const marked = (a, b) => /[,.!?;:…—–]/.test(src.slice(a, b));
+    for (let i = 1; i < toks.length; i++) {
+      const t = toks[i], last = i === toks.length - 1;
+      const exact = names.includes(t.w), asked = last && COMMAND.test(toks[0].w);
+      const like = (x) => soundsLike(t.w, x) || (asked && looksLike(t.w, x));     // «Сделай потише, Джарльс»
+      if (!exact && (names.some((x) => t.w.startsWith(x)) || !names.some(like))) continue;
+      const before = marked(toks[i - 1].to, t.from), after = last || marked(t.to, toks[i + 1].from);
+      // Распознавание браузера знаков не ставит: имя в самом конце просьбы — тоже обращение.
+      if (!(before && after) && !(exact && asked)) continue;
+      const head = original.slice(0, toks[i - 1].to).trim();
+      return last ? head : `${head}, ${original.slice(toks[i + 1].from).trim()}`;
+    }
+    // 3. Одно слово, очень похожее на имя («Джалис.»), — позвали. «Завис» — не имя, а жалоба на компьютер.
+    if (toks.length === 1 && /^[жчц]|^дж/.test(toks[0].w) && names.some((x) => looksLike(toks[0].w, x, 2))) return "";
+    // 4. Имя расслышано плохо, но дальше — явная просьба.
+    let k = 0;
+    while (k < 2 && k < toks.length && FILLERS.has(toks[k].w)) k++;
+    if (toks[k + 1] && COMMAND.test(toks[k + 1].w) && names.some((x) => looksLike(toks[k].w, x))) return tail(k + 1);
+    return null;
+  }
+
+  // Из нескольких вариантов расслышанного (браузер даёт до пяти) — тот, где есть обращение; иначе первый.
+  function pickHeard(variants, names) {
+    const list = variants.filter((v) => String(v || "").trim());
+    return list.find((v) => address(v, names) !== null) || list[0] || "";
+  }
+
   // Как voice.guess_lang на сервере: больше половины букв кириллица — ru (kk, uk по особым буквам), латиница — en.
   function guessLang(text) {
     const letters = String(text || "").toLowerCase().match(/\p{L}/gu) || [];
@@ -154,7 +230,7 @@
   const BCP = { ru: "ru-RU", en: "en-US", uk: "uk-UA", kk: "kk-KZ" };
   const bcp47 = (lang) => BCP[lang] || "";
 
-  const api = { rms, createVad, createBargeIn, wakeWords, isEcho, guessLang, bcp47, norm };
+  const api = { rms, createVad, createBargeIn, wakeWords, address, pickHeard, isEcho, guessLang, bcp47, norm };
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.VoiceLogic = api;
 })(typeof window !== "undefined" ? window : globalThis);

@@ -2,5 +2,5 @@
 # Пакеты не скачивают модели сами: модели и голоса — кнопками в ⚙️ «Голос» (свои кладутся
 # в data/voice/sherpa и data/voice/piper). sherpa-onnx ставит и install.sh / install.ps1.
 faster-whisper>=1.1
-sherpa-onnx>=1.10
+sherpa-onnx>=2.0.4
 piper-tts>=1.3

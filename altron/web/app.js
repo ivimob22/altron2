@@ -825,18 +825,11 @@
   const norm = (s) => s.toLowerCase().replace(/ё/g, "е").replace(/[.,!?;:«»"“”—–-]+/g, " ").replace(/\s+/g, " ").trim();
   const STOP_WORDS = new Set(["стоп", "хватит", "замолчи", "тихо", "stop"]);
 
-  // Сколько первых слов занимает обращение («Джарвис», «Эй, Джарвис»); -1 — обращения нет.
-  const wakeWords = (text) => (VL ? VL.wakeWords(norm(text), state.voice.wake_words.map(norm).filter(Boolean)) : -1);
-
-  function dropWords(original, n) {
-    const toks = original.trim().split(/\s+/);
-    let i = 0;
-    for (let dropped = 0; i < toks.length && dropped < n; i++) {
-      const w = norm(toks[i]);
-      if (w) dropped += w.split(" ").length;               // «Эй-Джарвис» — это два слова
-    }
-    return toks.slice(i).join(" ").replace(/^[,.!?;:—–-]+\s*/, "").trim();
-  }
+  // Просьба без имени («Джарвис, открой браузер» → «открой браузер»; "" — только позвали); null — говорят не с ним.
+  const names = () => state.voice.wake_words.map(norm).filter(Boolean);
+  const addressed = (text) => (VL ? VL.address(text, names()) : null);
+  // Имя не обязательно (кнопка, диалог), но если его сказали — в просьбе оно лишнее.
+  const withoutName = (text) => addressed(text) || text.trim();
 
   // Голосовая просьба: пока идёт ответ, она ждёт его конца (перебивание сначала останавливает ответ).
   function sendVoice(text) {
@@ -844,25 +837,26 @@
     send(text, true);
   }
 
-  function onHeard(text) {
+  // at — когда человек начал говорить: продолжение разговора считается по началу фразы, а не по концу распознавания.
+  function onHeard(text, at = Date.now()) {
     const t = norm(text);
     if (!t) return;
     if (STOP_WORDS.has(t)) { stopSpeaking(); state.followUntil = 0; refreshOrb(); return; }
     touchDialog();
-    if (voiceMode() === "dialog") { state.followUntil = 0; sendVoice(text.trim()); return; }   // имя не нужно
-    const n = wakeWords(text);
-    if (n >= 0) {
-      const request = dropWords(text, n);
+    if (voiceMode() === "dialog") { state.followUntil = 0; sendVoice(withoutName(text)); return; }   // имя не нужно
+    const request = addressed(text);
+    if (request !== null) {
       if (!request) {                                   // позвали по имени — ждём просьбу
         openFollowUp();
-        say("Слушаю.");
+        // «Джарвис… открой браузер» с паузой: человек уже говорит просьбу — не перебивать его ответом
+        if (!local.talking && !local.queue.length) say("Слушаю.");
         refreshOrb();
         return;
       }
       state.followUntil = 0;
       if (STOP_WORDS.has(norm(request))) { stopSpeaking(); return; }     // «Джарвис, стоп»
       sendVoice(request);
-    } else if (Date.now() < state.followUntil) {        // продолжение разговора без имени
+    } else if (at < state.followUntil) {                // продолжение разговора без имени
       state.followUntil = 0;
       sendVoice(text.trim());
     } else {                                            // расслышал, но просьба не ему — видно, почему молчит
@@ -973,7 +967,8 @@
   // Микрофон пишется здесь же, конец фразы — по тишине (порог подстраивается под шум комнаты);
   // запись уходит только во внутренний сервер Джарвиса (/api/voice/transcribe) и нигде не сохраняется.
   const local = { stream: null, ctx: null, src: null, node: null, chunks: [], pre: [], talking: false,
-                  paused: false, once: false, sending: false, vad: null, barge: null };
+                  paused: false, once: false, sending: false, vad: null, barge: null, queue: [], startedAt: 0 };
+  const PRE_ROLL = 8;       // ≈0,5 с звука до начала речи: тихое «Дж…» не теряется
   const usesLocalStt = () => state.engines.stt_engine && state.engines.stt_engine !== "browser";
 
   function newVad() {
@@ -985,7 +980,7 @@
     if (local.stream) { local.once = local.once && once; return true; }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { toast("Это окно не даёт доступ к микрофону."); return false; }
     try {
-      local.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+      local.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     } catch (e) {
       toast(e.name === "NotFoundError" ? "Микрофон не найден. Подключите его и выберите в параметрах звука системы."
         : e.name === "NotReadableError" ? "Микрофон занят другой программой или выключен."
@@ -993,6 +988,7 @@
           "Конфиденциальность → Микрофон → доступ для классических приложений.", "error");
       return false;
     }
+    postJSON("/api/voice/prepare", {}).catch(() => {});      // модель грузится сейчас, а не на первой фразе; ошибку покажет сама фраза
     local.once = once;
     local.vad = newVad();
     local.barge = null;
@@ -1013,18 +1009,19 @@
     const ms = data.length / local.ctx.sampleRate * 1000;
     const level = VL ? VL.rms(data) : 0;
     showLevel(level);
-    if (local.paused || local.sending || !local.vad) return;
+    // Пока фраза распознаётся, микрофон слушает дальше: просьба сразу после «Джарвис» не теряется.
+    if (local.paused || !local.vad || (local.once && local.sending)) return;
     const copy = new Float32Array(data);
     if (state.speaking) {
       // Джарвис говорит: слушаем только перебивание (голос заметно громче эха его речи).
       if (!bargeOn() || local.once) return;
       local.pre.push(copy);
-      if (local.pre.length > 6) local.pre.shift();
+      if (local.pre.length > PRE_ROLL) local.pre.shift();
       if (!local.barge) local.barge = VL.createBargeIn({ ratio: state.engines.barge_ratio || 2.5,
                                                          minLevel: state.engines.vad_threshold || 0.015 });
       if (local.barge.step(level, ms)) {
         bargeIn();
-        local.talking = true; local.chunks = local.pre.slice(); local.pre = [];
+        local.talking = true; local.chunks = local.pre.slice(); local.pre = []; local.startedAt = Date.now();
         local.vad.begin(250);
       }
       return;
@@ -1033,9 +1030,9 @@
     const r = local.vad.step(level, ms);
     if (!local.talking) {
       local.pre.push(copy);                      // чуть звука до начала речи, чтобы не съесть первый слог
-      if (local.pre.length > 4) local.pre.shift();
+      if (local.pre.length > PRE_ROLL) local.pre.shift();
       if (r.event !== "start") return;
-      local.talking = true; local.chunks = local.pre.slice(); local.pre = [];
+      local.talking = true; local.chunks = local.pre.slice(); local.pre = []; local.startedAt = Date.now();
       refreshOrb();
       return;
     }
@@ -1045,26 +1042,36 @@
     else if (r.event === "drop") { local.talking = false; local.chunks = []; els.interim.textContent = ""; refreshOrb(); }  // щелчок или шум
   }
 
-  async function finishPhrase() {
-    const chunks = local.chunks, rate = local.ctx.sampleRate;
+  // Фразы распознаются по очереди, в том порядке, в каком сказаны.
+  function finishPhrase() {
+    local.queue.push({ wav: encodeWav(local.chunks, local.ctx.sampleRate), at: local.startedAt });
     local.talking = false; local.chunks = [];
     if (local.vad) local.vad.reset();
+    if (!local.sending) recognizeQueue();
+  }
+
+  async function recognizeQueue() {
     local.sending = true;
     state.transcribing = true; refreshOrb();
+    while (local.queue.length) await recognizePhrase(local.queue.shift());
+    local.sending = false; state.transcribing = false; refreshOrb();
+  }
+
+  async function recognizePhrase({ wav, at }) {
     els.interim.textContent = "распознаю…";
     try {
-      const res = await fetch("/api/voice/transcribe", { method: "POST", headers: { "Content-Type": "audio/wav" }, body: encodeWav(chunks, rate) });
+      const res = await fetch("/api/voice/transcribe", { method: "POST", headers: { "Content-Type": "audio/wav" }, body: wav });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || `ошибка ${res.status}`);
       els.interim.textContent = "";
       state.heardLang = data.lang || "";
-      if (local.once) { stopLocalListening(); els.pushToTalk.classList.remove("recording"); if (data.text) sendVoice(data.text); }
-      else if (data.text) onHeard(data.text);
+      if (local.once) { stopLocalListening(); els.pushToTalk.classList.remove("recording"); if (data.text) sendVoice(withoutName(data.text)); }
+      else if (data.text) onHeard(data.text, at);
     } catch (e) {
       els.interim.textContent = "";
       toast("Не распознал: " + e.message);
       if (res409(e)) { setMic(false); stopLocalListening(); }
-    } finally { local.sending = false; state.transcribing = false; refreshOrb(); }
+    }
   }
   const res409 = (e) => /не скачана|не установлен|не выбран|не запустился|Не понял/.test(e.message);
 
@@ -1086,7 +1093,7 @@
     if (local.stream) for (const t of local.stream.getTracks()) t.stop();   // индикатор микрофона в системе гаснет
     if (local.ctx) local.ctx.close().catch(() => {});
     Object.assign(local, { stream: null, ctx: null, src: null, node: null, chunks: [], pre: [], talking: false, paused: false,
-                           once: false, vad: null, barge: null });
+                           once: false, vad: null, barge: null, queue: [], startedAt: 0 });
     showLevel(0);
     refreshOrb();
   }
@@ -1130,20 +1137,24 @@
     rec.lang = baseLang();
     rec.continuous = true;
     rec.interimResults = true;
+    rec.maxAlternatives = 5;                                  // имя часто есть не в первом варианте
+    let since = 0;                                            // когда началась фраза
     rec.onresult = (e) => {
       browserHeard();
       let interim = "";
+      since = since || Date.now();
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const r = e.results[i];
-        const said = r[0].transcript;
+        const said = r.isFinal && VL ? VL.pickHeard([...r].map((v) => v.transcript), names()) : r[0].transcript;
         if (r.isFinal) {
+          const at = since; since = 0;
           els.interim.textContent = "";
           if (echoOf(said)) continue;                         // Джарвис услышал сам себя
           if (state.speaking) {
-            if (!bargeOn() || STOP_WORDS.has(norm(said))) { onHeard(said); continue; }
+            if (!bargeOn() || STOP_WORDS.has(norm(said))) { onHeard(said, at || Date.now()); continue; }
             bargeIn();
           }
-          onHeard(said);
+          onHeard(said, at || Date.now());
         } else interim += said;
       }
       if (interim && !echoOf(interim)) {
@@ -1249,7 +1260,7 @@
     ptt.onresult = (e) => {
       browserHeard();
       const r = e.results[e.results.length - 1];
-      if (r.isFinal) { els.interim.textContent = ""; sendVoice(r[0].transcript); }
+      if (r.isFinal) { els.interim.textContent = ""; sendVoice(withoutName(r[0].transcript)); }
       else { els.interim.textContent = r[0].transcript; core.kick(0.15); }
     };
     ptt.onerror = (e) => {
@@ -1765,10 +1776,10 @@
     fixes.className = "voice-text"; fixes.spellcheck = false;
     row("Словарь: что слышится = что имелось в виду", fixes,
         "По строке на замену, например «дискорд = Discord». Работает для всего, что сказано голосом.");
-    if (s.stt_engine === "whisper") {
+    if (s.stt_engine === "whisper" || s.stt_engine === "sherpa") {
       const hot = document.createElement("input"); hot.type = "text"; hot.dataset.name = "hotwords"; hot.value = s.hotwords || "";
       hot.placeholder = "Claude Code, Discord, Python"; hot.className = "voice-text";
-      row("Подсказать Whisper слова", hot, "Через запятую: имена, названия, термины — Whisper будет писать их правильно.");
+      row("Подсказать слова", hot, "Через запятую: имена, названия, термины, которые вы часто говорите, — распознавание будет чаще их узнавать. Имя «Джарвис» подсказывается само.");
     }
 
     const test = document.createElement("button"); test.type = "button"; test.className = "btn"; test.innerHTML = icon("speaker") + " Проверить голос";
