@@ -668,7 +668,7 @@ pip install -r requirements-dev.txt pyinstaller
 python packaging/build.py --voice          # основная сборка: папка dist/Jarvis
 python packaging/build.py --onefile        # один файл dist/Jarvis.exe
 python packaging/build.py --console        # для разработчика: с консолью (dist/Jarvis-console)
-iscc /DAppVersion=2.5.0 packaging\altron.iss   # установщик Inno Setup 6 → dist/Jarvis-Setup-2.5.0.exe
+iscc /DAppVersion=2.5.1 packaging\altron.iss   # установщик Inno Setup 6 → dist/Jarvis-Setup-2.5.1.exe
 ```
 
 `--voice` кладёт в сборку sherpa-onnx и Piper, если они установлены (только программы, без моделей).
